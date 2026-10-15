@@ -14991,8 +14991,9 @@ describe('Vulnerabilities', () => {
       );
       expect(response.data.objectId).toBe(user.objectId);
       const event = await next;
-      expect(event.event).toBe('create');
+      expect(event.event).toBe('update');
       expect(event.object.authData).toEqual(readable);
+      expect(event.original.authData).toBeUndefined();
       expectNoSecrets(event, secrets);
     });
 
