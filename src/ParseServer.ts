@@ -270,6 +270,7 @@ class ParseServer {
     if (cacheAdapter && typeof cacheAdapter.handleShutdown === 'function') {
       promises.push(cacheAdapter.handleShutdown());
     }
+    promises.push(this.config.liveQueryController.shutdown());
     if (this.liveQueryServer) {
       promises.push(this.liveQueryServer.shutdown());
     }
