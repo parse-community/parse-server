@@ -36,6 +36,7 @@ const Utils = require('./Utils');
  * @param options.runAfterFind {boolean} Whether to run the afterFind trigger
  * @param options.runBeforeFind {boolean} Whether to run the beforeFind trigger
  * @param options.context {object} The context object for the query
+ * @param options.subqueryDepth {number} The subquery nesting depth of the query
  * @returns {Promise<_UnsafeRestQuery>} A promise that is resolved with the _UnsafeRestQuery object
  */
 async function RestQuery({
@@ -48,6 +49,7 @@ async function RestQuery({
   runAfterFind = true,
   runBeforeFind = true,
   context,
+  subqueryDepth = 0,
 }) {
   if (![RestQuery.Method.find, RestQuery.Method.get].includes(method)) {
     throw new Parse.Error(Parse.Error.INVALID_QUERY, 'bad query type');
@@ -75,7 +77,8 @@ async function RestQuery({
     result.restOptions || restOptions,
     runAfterFind,
     context,
-    isGet
+    isGet,
+    subqueryDepth
   );
 }
 
@@ -94,6 +97,8 @@ RestQuery.Method = Object.freeze({
  * @param restOptions
  * @param runAfterFind
  * @param context
+ * @param isGet
+ * @param subqueryDepth
  */
 function _UnsafeRestQuery(
   config,
@@ -103,7 +108,8 @@ function _UnsafeRestQuery(
   restOptions = {},
   runAfterFind = true,
   context,
-  isGet
+  isGet,
+  subqueryDepth = 0
 ) {
   this.config = config;
   this.auth = auth;
@@ -115,6 +121,7 @@ function _UnsafeRestQuery(
   this.findOptions = {};
   this.context = context || {};
   this.isGet = isGet;
+  this.subqueryDepth = subqueryDepth;
   if (!this.auth.isMaster) {
     if (this.className == '_Session') {
       if (!this.auth.user) {
@@ -556,8 +563,7 @@ _UnsafeRestQuery.prototype.checkSubqueryDepth = function () {
   if (!rc || rc.subqueryDepth === -1) {
     return;
   }
-  const depth = this.context._subqueryDepth || 0;
-  if (depth > rc.subqueryDepth) {
+  if (this.subqueryDepth > rc.subqueryDepth) {
     const message = `Subquery nesting depth exceeds maximum allowed depth of ${rc.subqueryDepth}`;
     logger.warn(message);
     throw new Parse.Error(Parse.Error.INVALID_QUERY, message);
@@ -598,7 +604,6 @@ _UnsafeRestQuery.prototype.replaceInQuery = async function () {
     }
   }
 
-  const childContext = { ...this.context, _subqueryDepth: (this.context._subqueryDepth || 0) + 1 };
   const subquery = await RestQuery({
     method: RestQuery.Method.find,
     config: this.config,
@@ -606,7 +611,8 @@ _UnsafeRestQuery.prototype.replaceInQuery = async function () {
     className: inQueryValue.className,
     restWhere: inQueryValue.where,
     restOptions: additionalOptions,
-    context: childContext,
+    context: { ...this.context },
+    subqueryDepth: this.subqueryDepth + 1,
   });
   return subquery.execute().then(response => {
     transformInQuery(inQueryObject, subquery.className, response.results);
@@ -666,7 +672,6 @@ _UnsafeRestQuery.prototype.replaceNotInQuery = async function () {
     }
   }
 
-  const childContext = { ...this.context, _subqueryDepth: (this.context._subqueryDepth || 0) + 1 };
   const subquery = await RestQuery({
     method: RestQuery.Method.find,
     config: this.config,
@@ -674,7 +679,8 @@ _UnsafeRestQuery.prototype.replaceNotInQuery = async function () {
     className: notInQueryValue.className,
     restWhere: notInQueryValue.where,
     restOptions: additionalOptions,
-    context: childContext,
+    context: { ...this.context },
+    subqueryDepth: this.subqueryDepth + 1,
   });
 
   return subquery.execute().then(response => {
@@ -747,7 +753,6 @@ _UnsafeRestQuery.prototype.replaceSelect = async function () {
     }
   }
 
-  const childContext = { ...this.context, _subqueryDepth: (this.context._subqueryDepth || 0) + 1 };
   const subquery = await RestQuery({
     method: RestQuery.Method.find,
     config: this.config,
@@ -755,7 +760,8 @@ _UnsafeRestQuery.prototype.replaceSelect = async function () {
     className: selectValue.query.className,
     restWhere: selectValue.query.where,
     restOptions: additionalOptions,
-    context: childContext,
+    context: { ...this.context },
+    subqueryDepth: this.subqueryDepth + 1,
   });
 
   return subquery.execute().then(response => {
@@ -818,7 +824,6 @@ _UnsafeRestQuery.prototype.replaceDontSelect = async function () {
     }
   }
 
-  const childContext = { ...this.context, _subqueryDepth: (this.context._subqueryDepth || 0) + 1 };
   const subquery = await RestQuery({
     method: RestQuery.Method.find,
     config: this.config,
@@ -826,7 +831,8 @@ _UnsafeRestQuery.prototype.replaceDontSelect = async function () {
     className: dontSelectValue.query.className,
     restWhere: dontSelectValue.query.where,
     restOptions: additionalOptions,
-    context: childContext,
+    context: { ...this.context },
+    subqueryDepth: this.subqueryDepth + 1,
   });
 
   return subquery.execute().then(response => {
@@ -1113,7 +1119,7 @@ _UnsafeRestQuery.prototype.handleInclude = async function () {
       path,
       this.context,
       this.restOptions,
-      this,
+      this.subqueryDepth
     );
     if (pathResponse.then) {
       const newResponse = await pathResponse
@@ -1200,7 +1206,7 @@ _UnsafeRestQuery.prototype.handleAuthAdapters = async function () {
 // Adds included values to the response.
 // Path is a list of field names.
 // Returns a promise for an augmented response.
-function includePath(config, auth, response, path, context, restOptions = {}) {
+function includePath(config, auth, response, path, context, restOptions = {}, subqueryDepth = 0) {
   var pointers = findPointers(response.results, path);
   if (pointers.length == 0) {
     return response;
@@ -1280,6 +1286,7 @@ function includePath(config, auth, response, path, context, restOptions = {}) {
       restWhere: where,
       restOptions: includeRestOptions,
       context: context,
+      subqueryDepth,
     });
     return query.execute({ op: 'get' }).then(results => {
       results.className = className;
