@@ -574,8 +574,10 @@ _UnsafeRestQuery.prototype.checkSubqueryDepth = function () {
 // $inQuery clause.
 // The $inQuery clause turns into an $in with values that are just
 // pointers to the objects returned in the subquery.
-_UnsafeRestQuery.prototype.replaceInQuery = async function () {
-  var inQueryObject = findObjectWithKey(this.restWhere, '$inQuery');
+_UnsafeRestQuery.prototype.replaceInQuery = async function (
+  search = findObjectsWithKey(this.restWhere, '$inQuery')
+) {
+  var inQueryObject = search.next().value;
   if (!inQueryObject) {
     return;
   }
@@ -616,8 +618,8 @@ _UnsafeRestQuery.prototype.replaceInQuery = async function () {
   });
   return subquery.execute().then(response => {
     transformInQuery(inQueryObject, subquery.className, response.results);
-    // Recurse to repeat
-    return this.replaceInQuery();
+    // Continue the search to repeat
+    return this.replaceInQuery(search);
   });
 };
 
@@ -642,8 +644,10 @@ function transformNotInQuery(notInQueryObject, className, results) {
 // $notInQuery clause.
 // The $notInQuery clause turns into a $nin with values that are just
 // pointers to the objects returned in the subquery.
-_UnsafeRestQuery.prototype.replaceNotInQuery = async function () {
-  var notInQueryObject = findObjectWithKey(this.restWhere, '$notInQuery');
+_UnsafeRestQuery.prototype.replaceNotInQuery = async function (
+  search = findObjectsWithKey(this.restWhere, '$notInQuery')
+) {
+  var notInQueryObject = search.next().value;
   if (!notInQueryObject) {
     return;
   }
@@ -685,8 +689,8 @@ _UnsafeRestQuery.prototype.replaceNotInQuery = async function () {
 
   return subquery.execute().then(response => {
     transformNotInQuery(notInQueryObject, subquery.className, response.results);
-    // Recurse to repeat
-    return this.replaceNotInQuery();
+    // Continue the search to repeat
+    return this.replaceNotInQuery(search);
   });
 };
 
@@ -716,8 +720,10 @@ const transformSelect = (selectObject, key, objects) => {
 // The $select clause turns into an $in with values selected out of
 // the subquery.
 // Returns a possible-promise.
-_UnsafeRestQuery.prototype.replaceSelect = async function () {
-  var selectObject = findObjectWithKey(this.restWhere, '$select');
+_UnsafeRestQuery.prototype.replaceSelect = async function (
+  search = findObjectsWithKey(this.restWhere, '$select')
+) {
+  var selectObject = search.next().value;
   if (!selectObject) {
     return;
   }
@@ -767,7 +773,7 @@ _UnsafeRestQuery.prototype.replaceSelect = async function () {
   return subquery.execute().then(response => {
     transformSelect(selectObject, selectValue.key, response.results);
     // Keep replacing $select clauses
-    return this.replaceSelect();
+    return this.replaceSelect(search);
   });
 };
 
@@ -789,8 +795,10 @@ const transformDontSelect = (dontSelectObject, key, objects) => {
 // The $dontSelect clause turns into an $nin with values selected out of
 // the subquery.
 // Returns a possible-promise.
-_UnsafeRestQuery.prototype.replaceDontSelect = async function () {
-  var dontSelectObject = findObjectWithKey(this.restWhere, '$dontSelect');
+_UnsafeRestQuery.prototype.replaceDontSelect = async function (
+  search = findObjectsWithKey(this.restWhere, '$dontSelect')
+) {
+  var dontSelectObject = search.next().value;
   if (!dontSelectObject) {
     return;
   }
@@ -838,7 +846,7 @@ _UnsafeRestQuery.prototype.replaceDontSelect = async function () {
   return subquery.execute().then(response => {
     transformDontSelect(dontSelectObject, dontSelectValue.key, response.results);
     // Keep replacing $dontSelect clauses
-    return this.replaceDontSelect();
+    return this.replaceDontSelect(search);
   });
 };
 
@@ -1387,31 +1395,47 @@ function replacePointers(object, path, replace) {
   return answer;
 }
 
-// Finds a subobject that has the given key, if there is one.
-// Returns undefined otherwise.
-function findObjectWithKey(root, key) {
-  if (typeof root !== 'object') {
-    return;
-  }
-  if (Array.isArray(root)) {
-    for (var item of root) {
-      const answer = findObjectWithKey(item, key);
-      if (answer) {
-        return answer;
+// Iterates over the subobjects that have the given key, depth first.
+// A yielded object is searched after the caller has replaced the key.
+function* findObjectsWithKey(root, key) {
+  const isObject = value => value !== null && typeof value === 'object';
+  const stack = [root].filter(isObject);
+  // Ends the search of circular references
+  const searched = new WeakSet();
+  while (stack.length > 0) {
+    const node = stack.pop();
+    const start = stack.length;
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i++) {
+        const item = node[i];
+        if (isObject(item)) {
+          stack.push(item);
+        }
+      }
+    } else {
+      if (node[key]) {
+        yield node;
+      }
+      for (const subkey in node) {
+        const value = node[subkey];
+        if (isObject(value)) {
+          stack.push(value);
+        }
       }
     }
-    // Arrays are fully traversed above; returning here avoids re-walking the same
-    // elements through the `for (subkey in root)` loop below, which would make this
-    // function O(2^n) for nested arrays (e.g. deeply nested $or/$and/$nor).
-    return;
-  }
-  if (root && root[key]) {
-    return root;
-  }
-  for (var subkey in root) {
-    const answer = findObjectWithKey(root[subkey], key);
-    if (answer) {
-      return answer;
+    if (stack.length === start) {
+      continue;
+    }
+    if (searched.has(node)) {
+      stack.length = start;
+      continue;
+    }
+    searched.add(node);
+    // The stack returns the last subobject first
+    for (let i = start, j = stack.length - 1; i < j; i++, j--) {
+      const last = stack[j];
+      stack[j] = stack[i];
+      stack[i] = last;
     }
   }
 }

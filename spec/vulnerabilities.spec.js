@@ -16330,4 +16330,130 @@ describe('Vulnerabilities', () => {
       }
     });
   });
+
+  describe('(GHSA-963q-5h7v-p8w8) Query with many subqueries', () => {
+    const auth = require('../lib/Auth');
+    const rest = require('../lib/rest');
+    const subquery = group => ({ className: 'Item', where: { group } });
+    // Conditions with a subquery for the items of a group
+    const conditions = {
+      $inQuery: group => ({ parent: { $inQuery: subquery(group) } }),
+      $notInQuery: group => ({ parent: { $notInQuery: subquery(group) } }),
+      $select: (group, key = 'name') => ({ [key]: { $select: { query: subquery(group), key } } }),
+      $dontSelect: group => ({ name: { $dontSelect: { query: subquery(group), key: 'name' } } }),
+    };
+    const find = where => {
+      const config = Config.get(Parse.applicationId);
+      return rest.find(config, auth.nobody(config), 'Item', where);
+    };
+    const names = async where => (await find(where)).results.map(item => item.name).sort();
+    // Number of reads of the first condition of an `$or` while the query is processed
+    const readsOfFirstCondition = async others => {
+      let reads = 0;
+      const first = Object.defineProperty({}, 'group', {
+        enumerable: true,
+        get: () => {
+          reads++;
+          return 0;
+        },
+      });
+      await find({ $or: [first, ...others] });
+      return reads;
+    };
+    const repeat = (count, condition) => Array.from({ length: count }, () => condition(1));
+
+    // Items a, b, c, d of the groups 1 to 4; each item after a has the item before it as parent
+    beforeEach(async () => {
+      let parent;
+      for (const [index, name] of ['a', 'b', 'c', 'd'].entries()) {
+        const item = new Parse.Object('Item', { name, title: name, group: index + 1 });
+        parent = await item.save(parent ? { parent } : {});
+      }
+    });
+
+    describe('search for subqueries', () => {
+      for (const [operator, condition] of Object.entries(conditions)) {
+        it(`reads the conditions as often for many ${operator} subqueries as for few`, async () => {
+          const few = await readsOfFirstCondition(repeat(2, condition));
+          const many = await readsOfFirstCondition(repeat(30, condition));
+          expect(few).toBeGreaterThan(0);
+          expect(many).toBe(few);
+        });
+      }
+
+      it('reads the conditions as often for many subqueries of all operators as for few', async () => {
+        const all = count =>
+          Object.values(conditions).flatMap(condition => repeat(count, condition));
+        const few = await readsOfFirstCondition(all(1));
+        const many = await readsOfFirstCondition(all(10));
+        expect(few).toBeGreaterThan(0);
+        expect(many).toBe(few);
+      });
+
+      it('runs the subqueries in the order of the conditions', async () => {
+        const groups = [];
+        Parse.Cloud.beforeFind('Item', ({ query }) => {
+          const { group } = query.toJSON().where;
+          if (typeof group === 'number') {
+            groups.push(group);
+          }
+        });
+        await find({
+          $or: [conditions.$inQuery(1), conditions.$inQuery(2)],
+          $and: [conditions.$inQuery(3), conditions.$inQuery(4)],
+        });
+        expect(groups).toEqual([1, 2, 3, 4]);
+      });
+
+      it('rejects conditions that contain themselves', async () => {
+        const where = { name: 'a' };
+        where.self = where;
+        await expectAsync(find(where)).toBeRejected();
+      });
+    });
+
+    describe('results', () => {
+      it('returns the items of every subquery of an $or', async () => {
+        const where = { $or: [1, 2, 3].map(group => conditions.$inQuery(group)) };
+        expect(await names(where)).toEqual(['b', 'c', 'd']);
+      });
+
+      it('returns the items that match the subqueries of two keys', async () => {
+        const where = {
+          ...conditions.$select({ $lte: 2 }),
+          ...conditions.$select({ $gte: 2 }, 'title'),
+        };
+        expect(await names(where)).toEqual(['b']);
+      });
+
+      it('returns the items that match the subqueries of nested logical operators', async () => {
+        const where = {
+          $and: [
+            { $or: [conditions.$inQuery(1), conditions.$inQuery(2)] },
+            { $or: [conditions.$inQuery(2), conditions.$inQuery(3)] },
+          ],
+        };
+        expect(await names(where)).toEqual(['c']);
+      });
+
+      it('returns the items that match two subqueries of one key', async () => {
+        const where = {
+          parent: { $inQuery: subquery({ $lte: 2 }), $notInQuery: subquery(1) },
+        };
+        expect(await names(where)).toEqual(['c']);
+      });
+
+      it('returns the items that match subqueries of all operators', async () => {
+        const where = {
+          $or: [1, 2, 3].map(group => conditions.$inQuery(group)),
+          $and: [
+            conditions.$notInQuery(3),
+            conditions.$dontSelect(2),
+            conditions.$select({ $gte: 2 }),
+          ],
+        };
+        expect(await names(where)).toEqual(['c']);
+      });
+    });
+  });
 });
