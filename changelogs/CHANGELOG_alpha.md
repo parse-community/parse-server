@@ -1,3 +1,10 @@
+# [9.12.0-alpha.9](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.8...9.12.0-alpha.9) (2026-11-30)
+
+
+### Bug Fixes
+
+* Query with many subqueries can consume excessive server CPU ([GHSA-963q-5h7v-p8w8](https://github.com/parse-community/parse-server/security/advisories/GHSA-963q-5h7v-p8w8)) ([#10912](https://github.com/parse-community/parse-server/issues/10912)) ([168099b](https://github.com/parse-community/parse-server/commit/168099b85df981946dc1fb19aaf47c3fd76b4241))
+
 # [9.12.0-alpha.8](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.7...9.12.0-alpha.8) (2026-11-29)
 
 
