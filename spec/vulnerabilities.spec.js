@@ -16408,7 +16408,38 @@ describe('Vulnerabilities', () => {
       it('rejects conditions that contain themselves', async () => {
         const where = { name: 'a' };
         where.self = where;
-        await expectAsync(find(where)).toBeRejected();
+        await expectAsync(find(where)).toBeRejectedWith(
+          jasmine.objectContaining({
+            code: Parse.Error.INVALID_QUERY,
+            message: 'Query conditions are nested too deeply.',
+          })
+        );
+      });
+
+      it('does not count conditions next to each other as nesting', async () => {
+        const schema = new Parse.Schema('Locked');
+        schema.setCLP({ find: {} });
+        await schema.save();
+        const config = Config.get(Parse.applicationId);
+        const values = Array.from({ length: 100001 }, () => ({ a: { b: 1 } }));
+        await expectAsync(
+          rest.find(config, auth.nobody(config), 'Locked', { tags: { $in: values } })
+        ).toBeRejectedWith(jasmine.objectContaining({ code: Parse.Error.OPERATION_FORBIDDEN }));
+      });
+
+      it('does not keep a record of every condition that it searches', async () => {
+        const add = spyOn(WeakSet.prototype, 'add').and.callThrough();
+        const set = spyOn(WeakMap.prototype, 'set').and.callThrough();
+        // Number of objects recorded while a query with the given number of conditions is processed
+        const records = async count => {
+          add.calls.reset();
+          set.calls.reset();
+          await find({ $or: Array.from({ length: count }, (_, i) => ({ group: { $in: [i] } })) });
+          return add.calls.count() + set.calls.count();
+        };
+        const few = await records(10);
+        const many = await records(1010);
+        expect(many - few).toBeLessThan(1000);
       });
     });
 
