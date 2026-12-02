@@ -1395,8 +1395,8 @@ function replacePointers(object, path, replace) {
   return answer;
 }
 
-// Nesting depth at which the search of query conditions ends
-const maxSearchDepth = 100000;
+// Maximum nesting depth of the query conditions that are searched
+const maxSearchDepth = 10000;
 // Ends the subobjects of an object on the search stack
 const endOfSubobjects = Symbol('endOfSubobjects');
 const isObject = value => typeof value === 'object' && value !== null;
