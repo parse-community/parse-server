@@ -1395,15 +1395,23 @@ function replacePointers(object, path, replace) {
   return answer;
 }
 
+// Maximum nesting depth of the query conditions that are searched
+const maxSearchDepth = 10000;
+// Ends the subobjects of an object on the search stack
+const endOfSubobjects = Symbol('endOfSubobjects');
+const isObject = value => typeof value === 'object' && value !== null;
+
 // Iterates over the subobjects that have the given key, depth first.
 // A yielded object is searched after the caller has replaced the key.
 function* findObjectsWithKey(root, key) {
-  const isObject = value => value !== null && typeof value === 'object';
   const stack = [root].filter(isObject);
-  // Ends the search of circular references
-  const searched = new WeakSet();
+  let depth = 0;
   while (stack.length > 0) {
     const node = stack.pop();
+    if (node === endOfSubobjects) {
+      depth--;
+      continue;
+    }
     const start = stack.length;
     if (Array.isArray(node)) {
       for (let i = 0; i < node.length; i++) {
@@ -1426,12 +1434,12 @@ function* findObjectsWithKey(root, key) {
     if (stack.length === start) {
       continue;
     }
-    if (searched.has(node)) {
-      stack.length = start;
-      continue;
+    // Conditions that contain themselves end here
+    if (++depth > maxSearchDepth) {
+      throw new Parse.Error(Parse.Error.INVALID_QUERY, 'Query conditions are nested too deeply.');
     }
-    searched.add(node);
     // The stack returns the last subobject first
+    stack.push(endOfSubobjects);
     for (let i = start, j = stack.length - 1; i < j; i++, j--) {
       const last = stack[j];
       stack[j] = stack[i];

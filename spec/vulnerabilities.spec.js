@@ -16456,4 +16456,86 @@ describe('Vulnerabilities', () => {
       });
     });
   });
+
+  describe('(GHSA-q5g6-5ggq-6g4h) Query with very large conditions', () => {
+    const auth = require('../lib/Auth');
+    const rest = require('../lib/rest');
+    // Error of a find in a class that clients cannot query; the request ends before the database
+    const findError = where => {
+      const config = Config.get(Parse.applicationId);
+      return rest.find(config, auth.nobody(config), 'Locked', where).catch(error => error);
+    };
+    // Conditions with the given number of objects or arrays nested in each other
+    const nested = {
+      objects: count => {
+        let where = {};
+        for (let i = 0; i < count; i++) {
+          where = { a: where };
+        }
+        return where;
+      },
+      arrays: count => {
+        let list = [];
+        for (let i = 1; i < count; i++) {
+          list = [list];
+        }
+        return { a: list };
+      },
+    };
+    const tooDeep = jasmine.objectContaining({
+      code: Parse.Error.INVALID_QUERY,
+      message: 'Query conditions are nested too deeply.',
+    });
+    const forbidden = jasmine.objectContaining({ code: Parse.Error.OPERATION_FORBIDDEN });
+
+    beforeEach(async () => {
+      const schema = new Parse.Schema('Locked');
+      schema.setCLP({ find: {} });
+      await schema.save();
+    });
+
+    it('does not keep a record of every condition that it searches', async () => {
+      const spies = [
+        [WeakSet, 'add'],
+        [WeakMap, 'set'],
+        [Set, 'add'],
+        [Map, 'set'],
+      ].map(([type, method]) => spyOn(type.prototype, method).and.callThrough());
+      // Collection entries added while a query with the given number of conditions is processed
+      const records = async count => {
+        spies.forEach(spy => spy.calls.reset());
+        const conditions = Array.from({ length: count }, (_, i) => ({
+          group: { $in: [[{ value: i }]] },
+        }));
+        const error = await findError({ $or: conditions });
+        const entries = spies.reduce((sum, spy) => sum + spy.calls.count(), 0);
+        expect(error).toEqual(forbidden);
+        return entries;
+      };
+      const few = await records(10);
+      const many = await records(1010);
+      expect(many - few).toBeLessThan(1000);
+    });
+
+    it('does not count conditions next to each other as nesting', async () => {
+      const values = Array.from({ length: 20000 }, () => [{ a: [{ b: 1 }] }]);
+      expect(await findError({ tags: { $in: values } })).toEqual(forbidden);
+    });
+
+    for (const [kind, conditions] of Object.entries(nested)) {
+      it(`searches ${kind} nested 10,000 deep`, async () => {
+        expect(await findError(conditions(10000))).toEqual(forbidden);
+      });
+
+      it(`rejects ${kind} nested deeper than 10,000`, async () => {
+        expect(await findError(conditions(10001))).toEqual(tooDeep);
+      });
+    }
+
+    it('rejects conditions that contain themselves', async () => {
+      const where = { name: 'a' };
+      where.self = where;
+      expect(await findError(where)).toEqual(tooDeep);
+    });
+  });
 });
