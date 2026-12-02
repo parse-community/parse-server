@@ -1,3 +1,10 @@
+# [9.12.0-alpha.10](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.9...9.12.0-alpha.10) (2026-12-02)
+
+
+### Bug Fixes
+
+* Query with very large conditions can block the event loop ([GHSA-q5g6-5ggq-6g4h](https://github.com/parse-community/parse-server/security/advisories/GHSA-q5g6-5ggq-6g4h)) ([#10914](https://github.com/parse-community/parse-server/issues/10914)) ([047057c](https://github.com/parse-community/parse-server/commit/047057cf1e89d62dc0530ebe7cc0f51748573d86))
+
 # [9.12.0-alpha.9](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.8...9.12.0-alpha.9) (2026-11-30)
 
 
