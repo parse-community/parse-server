@@ -252,7 +252,8 @@ const filterSensitiveData = (
   className: string,
   protectedFields: null | Array<any>,
   object: any,
-  protectedFieldsOwnerExempt: ?boolean
+  protectedFieldsOwnerExempt: ?boolean,
+  temporaryKeys: ?Array<string>
 ) => {
   let userId = null;
   if (auth && auth.user) { userId = auth.user.id; }
@@ -335,7 +336,7 @@ const filterSensitiveData = (
 
     // fields not requested by client (excluded),
     // but were needed to apply protectedFields
-    perms?.protectedFields?.temporaryKeys?.forEach(k => delete object[k]);
+    temporaryKeys?.forEach(k => delete object[k]);
   }
 
   for (const key in object) {
@@ -1644,7 +1645,8 @@ class DatabaseController {
                         className,
                         protectedFields,
                         object,
-                        this.options.protectedFieldsOwnerExempt
+                        this.options.protectedFieldsOwnerExempt,
+                        queryOptions.temporaryKeys
                       );
                     })
                   )
@@ -1971,9 +1973,10 @@ class DatabaseController {
       }
     }
 
-    // preserve fields to be removed before sending response to client
+    // preserve fields to be removed before sending response to client; stored in the
+    // query options, as the class-level permissions are shared across requests
     if (serverOnlyKeys.length > 0) {
-      perms.protectedFields.temporaryKeys = serverOnlyKeys;
+      queryOptions.temporaryKeys = serverOnlyKeys;
     }
 
     let protectedKeys = protectedKeysSets.reduce((acc, next) => {
@@ -2243,7 +2246,7 @@ class DatabaseController {
   }
 
   static _validateQuery: (any, boolean, boolean, boolean) => void;
-  static filterSensitiveData: (boolean, boolean, any[], any, any, any, string, any[], any, ?boolean) => void;
+  static filterSensitiveData: (boolean, boolean, any[], any, any, any, string, any[], any, ?boolean, ?(string[])) => void;
   static validateQueryFormat: any => void;
   static logicalOperatorError: (string, any) => any;
 }

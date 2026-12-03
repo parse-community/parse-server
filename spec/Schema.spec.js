@@ -1795,3 +1795,160 @@ describe('Class Level Permissions for requiredAuth', () => {
       );
   });
 });
+
+describe('SchemaController schema data cache', () => {
+  const SchemaCache = require('../lib/Adapters/Cache/SchemaCache').default;
+  const loadSchema = () => Config.get('test').database.loadSchema();
+
+  beforeEach(async () => {
+    await new Parse.Object('CacheTest').save({ name: 'value' });
+    await new Parse.Object('CacheTestSecond').save({ name: 'value' });
+  });
+
+  it('reuses the schema data across schema controllers and requests', async () => {
+    const first = await loadSchema();
+    const second = await loadSchema();
+    expect(second).not.toBe(first);
+    expect(second.schemaData).toBe(first.schemaData);
+
+    await new Parse.Query('CacheTest').find();
+    const third = await loadSchema();
+    expect(third.schemaData).toBe(first.schemaData);
+
+    // A new schema controller uses it already before loading the schema
+    const controller = new SchemaController.SchemaController(Config.get('test').database.adapter);
+    expect(controller.schemaData).toBe(first.schemaData);
+  });
+
+  it('rebuilds the schema data after a field is added or deleted through the schema API', async () => {
+    const before = await loadSchema();
+    const addSchema = new Parse.Schema('CacheTest');
+    addSchema.addString('added');
+    await addSchema.update();
+    const afterAdd = await loadSchema();
+    expect(afterAdd.schemaData).not.toBe(before.schemaData);
+    expect(afterAdd.getExpectedType('CacheTest', 'added')).toEqual({ type: 'String' });
+
+    const deleteSchema = new Parse.Schema('CacheTest');
+    deleteSchema.deleteField('added');
+    await deleteSchema.update();
+    const afterDelete = await loadSchema();
+    expect(afterDelete.schemaData).not.toBe(afterAdd.schemaData);
+    expect(afterDelete.getExpectedType('CacheTest', 'added')).toBeUndefined();
+  });
+
+  it('rebuilds the schema data after a field is added by saving an object', async () => {
+    const before = await loadSchema();
+    await new Parse.Object('CacheTest').save({ added: 1 });
+    const after = await loadSchema();
+    expect(after.schemaData).not.toBe(before.schemaData);
+    expect(after.getExpectedType('CacheTest', 'added')).toEqual({ type: 'Number' });
+  });
+
+  it('rebuilds the schema data after a class is added or deleted through the schema API', async () => {
+    const before = await loadSchema();
+    await new Parse.Schema('CacheTestOther').save();
+    const afterAdd = await loadSchema();
+    expect(afterAdd.schemaData).not.toBe(before.schemaData);
+    expect(before.schemaData.CacheTestOther).toBeUndefined();
+    expect(afterAdd.schemaData.CacheTestOther).toBeDefined();
+
+    await new Parse.Schema('CacheTestOther').delete();
+    const afterDelete = await loadSchema();
+    expect(afterDelete.schemaData).not.toBe(afterAdd.schemaData);
+    expect(afterDelete.schemaData.CacheTestOther).toBeUndefined();
+  });
+
+  it('rebuilds the schema data after the class-level permissions are set', async () => {
+    const before = await loadSchema();
+    expect(before.getClassLevelPermissions('CacheTest').find).toEqual({ '*': true });
+    const permissions = {
+      find: { requiresAuthentication: true },
+      count: { '*': true },
+      get: { '*': true },
+      create: { '*': true },
+      update: { '*': true },
+      delete: { '*': true },
+      addField: { '*': true },
+      protectedFields: { '*': [] },
+    };
+    await before.setPermissions('CacheTest', permissions, SchemaCache.get('CacheTest').fields);
+    const after = await loadSchema();
+    expect(after.schemaData).not.toBe(before.schemaData);
+    expect(after.getClassLevelPermissions('CacheTest').find).toEqual({
+      requiresAuthentication: true,
+    });
+  });
+
+  it('rebuilds the schema data after the schema cache is cleared or a class is removed from it', async () => {
+    const before = await loadSchema();
+    SchemaCache.clear();
+    const afterClear = await loadSchema();
+    expect(afterClear.schemaData).not.toBe(before.schemaData);
+    expect(afterClear.schemaData.CacheTest).toBeDefined();
+
+    SchemaCache.del('CacheTest');
+    const afterDel = await loadSchema();
+    expect(afterDel.schemaData).not.toBe(afterClear.schemaData);
+    expect(afterDel.schemaData.CacheTest).toBeUndefined();
+    expect(afterDel.schemaData.CacheTestSecond).toBeDefined();
+  });
+
+  it('applies the configured protected fields to the schema data built by a new schema controller', async () => {
+    await reconfigureServer({ protectedFields: { CacheTest: { '*': ['name'] } } });
+    await loadSchema();
+    // Store the same schemas under a new identity, so the constructor builds the schema data
+    SchemaCache.put(SchemaCache.all());
+    const controller = new SchemaController.SchemaController(Config.get('test').database.adapter);
+    expect(controller.getClassLevelPermissions('CacheTest').protectedFields['*']).toEqual([
+      'name',
+    ]);
+  });
+
+  it('does not reuse the schema data for other protected fields', async () => {
+    const cached = await loadSchema();
+    const controller = await loadSchema();
+    controller.protectedFields = { CacheTest: { '*': ['name'] } };
+    await controller.reloadData();
+    expect(controller.schemaData).not.toBe(cached.schemaData);
+    expect(controller.getClassLevelPermissions('CacheTest').protectedFields['*']).toEqual([
+      'name',
+    ]);
+    expect(cached.getClassLevelPermissions('CacheTest').protectedFields['*']).toEqual([]);
+  });
+
+  it('reuses the schema data for a copy of the cached schemas', async () => {
+    const cached = await loadSchema();
+    const controller = await loadSchema();
+    spyOn(controller, 'getAllClasses').and.resolveTo([...SchemaCache.all()]);
+    await controller.reloadData();
+    expect(controller.schemaData).toBe(cached.schemaData);
+  });
+
+  it('returns a copy of the fields of a volatile class', async () => {
+    const controller = await loadSchema();
+    const schema = await controller.getOneSchema('_PushStatus', true);
+    schema.fields._rperm = { type: 'Array' };
+    const next = await loadSchema();
+    expect(next.schemaData).toBe(controller.schemaData);
+    expect(next.getExpectedType('_PushStatus', '_rperm')).toBeUndefined();
+  });
+
+  it('builds the schema data without caching it for schemas that differ from the cached ones', async () => {
+    const cached = await loadSchema();
+    const controller = await loadSchema();
+    const snapshot = SchemaCache.all().map(schema =>
+      schema.className === 'CacheTest'
+        ? { ...schema, fields: { ...schema.fields, added: { type: 'String' } } }
+        : schema
+    );
+    spyOn(controller, 'getAllClasses').and.resolveTo(snapshot);
+    await controller.reloadData();
+    expect(controller.schemaData).not.toBe(cached.schemaData);
+    expect(controller.getExpectedType('CacheTest', 'added')).toEqual({ type: 'String' });
+
+    const next = await loadSchema();
+    expect(next.schemaData).toBe(cached.schemaData);
+    expect(next.getExpectedType('CacheTest', 'added')).toBeUndefined();
+  });
+});
