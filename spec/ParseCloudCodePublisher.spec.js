@@ -132,17 +132,25 @@ describe('ParseCloudCodePublisher', function () {
     let server;
     let sockets;
     let client;
+    let connectionCount;
+    let replyToHandshake;
 
     // Starts a server that completes the handshake of the Redis client and never replies to
     // another command, and connects a Redis client to it
     async function connectClient(options) {
       sockets = new Set();
+      connectionCount = 0;
+      replyToHandshake = true;
       server = net.createServer(socket => {
+        connectionCount++;
         sockets.add(socket);
         socket.on('close', () => sockets.delete(socket));
+        socket.on('error', () => {});
         socket.on('data', data => {
           const handshakeCommands = (data.toString().match(/SETINFO/g) || []).length;
-          socket.write('+OK\r\n'.repeat(handshakeCommands));
+          if (replyToHandshake) {
+            socket.write('+OK\r\n'.repeat(handshakeCommands));
+          }
         });
       });
       await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -184,6 +192,27 @@ describe('ParseCloudCodePublisher', function () {
       // Wait for the client to send a ping
       await new Promise(resolve => setTimeout(resolve, 100));
       expect(sockets.size).toBe(1);
+      await publisher.shutdown();
+      await new Promise(resolve => setTimeout(resolve, 100));
+
+      expect(client.isOpen).toBeFalse();
+      expect(sockets.size).toBe(0);
+    });
+
+    it('destroys the connection with a reconnect handshake in flight', async () => {
+      await connectClient();
+      const publisher = new ParseCloudCodePublisher({});
+      publisher.parsePublisher = client;
+      // Drop the connection and leave the handshake of the reconnection without a reply
+      replyToHandshake = false;
+      sockets.forEach(socket => socket.destroy());
+      while (connectionCount < 2 || sockets.size !== 1) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(client.isOpen).toBeTrue();
+      expect(client.isReady).toBeFalse();
+      expect(publisher.pendingMessages.size).toBe(0);
       await publisher.shutdown();
       await new Promise(resolve => setTimeout(resolve, 100));
 
