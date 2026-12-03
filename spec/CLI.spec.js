@@ -327,7 +327,8 @@ describe('execution', () => {
     childProcess.stderr.on('data', data => (output += data));
     await waitForStartup(childProcess, ['parse-server running on']);
     const exit = new Promise(resolve => {
-      childProcess.once('exit', (code, signal) => resolve({ code, signal }));
+      // The close event is emitted after the output streams have ended
+      childProcess.once('close', (code, signal) => resolve({ code, signal }));
     });
     const killTimeout = setTimeout(() => childProcess.kill('SIGKILL'), 5000);
     childProcess.kill('SIGTERM');

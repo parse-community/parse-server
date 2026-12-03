@@ -21,12 +21,19 @@ class ParseCloudCodePublisher {
   }
 
   async shutdown() {
+    const publisher = this.parsePublisher;
     // The in-memory publisher has no connection to close
-    if (typeof this.parsePublisher.close !== 'function' || !this.parsePublisher.isOpen) {
+    if (typeof publisher.close !== 'function' || !publisher.isOpen) {
       return;
     }
     try {
-      await this.parsePublisher.close();
+      // A Redis publisher that is open but not ready, e.g. while reconnecting, cannot send its
+      // queued commands, so close() would never settle; destroy() rejects them instead
+      if (publisher.isReady === false && typeof publisher.destroy === 'function') {
+        publisher.destroy();
+      } else {
+        await publisher.close();
+      }
     } catch (error) {
       logger.error('LiveQuery publisher error on shutdown', { error });
     }

@@ -59,12 +59,18 @@ if (process.env.PARSE_SERVER_TEST_CACHE === 'redis') {
 
     it('closes the publisher on shutdown', async () => {
       await reconfigureServer({ appId: 'test_app_id' });
+      // The server under test uses the test database, with its own adapter instance to shut down
       const server = await ParseServer.startApp({
         appId: 'redis_live_query_shutdown',
         masterKey: 'world',
         port: 1347,
         mountPath: '/1',
         serverURL: 'http://localhost:1347/1',
+        databaseAdapter: new databaseAdapter.constructor({
+          uri: databaseURI,
+          collectionPrefix: 'test_',
+        }),
+        filesAdapter: defaultConfiguration.filesAdapter,
         liveQuery: {
           classNames: ['TestObject'],
           redisURL: 'redis://localhost:6379',
