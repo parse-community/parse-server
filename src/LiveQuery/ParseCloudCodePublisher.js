@@ -43,10 +43,10 @@ class ParseCloudCodePublisher {
           }),
         ]);
       }
-      // close() waits for the replies to the messages in flight and never settles if they do
-      // not arrive, and the connection cannot be destroyed anymore once close() has been
-      // called; so with messages still in flight the connection is destroyed, which rejects them
-      if (this.pendingMessages.size > 0 && typeof publisher.destroy === 'function') {
+      // The connection of a Redis publisher is destroyed and not closed: close() waits for the
+      // replies to all commands in flight, including internal ones such as a ping, and never
+      // settles if they do not arrive. Messages that are still in flight are rejected.
+      if (typeof publisher.destroy === 'function') {
         publisher.destroy();
       } else {
         await publisher.close();

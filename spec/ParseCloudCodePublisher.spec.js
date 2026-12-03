@@ -84,7 +84,7 @@ describe('ParseCloudCodePublisher', function () {
     expect(loggerErrorSpy).toHaveBeenCalledWith('LiveQuery publisher error', { error });
   });
 
-  it('can shutdown an open publisher', async () => {
+  it('closes an open publisher that cannot be destroyed', async () => {
     const publisher = new ParseCloudCodePublisher({});
     publisher.parsePublisher.isOpen = true;
     publisher.parsePublisher.close = jasmine.createSpy('close').and.resolveTo();
@@ -93,7 +93,7 @@ describe('ParseCloudCodePublisher', function () {
     expect(publisher.parsePublisher.close).toHaveBeenCalledTimes(1);
   });
 
-  it('waits for the messages in flight before closing the publisher', async () => {
+  it('waits for the messages in flight before destroying the publisher', async () => {
     const publisher = new ParseCloudCodePublisher({});
     let resolvePublish;
     publisher.parsePublisher.publish.and.returnValue(
@@ -106,12 +106,12 @@ describe('ParseCloudCodePublisher', function () {
     publisher._onCloudCodeMessage('afterSave', { object: new Parse.Object('Test') });
     const shutdown = publisher.shutdown();
     await new Promise(resolve => setImmediate(resolve));
-    expect(publisher.parsePublisher.close).not.toHaveBeenCalled();
+    expect(publisher.parsePublisher.destroy).not.toHaveBeenCalled();
     resolvePublish();
     await shutdown;
 
-    expect(publisher.parsePublisher.close).toHaveBeenCalledTimes(1);
-    expect(publisher.parsePublisher.destroy).not.toHaveBeenCalled();
+    expect(publisher.parsePublisher.destroy).toHaveBeenCalledTimes(1);
+    expect(publisher.parsePublisher.close).not.toHaveBeenCalled();
   });
 
   it('destroys a publisher that is not ready with messages in flight', async () => {
@@ -128,24 +128,41 @@ describe('ParseCloudCodePublisher', function () {
     expect(publisher.parsePublisher.close).not.toHaveBeenCalled();
   });
 
-  it('destroys the connection of a Redis publisher that does not respond', async () => {
-    const logger = require('../lib/logger').default;
-    const loggerErrorSpy = spyOn(logger, 'error');
-    // A server that completes the handshake of the Redis client and never replies to a message
-    const sockets = new Set();
-    const server = net.createServer(socket => {
-      sockets.add(socket);
-      socket.on('close', () => sockets.delete(socket));
-      socket.on('data', data => {
-        const handshakeCommands = (data.toString().match(/SETINFO/g) || []).length;
-        socket.write('+OK\r\n'.repeat(handshakeCommands));
+  describe('with a Redis server that does not respond', () => {
+    let server;
+    let sockets;
+    let client;
+
+    // Starts a server that completes the handshake of the Redis client and never replies to
+    // another command, and connects a Redis client to it
+    async function connectClient(options) {
+      sockets = new Set();
+      server = net.createServer(socket => {
+        sockets.add(socket);
+        socket.on('close', () => sockets.delete(socket));
+        socket.on('data', data => {
+          const handshakeCommands = (data.toString().match(/SETINFO/g) || []).length;
+          socket.write('+OK\r\n'.repeat(handshakeCommands));
+        });
       });
-    });
-    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-    const client = createClient({ url: `redis://127.0.0.1:${server.address().port}` });
-    client.on('error', () => {});
-    try {
+      await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+      client = createClient({ url: `redis://127.0.0.1:${server.address().port}`, ...options });
+      client.on('error', () => {});
       await client.connect();
+    }
+
+    afterEach(async () => {
+      if (client?.isOpen) {
+        client.destroy();
+      }
+      sockets.forEach(socket => socket.destroy());
+      await new Promise(resolve => server.close(resolve));
+    });
+
+    it('destroys the connection with a message in flight', async () => {
+      const logger = require('../lib/logger').default;
+      const loggerErrorSpy = spyOn(logger, 'error');
+      await connectClient();
       const publisher = new ParseCloudCodePublisher({});
       publisher.parsePublisher = client;
       publisher._onCloudCodeMessage('afterSave', { object: new Parse.Object('Test') });
@@ -158,13 +175,21 @@ describe('ParseCloudCodePublisher', function () {
       expect(loggerErrorSpy).toHaveBeenCalledWith('LiveQuery publisher error', {
         error: jasmine.any(Error),
       });
-    } finally {
-      if (client.isOpen) {
-        client.destroy();
-      }
-      sockets.forEach(socket => socket.destroy());
-      await new Promise(resolve => server.close(resolve));
-    }
+    });
+
+    it('destroys the connection with a ping in flight', async () => {
+      await connectClient({ pingInterval: 10 });
+      const publisher = new ParseCloudCodePublisher({});
+      publisher.parsePublisher = client;
+      // Wait for the client to send a ping
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(sockets.size).toBe(1);
+      await publisher.shutdown();
+      await new Promise(resolve => setTimeout(resolve, 100));
+
+      expect(client.isOpen).toBeFalse();
+      expect(sockets.size).toBe(0);
+    });
   });
 
   it('does not close a publisher that is not open', async () => {
