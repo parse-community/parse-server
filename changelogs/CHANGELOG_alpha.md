@@ -1,3 +1,10 @@
+# [9.12.0-alpha.11](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.10...9.12.0-alpha.11) (2026-12-03)
+
+
+### Bug Fixes
+
+* Cloud Code trigger `Parse.Cloud.afterFind(Parse.File)` ignores `forceDownload` and `responseHeaders` if it returns a value ([#10922](https://github.com/parse-community/parse-server/issues/10922)) ([1c7baf1](https://github.com/parse-community/parse-server/commit/1c7baf165371a533ab3adc59ad0f92e16bc68187))
+
 # [9.12.0-alpha.10](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.9...9.12.0-alpha.10) (2026-12-02)
 
 
