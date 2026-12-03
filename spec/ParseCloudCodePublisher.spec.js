@@ -1,6 +1,8 @@
 const ParseCloudCodePublisher = require('../lib/LiveQuery/ParseCloudCodePublisher')
   .ParseCloudCodePublisher;
 const Parse = require('parse/node');
+const net = require('net');
+const { createClient } = require('redis');
 
 describe('ParseCloudCodePublisher', function () {
   beforeEach(function (done) {
@@ -91,37 +93,77 @@ describe('ParseCloudCodePublisher', function () {
     expect(publisher.parsePublisher.close).toHaveBeenCalledTimes(1);
   });
 
-  it('destroys an open publisher that is not ready', async () => {
+  it('waits for the messages in flight before closing the publisher', async () => {
     const publisher = new ParseCloudCodePublisher({});
+    let resolvePublish;
+    publisher.parsePublisher.publish.and.returnValue(
+      new Promise(resolve => (resolvePublish = resolve))
+    );
+    publisher.parsePublisher.isOpen = true;
+    publisher.parsePublisher.isReady = true;
+    publisher.parsePublisher.close = jasmine.createSpy('close').and.resolveTo();
+    publisher.parsePublisher.destroy = jasmine.createSpy('destroy');
+    publisher._onCloudCodeMessage('afterSave', { object: new Parse.Object('Test') });
+    const shutdown = publisher.shutdown();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(publisher.parsePublisher.close).not.toHaveBeenCalled();
+    resolvePublish();
+    await shutdown;
+
+    expect(publisher.parsePublisher.close).toHaveBeenCalledTimes(1);
+    expect(publisher.parsePublisher.destroy).not.toHaveBeenCalled();
+  });
+
+  it('destroys a publisher that is not ready with messages in flight', async () => {
+    const publisher = new ParseCloudCodePublisher({});
+    publisher.parsePublisher.publish.and.returnValue(new Promise(() => {}));
     publisher.parsePublisher.isOpen = true;
     publisher.parsePublisher.isReady = false;
     publisher.parsePublisher.close = jasmine.createSpy('close').and.resolveTo();
     publisher.parsePublisher.destroy = jasmine.createSpy('destroy');
+    publisher._onCloudCodeMessage('afterSave', { object: new Parse.Object('Test') });
     await publisher.shutdown();
 
     expect(publisher.parsePublisher.destroy).toHaveBeenCalledTimes(1);
     expect(publisher.parsePublisher.close).not.toHaveBeenCalled();
   });
 
-  it('destroys a publisher that does not close in time', async () => {
-    jasmine.clock().install();
+  it('destroys the connection of a Redis publisher that does not respond', async () => {
+    const logger = require('../lib/logger').default;
+    const loggerErrorSpy = spyOn(logger, 'error');
+    // A server that completes the handshake of the Redis client and never replies to a message
+    const sockets = new Set();
+    const server = net.createServer(socket => {
+      sockets.add(socket);
+      socket.on('close', () => sockets.delete(socket));
+      socket.on('data', data => {
+        const handshakeCommands = (data.toString().match(/SETINFO/g) || []).length;
+        socket.write('+OK\r\n'.repeat(handshakeCommands));
+      });
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const client = createClient({ url: `redis://127.0.0.1:${server.address().port}` });
+    client.on('error', () => {});
     try {
+      await client.connect();
       const publisher = new ParseCloudCodePublisher({});
-      publisher.parsePublisher.isOpen = true;
-      publisher.parsePublisher.isReady = true;
-      publisher.parsePublisher.close = jasmine
-        .createSpy('close')
-        .and.returnValue(new Promise(() => {}));
-      publisher.parsePublisher.destroy = jasmine.createSpy('destroy');
-      const shutdown = publisher.shutdown();
-      expect(publisher.parsePublisher.destroy).not.toHaveBeenCalled();
-      jasmine.clock().tick(1000);
-      await shutdown;
+      publisher.parsePublisher = client;
+      publisher._onCloudCodeMessage('afterSave', { object: new Parse.Object('Test') });
+      expect(sockets.size).toBe(1);
+      await publisher.shutdown();
+      await new Promise(resolve => setTimeout(resolve, 100));
 
-      expect(publisher.parsePublisher.close).toHaveBeenCalledTimes(1);
-      expect(publisher.parsePublisher.destroy).toHaveBeenCalledTimes(1);
+      expect(client.isOpen).toBeFalse();
+      expect(sockets.size).toBe(0);
+      expect(loggerErrorSpy).toHaveBeenCalledWith('LiveQuery publisher error', {
+        error: jasmine.any(Error),
+      });
     } finally {
-      jasmine.clock().uninstall();
+      if (client.isOpen) {
+        client.destroy();
+      }
+      sockets.forEach(socket => socket.destroy());
+      await new Promise(resolve => server.close(resolve));
     }
   });
 
