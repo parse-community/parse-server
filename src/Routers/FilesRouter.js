@@ -235,63 +235,83 @@ export class FilesRouter {
       if (triggerResult?.file?._name) {
         filename = triggerResult?.file?._name;
         contentType = mime.getType(filename);
+        file = new Parse.File(filename, { base64: '' }, contentType);
       }
 
       const defaultResponseHeaders = { 'X-Content-Type-Options': 'nosniff' };
-
-      if (isFileStreamable(req, filesController)) {
-        const afterFind = await triggers.maybeRunFileTrigger(
+      const runAfterFind = async () => {
+        const fileObject = {
+          file,
+          forceDownload: false,
+          responseHeaders: { ...defaultResponseHeaders },
+        };
+        const result = await triggers.maybeRunFileTrigger(
           triggers.Types.afterFind,
-          { file, forceDownload: false, responseHeaders: { ...defaultResponseHeaders } },
+          fileObject,
           config,
           fileAuth
         );
-        if (afterFind?.forceDownload) {
-          res.set('Content-Disposition', `attachment;filename=${afterFind.file?._name || filename}`);
+        // Properties of a returned object take precedence over the request
+        const returned = result && typeof result === 'object' ? result : {};
+        return {
+          file: returned.file || fileObject.file,
+          forceDownload: returned.forceDownload ?? fileObject.forceDownload,
+          responseHeaders: returned.responseHeaders ?? fileObject.responseHeaders,
+        };
+      };
+      const setResponseHeaders = afterFind => {
+        if (afterFind.forceDownload) {
+          res.set('Content-Disposition', `attachment;filename=${afterFind.file._name || filename}`);
         }
-        for (const [key, value] of Object.entries(afterFind?.responseHeaders ?? defaultResponseHeaders)) {
+        for (const [key, value] of Object.entries(afterFind.responseHeaders)) {
           res.set(key, value);
         }
-        filesController.handleFileStream(config, filename, req, res, contentType).catch(() => {
-          res.status(404);
-          res.set('Content-Type', 'text/plain');
-          res.end('File not found.');
-        });
-        return;
-      }
+      };
+      const getServedData = servedFile => {
+        if (servedFile._source?.format === 'buffer') {
+          return servedFile._source.buffer;
+        }
+        if (typeof servedFile._data === 'string') {
+          return Buffer.from(servedFile._data, 'base64');
+        }
+        throw new Parse.Error(
+          Parse.Error.SCRIPT_FAILED,
+          'File provided by afterFind trigger contains no data.'
+        );
+      };
 
-      let data = await filesController.getFileData(config, filename).catch(() => {
+      let afterFind;
+      if (isFileStreamable(req, filesController)) {
+        afterFind = await runAfterFind();
+        // Stream the stored file unless the trigger replaced the file
+        if (afterFind.file === file) {
+          setResponseHeaders(afterFind);
+          filesController.handleFileStream(config, filename, req, res, contentType).catch(() => {
+            res.status(404);
+            res.set('Content-Type', 'text/plain');
+            res.end('File not found.');
+          });
+          return;
+        }
+      }
+      const storedData = await filesController.getFileData(config, filename).catch(() => {
         res.status(404);
         res.set('Content-Type', 'text/plain');
         res.end('File not found.');
       });
-      if (!data) {
+      if (!storedData) {
         return;
       }
-      file = new Parse.File(filename, { base64: data.toString('base64') }, contentType);
-      const afterFind = await triggers.maybeRunFileTrigger(
-        triggers.Types.afterFind,
-        { file, forceDownload: false, responseHeaders: { ...defaultResponseHeaders } },
-        config,
-        fileAuth
-      );
-
-      if (afterFind?.file) {
-        contentType = mime.getType(afterFind.file._name);
-        data = Buffer.from(afterFind.file._data, 'base64');
+      if (!afterFind) {
+        file = new Parse.File(filename, { base64: storedData.toString('base64') }, contentType);
+        afterFind = await runAfterFind();
       }
 
+      const data = getServedData(afterFind.file);
       res.status(200);
-      res.set('Content-Type', contentType);
+      res.set('Content-Type', mime.getType(afterFind.file._name));
       res.set('Content-Length', data.length);
-      if (afterFind.forceDownload) {
-        res.set('Content-Disposition', `attachment;filename=${afterFind.file._name}`);
-      }
-      if (afterFind.responseHeaders) {
-        for (const [key, value] of Object.entries(afterFind.responseHeaders)) {
-          res.set(key, value);
-        }
-      }
+      setResponseHeaders(afterFind);
       res.end(data);
     } catch (e) {
       const err = triggers.resolveError(e, {

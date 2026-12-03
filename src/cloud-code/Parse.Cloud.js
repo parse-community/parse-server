@@ -515,6 +515,8 @@ ParseCloud.afterDelete = function (parseClass, handler, validationHandler) {
  * }, { ...validationObject });
  *```
  *
+ * For {@link Parse.File}, the function takes a {@link Parse.Cloud.FileTriggerRequest}. To serve a different stored file, return an object with the property `file` set to a {@link Parse.File} with the name of that stored file. Only the name of the returned file is used. Any other return value is ignored.
+ *
  * @method beforeFind
  * @name Parse.Cloud.beforeFind
  * @param {(String|Parse.Object)} arg1 The Parse.Object subclass to register the before find function for. This can instead be a String that is the className of the subclass.
@@ -561,6 +563,11 @@ ParseCloud.beforeFind = function (parseClass, handler, validationHandler) {
  *   // code here
  * }, { ...validationObject });
  *```
+ *
+ * For {@link Parse.File}, the function takes a {@link Parse.Cloud.FileTriggerRequest}. To change the response of a file download, set `forceDownload` or `responseHeaders` on the request, or return an object with any of the following properties. Any other return value is ignored.
+ * - `file`: A {@link Parse.File} that is served instead of the stored file. It has to contain its data, for example a file created from a base64 string or a buffer. If not set, the stored file is served.
+ * - `forceDownload`: Replaces `forceDownload` of the request. If not set, the value of the request is used.
+ * - `responseHeaders`: Replaces `responseHeaders` of the request as a whole, including the default header. If not set, the headers of the request are used.
  *
  * @method afterFind
  * @name Parse.Cloud.afterFind
@@ -760,11 +767,11 @@ module.exports = ParseCloud;
  * @property {Integer} contentLength The value from Content-Length header
  * @property {String} ip The IP address of the client making the request.
  * @property {Object} headers The original HTTP headers for the request.
- * @property {String} triggerName The name of the trigger (`beforeSave`, `afterSave`)
+ * @property {String} triggerName The name of the trigger (`beforeSave`, `afterSave`, ...)
  * @property {Object} log The current logger inside Parse Server.
  * @property {Object} config The Parse Server config.
- * @property {Boolean} forceDownload (afterFind only) If set to `true`, the file response will include a `Content-Disposition: attachment` header, prompting the browser to download the file instead of displaying it inline.
- * @property {Object} responseHeaders (afterFind only) The headers that will be set on the file response. By default contains `{ 'X-Content-Type-Options': 'nosniff' }`. Modify this object to add, change, or remove response headers.
+ * @property {Boolean} forceDownload (afterFind of a file download only) If set to `true`, the file response will include a `Content-Disposition: attachment` header, prompting the browser to download the file instead of displaying it inline.
+ * @property {Object} responseHeaders (afterFind of a file download only) The headers that will be set on the file response. By default contains `{ 'X-Content-Type-Options': 'nosniff' }`. Modify this object to add, change, or remove response headers.
  */
 
 /**
