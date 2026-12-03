@@ -146,10 +146,16 @@ describe('ParseCloudCodePublisher', function () {
         sockets.add(socket);
         socket.on('close', () => sockets.delete(socket));
         socket.on('error', () => {});
+        // A command can arrive split over several chunks, so the commands are counted on all data
+        // received on the connection
+        let received = '';
+        let replies = 0;
         socket.on('data', data => {
-          const handshakeCommands = (data.toString().match(/SETINFO/g) || []).length;
+          received += data.toString();
+          const handshakeCommands = (received.match(/SETINFO/g) || []).length;
           if (replyToHandshake) {
-            socket.write('+OK\r\n'.repeat(handshakeCommands));
+            socket.write('+OK\r\n'.repeat(handshakeCommands - replies));
+            replies = handshakeCommands;
           }
         });
       });
