@@ -2,6 +2,9 @@ import { ParsePubSub } from './ParsePubSub';
 import Parse from 'parse/node';
 import logger from '../logger';
 
+// Time in milliseconds to wait for the publisher to close before its connection is destroyed
+const SHUTDOWN_TIMEOUT = 1000;
+
 class ParseCloudCodePublisher {
   parsePublisher: Object;
 
@@ -26,16 +29,30 @@ class ParseCloudCodePublisher {
     if (typeof publisher.close !== 'function' || !publisher.isOpen) {
       return;
     }
+    const canDestroy = typeof publisher.destroy === 'function';
+    let timer;
     try {
       // A Redis publisher that is open but not ready, e.g. while reconnecting, cannot send its
       // queued commands, so close() would never settle; destroy() rejects them instead
-      if (publisher.isReady === false && typeof publisher.destroy === 'function') {
+      if (publisher.isReady === false && canDestroy) {
         publisher.destroy();
-      } else {
-        await publisher.close();
+        return;
+      }
+      // close() waits for the replies to the commands in flight and never settles if the
+      // connection is lost before they arrive, so the wait is bounded
+      const timedOut = await Promise.race([
+        Promise.resolve(publisher.close()).then(() => false),
+        new Promise(resolve => {
+          timer = setTimeout(() => resolve(true), SHUTDOWN_TIMEOUT);
+        }),
+      ]);
+      if (timedOut && canDestroy) {
+        publisher.destroy();
       }
     } catch (error) {
       logger.error('LiveQuery publisher error on shutdown', { error });
+    } finally {
+      clearTimeout(timer);
     }
   }
 

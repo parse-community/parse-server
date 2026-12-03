@@ -103,6 +103,28 @@ describe('ParseCloudCodePublisher', function () {
     expect(publisher.parsePublisher.close).not.toHaveBeenCalled();
   });
 
+  it('destroys a publisher that does not close in time', async () => {
+    jasmine.clock().install();
+    try {
+      const publisher = new ParseCloudCodePublisher({});
+      publisher.parsePublisher.isOpen = true;
+      publisher.parsePublisher.isReady = true;
+      publisher.parsePublisher.close = jasmine
+        .createSpy('close')
+        .and.returnValue(new Promise(() => {}));
+      publisher.parsePublisher.destroy = jasmine.createSpy('destroy');
+      const shutdown = publisher.shutdown();
+      expect(publisher.parsePublisher.destroy).not.toHaveBeenCalled();
+      jasmine.clock().tick(1000);
+      await shutdown;
+
+      expect(publisher.parsePublisher.close).toHaveBeenCalledTimes(1);
+      expect(publisher.parsePublisher.destroy).toHaveBeenCalledTimes(1);
+    } finally {
+      jasmine.clock().uninstall();
+    }
+  });
+
   it('does not close a publisher that is not open', async () => {
     const publisher = new ParseCloudCodePublisher({});
     publisher.parsePublisher.isOpen = false;
