@@ -23,6 +23,44 @@ describe('ProtectedFields', function () {
     expect(fetched.has('favoriteColor')).toBeTruthy();
   });
 
+  describe('configuration', function () {
+    const defaults = require('../lib/defaults').default;
+
+    it('should not change the default protected fields', async function () {
+      const defaultProtectedFields = structuredClone(defaults.protectedFields);
+      await reconfigureServer({ userSensitiveFields: ['ssn'] });
+      expect(defaults.protectedFields).toEqual(defaultProtectedFields);
+      expect(Config.get(Parse.applicationId).protectedFields._User['*']).toEqual(
+        jasmine.arrayWithExactContents(['email', 'ssn'])
+      );
+    });
+
+    it('should not change the configured protected fields', async function () {
+      const protectedFields = { _User: { '*': ['ssn'] } };
+      await reconfigureServer({ protectedFields });
+      expect(protectedFields).toEqual({ _User: { '*': ['ssn'] } });
+      expect(Config.get(Parse.applicationId).protectedFields._User['*']).toEqual(
+        jasmine.arrayWithExactContents(['email', 'ssn'])
+      );
+    });
+
+    it('should apply the protected fields of a new server configuration', async function () {
+      const user = new Parse.User();
+      user.setUsername('Alice');
+      user.setPassword('sekrit');
+      user.set('ssn', '999-99-9999');
+      const acl = new Parse.ACL();
+      acl.setPublicReadAccess(true);
+      user.setACL(acl);
+      await user.signUp();
+      await Parse.User.logOut();
+      expect((await new Parse.Query(Parse.User).get(user.id)).get('ssn')).toBe('999-99-9999');
+
+      await reconfigureServer({ userSensitiveFields: ['ssn'] });
+      expect((await new Parse.Query(Parse.User).get(user.id)).has('ssn')).toBeFalse();
+    });
+  });
+
   describe('interaction with legacy userSensitiveFields', function () {
     it('should fall back on sensitive fields if protected fields are not configured', async function () {
       const userSensitiveFields = ['phoneNumber', 'timeZone'];
@@ -1698,6 +1736,89 @@ describe('ProtectedFields', function () {
       expect(object.get('test')).toBe('test');
       expect(object.get('owner')).toBe(undefined);
       done();
+    });
+
+    it('should return the pointer field in a later query without keys', async () => {
+      await updateCLP({
+        get: { '*': true },
+        find: { '*': true },
+        protectedFields: {
+          '*': ['field', 'test'],
+          'userField:owner': ['test'],
+        },
+      });
+
+      // The pointer field is projected only to apply the protected fields
+      const { data: projected } = await request({
+        url: `${Parse.serverURL}/classes/${className}/${obj.id}`,
+        qs: { keys: 'field' },
+        headers,
+      });
+      expect(projected.field).toBe('field');
+      expect(projected.owner).toBeUndefined();
+
+      const { data: object } = await request({
+        url: `${Parse.serverURL}/classes/${className}/${obj.id}`,
+        headers,
+      });
+      expect(object.field).toBe('field');
+      expect(object.test).toBeUndefined();
+      expect(object.owner).toEqual(jasmine.objectContaining({ objectId: user1.id }));
+    });
+
+    it('should return the pointer field to another client after a query with keys', async () => {
+      await updateCLP({
+        get: { '*': true },
+        find: { '*': true },
+        protectedFields: {
+          '*': ['test'],
+          'userField:owner': ['test'],
+        },
+      });
+
+      await request({
+        url: `${Parse.serverURL}/classes/${className}`,
+        qs: { keys: 'field' },
+        headers,
+      });
+
+      const { data } = await request({
+        url: `${Parse.serverURL}/classes/${className}`,
+        headers: {
+          'X-Parse-Application-Id': Parse.applicationId,
+          'X-Parse-Rest-API-Key': 'rest',
+        },
+      });
+      expect(data.results.length).toBe(1);
+      expect(data.results[0].field).toBe('field');
+      expect(data.results[0].owner).toEqual(jasmine.objectContaining({ objectId: user1.id }));
+    });
+
+    it('should return the pointer field to the master key after a query with keys', async () => {
+      await updateCLP({
+        get: { '*': true },
+        find: { '*': true },
+        protectedFields: {
+          '*': ['test'],
+          'userField:owner': ['test'],
+        },
+      });
+
+      await request({
+        url: `${Parse.serverURL}/classes/${className}`,
+        qs: { keys: 'field' },
+        headers,
+      });
+
+      const { data } = await request({
+        url: `${Parse.serverURL}/classes/${className}`,
+        headers: {
+          'X-Parse-Application-Id': Parse.applicationId,
+          'X-Parse-Master-Key': Parse.masterKey,
+        },
+      });
+      expect(data.results.length).toBe(1);
+      expect(data.results[0].owner).toEqual(jasmine.objectContaining({ objectId: user1.id }));
     });
   });
 
