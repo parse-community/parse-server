@@ -52,6 +52,7 @@ A big _thank you_ 🙏 to our [sponsors](#sponsors) and [backers](#backers) who 
   - [Running Parse Server elsewhere](#running-parse-server-elsewhere)
     - [Sample Application](#sample-application)
     - [Parse Server + Express](#parse-server--express)
+    - [Deploy with Docker Compose](#deploy-with-docker-compose)
   - [Parse Server Health](#parse-server-health)
     - [Status Values](#status-values)
 - [Configuration](#configuration)
@@ -228,7 +229,6 @@ We have provided a basic [Node.js application](https://github.com/parse-communit
 - [Glitch](https://glitch.com/edit/#!/parse-server)
 - [Flynn](https://flynn.io/blog/parse-apps-on-flynn)
 - [Elestio](https://elest.io/open-source/parse)
-- [Weeny Cloud](https://weeny.cloud/deploy/parse-server)
 
 ### Parse Server + Express
 
@@ -260,6 +260,10 @@ app.listen(1337, function () {
 ```
 
 For a full list of available options, run `parse-server --help` or take a look at [Parse Server Configurations][server-options].
+
+### Deploy with Docker Compose
+
+[Weeny Cloud](https://weeny.cloud/deploy/parse-server) deploys Parse Server and MongoDB on a VM using Docker Compose. The [setup guide](https://weeny.cloud/recipes/parse-server) covers configuration and backups.
 
 ## Parse Server Health
 
