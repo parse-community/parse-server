@@ -1,3 +1,10 @@
+# [9.12.0-alpha.12](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.11...9.12.0-alpha.12) (2026-12-05)
+
+
+### Features
+
+* Add file data access via `request.file.getData()` in Cloud Code triggers `Parse.Cloud.beforeFind(Parse.File)` and `Parse.Cloud.afterFind(Parse.File)` ([#10932](https://github.com/parse-community/parse-server/issues/10932)) ([53ac33c](https://github.com/parse-community/parse-server/commit/53ac33cb9d1834917ae30011015ce9ac88ec8090))
+
 # [9.12.0-alpha.11](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.10...9.12.0-alpha.11) (2026-12-03)
 
 
