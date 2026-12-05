@@ -1293,11 +1293,15 @@ export class MongoStorageAdapter implements StorageAdapter {
     // a transactional batch sends its requests in parallel over different connections; a command
     // that reaches the database before the one starting the transaction fails with
     // NoSuchTransaction (251). Start the transaction before the session is handed out, with a
-    // lookup that matches nothing in a collection that always exists.
+    // lookup that matches nothing in a collection that always exists. The lookup reads from the
+    // primary, because the driver rejects any other read preference in a transaction.
     try {
       await this.database
         .collection(this._collectionPrefix + MongoSchemaCollectionName)
-        .findOne({ _id: null }, { session: transactionalSection });
+        .findOne(
+          { _id: null },
+          { session: transactionalSection, readPreference: ReadPreference.PRIMARY }
+        );
     } catch (error) {
       await transactionalSection.endSession();
       return this.handleError(error);
