@@ -933,14 +933,14 @@ function createStoredDataReaders(config) {
   return { readStoredData, readStoredBase64 };
 }
 
-// File for a find trigger; getData() reads the stored data if the file has none
+// File for a find trigger; getData() reads the stored data if the file is created without data
 function createStoredFile(name, contentType, readBase64, base64 = '') {
   const file = new Parse.File(name, { base64 }, contentType);
   Object.defineProperty(file, 'getData', {
     configurable: true,
     writable: true,
     value: async options => {
-      if (file._data || file._url || file._source?.format === 'buffer') {
+      if (base64 || file._data || file._url || file._source?.format === 'buffer') {
         return Parse.File.prototype.getData.call(file, options);
       }
       return readBase64(name);

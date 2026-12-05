@@ -5800,6 +5800,18 @@ describe('Parse.File hooks', () => {
       });
     }
 
+    it('does not provide the stored data for a file that afterFind empties', async () => {
+      const data = [];
+      Parse.Cloud.afterFind(Parse.File, async req => {
+        req.file._data = '';
+        data.push(await req.file.getData().catch(() => undefined));
+      });
+      const response = await download(false);
+      expect(response.status).toBe(200);
+      expect(response.text).toBe('');
+      expect(data).not.toEqual([base64('original')]);
+    });
+
     it('rejects with a file read error if a trigger asks for the data of a missing file', async () => {
       let error;
       Parse.Cloud.beforeFind(Parse.File, async req => {
