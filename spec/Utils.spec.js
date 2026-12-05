@@ -484,4 +484,37 @@ describe('Utils', () => {
       expect(Utils.safeToJSON(object)).toBeUndefined();
     });
   });
+
+  describe('memoizeAsync', () => {
+    it('runs the function once per argument', async () => {
+      const load = jasmine.createSpy('load').and.callFake(async key => `${key}-value`);
+      const memoized = Utils.memoizeAsync(load);
+      const results = await Promise.all([memoized('a'), memoized('a'), memoized('b')]);
+      results.push(await memoized('a'));
+      expect(results).toEqual(['a-value', 'a-value', 'b-value', 'a-value']);
+      expect(load.calls.allArgs()).toEqual([['a'], ['b']]);
+    });
+
+    for (const failure of ['rejects', 'throws']) {
+      it(`runs the function again after it ${failure}`, async () => {
+        const error = new Error('failed');
+        let calls = 0;
+        const memoized = Utils.memoizeAsync(key => {
+          calls++;
+          if (calls > 1) {
+            return Promise.resolve(`${key}-value`);
+          }
+          if (failure === 'throws') {
+            throw error;
+          }
+          return Promise.reject(error);
+        });
+        await expectAsync(Promise.all([memoized('a'), memoized('a')])).toBeRejectedWith(error);
+        expect(calls).toBe(1);
+        expect(await memoized('a')).toBe('a-value');
+        expect(await memoized('a')).toBe('a-value');
+        expect(calls).toBe(2);
+      });
+    }
+  });
 });
