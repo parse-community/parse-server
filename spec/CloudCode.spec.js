@@ -5918,6 +5918,51 @@ describe('Parse.File hooks', () => {
       expect(response.data).toEqual({ code: Parse.Error.SCRIPT_FAILED, error: 'unauthorized' });
     });
   });
+
+  describe('find trigger request', () => {
+    let file;
+
+    const requests = {
+      'file download': () => ({ url: file.url() }),
+      'file download with a range': () => ({ url: file.url(), headers: { Range: 'bytes=0-1' } }),
+      'file metadata request': () => ({
+        url: `http://localhost:8378/1/files/test/metadata/${file._name}`,
+      }),
+    };
+    const send = (name, headers) => {
+      const options = requests[name]();
+      return request({ ...options, headers: { ...options.headers, ...headers } });
+    };
+
+    beforeEach(async () => {
+      file = new Parse.File('popeye.txt', [1, 2, 3], 'text/plain');
+      await file.save({ useMasterKey: true });
+    });
+
+    for (const trigger of ['beforeFind', 'afterFind']) {
+      for (const name of Object.keys(requests)) {
+        it(`provides the request headers and the client IP address in ${trigger} of a ${name}`, async () => {
+          await reconfigureServer({ trustProxy: true });
+          const triggerRequests = [];
+          Parse.Cloud[trigger](Parse.File, req => {
+            triggerRequests.push({ header: req.headers?.['x-custom-header'], ip: req.ip });
+          });
+          await send(name, { 'X-Custom-Header': 'custom-value', 'X-Forwarded-For': '203.0.113.7' });
+          expect(triggerRequests).toEqual([{ header: 'custom-value', ip: '203.0.113.7' }]);
+        });
+      }
+    }
+
+    it('provides the IP address of the connection in a find trigger if no proxy is trusted', async () => {
+      const ips = [];
+      Parse.Cloud.beforeFind(Parse.File, req => {
+        ips.push(req.ip);
+      });
+      await send('file download', { 'X-Forwarded-For': '203.0.113.7' });
+      expect(ips.length).toBe(1);
+      expect(['127.0.0.1', '::1', '::ffff:127.0.0.1']).toContain(ips[0]);
+    });
+  });
 });
 
 describe('Cloud Config hooks', () => {
