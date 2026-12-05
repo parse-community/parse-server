@@ -1,3 +1,10 @@
+# [9.12.0-alpha.13](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.12...9.12.0-alpha.13) (2026-12-05)
+
+
+### Bug Fixes
+
+* Request properties `headers` and `ip` are `undefined` in Cloud Code triggers `Parse.Cloud.beforeFind(Parse.File)` and `Parse.Cloud.afterFind(Parse.File)` ([#10934](https://github.com/parse-community/parse-server/issues/10934)) ([28ee2fe](https://github.com/parse-community/parse-server/commit/28ee2fe6ec94d3c37a625b8a7c932be317ac99aa))
+
 # [9.12.0-alpha.12](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.11...9.12.0-alpha.12) (2026-12-05)
 
 
