@@ -215,7 +215,7 @@ export class FilesRouter {
   }
 
   async getHandler(req, res) {
-    const config = Config.get(req.params.appId);
+    const config = getRequestConfig(req);
     if (!config) {
       const error = createSanitizedHttpError(403, 'Invalid application ID.', config);
       res.status(error.status);
@@ -864,7 +864,7 @@ export class FilesRouter {
 
   async metadataHandler(req, res) {
     try {
-      const config = Config.get(req.params.appId);
+      const config = getRequestConfig(req);
       if (!config) {
         res.status(200);
         res.json({});
@@ -918,6 +918,16 @@ export class FilesRouter {
       res.json({ code: err.code, error: err.message });
     }
   }
+}
+
+// Config of the app that a file request names, with the request headers and client IP for triggers
+function getRequestConfig(req) {
+  const config = Config.get(req.params.appId);
+  if (config) {
+    config.headers = req.headers;
+    config.ip = req.ip;
+  }
+  return config;
 }
 
 // Readers of stored data for a request; a file is read and encoded at most once
