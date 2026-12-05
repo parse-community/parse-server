@@ -609,6 +609,33 @@ class Utils {
       return undefined;
     }
   }
+
+  /**
+   * @function memoizeAsync
+   * @description Wraps an async function so that it runs once per argument; later
+   * calls with the same argument get the same result. Arguments are compared like
+   * the keys of a `Map`, so an object matches only itself. A failed call is not
+   * kept, so the next call with that argument runs the function again. Results are
+   * never evicted and are kept for as long as the returned function is referenced,
+   * so use the returned function in a short-lived scope, such as a single request.
+   * @param {Function} fn The async function to wrap; it takes one argument.
+   * @returns {Function} A function that returns a promise of the result of `fn`.
+   */
+  static memoizeAsync(fn) {
+    const results = new Map();
+    return arg => {
+      if (!results.has(arg)) {
+        results.set(
+          arg,
+          new Promise(resolve => resolve(fn(arg))).catch(error => {
+            results.delete(arg);
+            throw error;
+          })
+        );
+      }
+      return results.get(arg);
+    };
+  }
 }
 
 module.exports = Utils;

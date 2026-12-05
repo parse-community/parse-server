@@ -8,6 +8,12 @@ const Utils = require('../Utils');
 import { Readable } from 'stream';
 import { createSanitizedHttpError } from '../Error';
 
+class FileNotFoundError extends Parse.Error {
+  constructor() {
+    super(Parse.Error.FILE_READ_ERROR, 'File not found.');
+  }
+}
+
 /**
  * Wraps a readable stream in a Readable that enforces a byte size limit.
  * Data flow is lazy: the source is not read until a consumer starts reading
@@ -224,7 +230,8 @@ export class FilesRouter {
       const filesController = config.filesController;
       const mime = (await import('mime')).default;
       let contentType = mime.getType(filename);
-      let file = new Parse.File(filename, { base64: '' }, contentType);
+      const { readStoredData, readStoredBase64 } = createStoredDataReaders(config);
+      let file = createStoredFile(filename, contentType, readStoredBase64);
       const fileAuth = req.auth;
       const triggerResult = await triggers.maybeRunFileTrigger(
         triggers.Types.beforeFind,
@@ -235,7 +242,7 @@ export class FilesRouter {
       if (triggerResult?.file?._name) {
         filename = triggerResult?.file?._name;
         contentType = mime.getType(filename);
-        file = new Parse.File(filename, { base64: '' }, contentType);
+        file = createStoredFile(filename, contentType, readStoredBase64);
       }
 
       const defaultResponseHeaders = { 'X-Content-Type-Options': 'nosniff' };
@@ -294,16 +301,11 @@ export class FilesRouter {
           return;
         }
       }
-      const storedData = await filesController.getFileData(config, filename).catch(() => {
-        res.status(404);
-        res.set('Content-Type', 'text/plain');
-        res.end('File not found.');
-      });
-      if (!storedData) {
-        return;
-      }
+      // A missing stored file is not found, also if the trigger replaced the file
+      await readStoredData(filename);
       if (!afterFind) {
-        file = new Parse.File(filename, { base64: storedData.toString('base64') }, contentType);
+        const base64 = await readStoredBase64(filename);
+        file = createStoredFile(filename, contentType, readStoredBase64, base64);
         afterFind = await runAfterFind();
       }
 
@@ -314,6 +316,12 @@ export class FilesRouter {
       setResponseHeaders(afterFind);
       res.end(data);
     } catch (e) {
+      if (e instanceof FileNotFoundError) {
+        res.status(404);
+        res.set('Content-Type', 'text/plain');
+        res.end('File not found.');
+        return;
+      }
       const err = triggers.resolveError(e, {
         code: Parse.Error.SCRIPT_FAILED,
         message: `Could not find file: ${filename}.`,
@@ -864,8 +872,10 @@ export class FilesRouter {
       }
       FilesRouter._validateFileDownload(req, config);
       const { filesController } = config;
-      let filename = FilesRouter._getFilenameFromParams(req);
-      const file = new Parse.File(filename, { base64: '' });
+      const requestedFilename = FilesRouter._getFilenameFromParams(req);
+      let filename = requestedFilename;
+      const { readStoredBase64 } = createStoredDataReaders(config);
+      let file = createStoredFile(filename, undefined, readStoredBase64);
       const fileAuth = req.auth;
       const triggerResult = await triggers.maybeRunFileTrigger(
         triggers.Types.beforeFind,
@@ -875,6 +885,9 @@ export class FilesRouter {
       );
       if (triggerResult?.file?._name) {
         filename = triggerResult.file._name;
+      }
+      if (filename !== requestedFilename) {
+        file = createStoredFile(filename, undefined, readStoredBase64);
       }
       const data = await filesController.getMetadata(filename).catch(() => {
         res.status(200);
@@ -892,6 +905,11 @@ export class FilesRouter {
       res.status(200);
       res.json(data);
     } catch (e) {
+      if (e instanceof FileNotFoundError) {
+        res.status(200);
+        res.json({});
+        return;
+      }
       const err = triggers.resolveError(e, {
         code: Parse.Error.SCRIPT_FAILED,
         message: 'Could not get file metadata.',
@@ -900,6 +918,35 @@ export class FilesRouter {
       res.json({ code: err.code, error: err.message });
     }
   }
+}
+
+// Readers of stored data for a request; a file is read and encoded at most once
+function createStoredDataReaders(config) {
+  const readStoredData = Utils.memoizeAsync(name =>
+    config.filesController.getFileData(config, name).catch(() => {
+      throw new FileNotFoundError();
+    })
+  );
+  const readStoredBase64 = Utils.memoizeAsync(async name =>
+    (await readStoredData(name)).toString('base64')
+  );
+  return { readStoredData, readStoredBase64 };
+}
+
+// File for a find trigger; getData() reads the stored data if the file has none
+function createStoredFile(name, contentType, readBase64, base64 = '') {
+  const file = new Parse.File(name, { base64 }, contentType);
+  Object.defineProperty(file, 'getData', {
+    configurable: true,
+    writable: true,
+    value: async options => {
+      if (file._data || file._url || file._source?.format === 'buffer') {
+        return Parse.File.prototype.getData.call(file, options);
+      }
+      return readBase64(name);
+    },
+  });
+  return file;
 }
 
 function isFileStreamable(req, filesController) {
