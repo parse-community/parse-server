@@ -1,3 +1,10 @@
+# [9.12.0-alpha.14](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.13...9.12.0-alpha.14) (2026-12-05)
+
+
+### Bug Fixes
+
+* Bump proxy-addr from 2.0.7 to 2.0.8 ([#10937](https://github.com/parse-community/parse-server/issues/10937)) ([905e305](https://github.com/parse-community/parse-server/commit/905e3055003ac9e6b4db09b368d9ea70632f411f))
+
 # [9.12.0-alpha.13](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.12...9.12.0-alpha.13) (2026-12-05)
 
 
