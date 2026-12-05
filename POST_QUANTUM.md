@@ -28,7 +28,7 @@ Parse Server's own code does no key exchange and no signing. Its exposure is:
 
 - [ ] Add a security check that warns when the Node.js runtime cannot negotiate `X25519MLKEM768`; `tls.createSecureContext({ ecdhCurve: 'X25519MLKEM768' })` throws on OpenSSL 3.0.
 - [ ] Update `.nvmrc` from Node.js 20 to Node.js 24.
-- [ ] Replace `node-forge` in the Game Center adapter with Node.js `X509Certificate` and `crypto.verify`, so that non-RSA certificates can be verified. `node-forge` parses RSA keys only and is not a declared dependency.
+- [ ] Replace `node-forge` in the Game Center adapter with Node.js `X509Certificate` and `crypto.verify`, so that non-RSA certificates can be verified. `node-forge` parses RSA keys only.
 - [ ] Move ID token verification of the Apple, Google, Facebook and Keycloak adapters to `jose`, with a per-provider list of allowed algorithms that defaults to `RS256`. `jsonwebtoken` and `jwks-rsa` cannot verify ML-DSA. Error messages change, so release this in Parse Server 10.
 - [ ] Publish the [deployment suggestions](#deployments) in the Parse Server guide.
 
@@ -72,8 +72,8 @@ The following list is a suggestion for orientation. It covers deployment setting
 - Node.js 22.20+, 24 or 26. Official binaries bundle OpenSSL 3.5; distribution builds need a system OpenSSL 3.5. The official Parse Server Docker image already qualifies.
 - A private network for the hop from the TLS terminator to Parse Server, or TLS termination there with OpenSSL 3.5.
 - PostgreSQL 18 with `X25519MLKEM768` in `ssl_groups`; MongoDB on OpenSSL 3.5, or a private network.
+- No classical-only `ecdhCurve` in operator TLS options, such as `databaseOptions`, the LDAP adapter's `tlsOptions` or Redis socket options; such a value replaces the default groups that include `X25519MLKEM768`.
 - Rotation of long-lived secrets once all hops use hybrid key exchange: master key, read-only master key, maintenance key, webhook key and OAuth client secrets.
-- `passwordPolicy.resetTokenValidityDuration` and `emailVerifyTokenValidityDuration` set, since by default these tokens never expire.
 - No long-lived secrets in Web Push payloads.
 
 ## Milestones
