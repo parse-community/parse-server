@@ -1,3 +1,10 @@
+# [9.12.0-alpha.21](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.20...9.12.0-alpha.21) (2026-12-06)
+
+
+### Bug Fixes
+
+* Bump ip-address from 10.7.2 to 10.7.7 ([#10946](https://github.com/parse-community/parse-server/issues/10946)) ([4edc144](https://github.com/parse-community/parse-server/commit/4edc144029b3b220fba55c55521c15f36becc083))
+
 # [9.12.0-alpha.20](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.19...9.12.0-alpha.20) (2026-12-06)
 
 
