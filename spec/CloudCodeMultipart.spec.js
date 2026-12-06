@@ -135,6 +135,30 @@ describe('Cloud Code Multipart', () => {
     expect(result.data.result.content).toBe('hello world');
   });
 
+  it('should trim content type of file field from multipart request', async () => {
+    Parse.Cloud.define('multipartFileContentType', req => {
+      return { contentType: req.params.doc.contentType };
+    });
+
+    const boundary = '----TestBoundaryContentType';
+    const body = buildMultipartBody(boundary, [
+      { name: 'doc', filename: 'doc.txt', contentType: 'text/plain ', data: Buffer.from('hello') },
+    ]);
+
+    const result = await postMultipart(
+      `http://localhost:8378/1/functions/multipartFileContentType`,
+      {
+        'Content-Type': `multipart/form-data; boundary=${boundary}`,
+        'X-Parse-Application-Id': 'test',
+        'X-Parse-REST-API-Key': 'rest',
+      },
+      body
+    );
+
+    expect(result.status).toBe(200);
+    expect(result.data.result.contentType).toBe('text/plain');
+  });
+
   it('should parse mixed text and file fields from multipart request', async () => {
     Parse.Cloud.define('multipartMixed', req => {
       return {
