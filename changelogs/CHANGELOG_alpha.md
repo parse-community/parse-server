@@ -1,3 +1,10 @@
+# [9.12.0-alpha.24](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.23...9.12.0-alpha.24) (2026-12-06)
+
+
+### Bug Fixes
+
+* Bump websocket-driver from 0.7.5 to 0.8.3 ([#10950](https://github.com/parse-community/parse-server/issues/10950)) ([438250a](https://github.com/parse-community/parse-server/commit/438250a6a9741b604d7be422e5d53f33e52b1161))
+
 # [9.12.0-alpha.23](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.22...9.12.0-alpha.23) (2026-12-06)
 
 
