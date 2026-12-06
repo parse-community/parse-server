@@ -1,3 +1,10 @@
+# [9.12.0-alpha.22](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.21...9.12.0-alpha.22) (2026-12-06)
+
+
+### Bug Fixes
+
+* Bump moment from 2.29.4 to 2.31.0 ([#10947](https://github.com/parse-community/parse-server/issues/10947)) ([2ee4253](https://github.com/parse-community/parse-server/commit/2ee4253e85982aa8d019e857d729a5841cf16556))
+
 # [9.12.0-alpha.21](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.20...9.12.0-alpha.21) (2026-12-06)
 
 
