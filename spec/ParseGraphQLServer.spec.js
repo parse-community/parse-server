@@ -13106,6 +13106,22 @@ describe('ParseGraphQLServer', () => {
         expect(result.data.hello2).toEqual('Hello world!');
       });
 
+      it('can resolve a custom query using mock value set by "with" argument', async () => {
+        const result = await apolloClient.query({
+          query: gql`
+            query Mock {
+              hello3
+              hello4 {
+                username
+              }
+            }
+          `,
+        });
+
+        expect(result.data.hello3).toEqual('Hello world!');
+        expect(result.data.hello4.username).toEqual('somefolk');
+      });
+
       it('order option should continue working', async () => {
         const schemaController = await parseServer.config.databaseController.loadSchema();
 
