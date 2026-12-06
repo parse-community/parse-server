@@ -1,3 +1,10 @@
+# [9.12.0-alpha.18](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.17...9.12.0-alpha.18) (2026-12-06)
+
+
+### Bug Fixes
+
+* Bump body-parser from 2.3.0 to 2.4.0 and qs from 6.16.0 to 6.17.1 ([#10942](https://github.com/parse-community/parse-server/issues/10942)) ([41be16b](https://github.com/parse-community/parse-server/commit/41be16b374172c828dac93abe3342e234388ac41))
+
 # [9.12.0-alpha.17](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.16...9.12.0-alpha.17) (2026-12-06)
 
 
