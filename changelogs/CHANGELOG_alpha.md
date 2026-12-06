@@ -1,3 +1,10 @@
+# [9.12.0-alpha.17](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.16...9.12.0-alpha.17) (2026-12-06)
+
+
+### Bug Fixes
+
+* Bump undici from 7.29.1 to 7.30.5 ([#10940](https://github.com/parse-community/parse-server/issues/10940)) ([94687de](https://github.com/parse-community/parse-server/commit/94687deac909340654293313ee63a45b92b55c27))
+
 # [9.12.0-alpha.16](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.15...9.12.0-alpha.16) (2026-12-06)
 
 
