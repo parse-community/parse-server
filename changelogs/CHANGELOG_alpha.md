@@ -1,3 +1,10 @@
+# [9.12.0-alpha.23](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.22...9.12.0-alpha.23) (2026-12-06)
+
+
+### Bug Fixes
+
+* Bump node from 24.22.2-alpine to 24.22.3-alpine ([#10948](https://github.com/parse-community/parse-server/issues/10948)) ([ef2468d](https://github.com/parse-community/parse-server/commit/ef2468d1de25e58be470635d6156327d754bef4b))
+
 # [9.12.0-alpha.22](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.21...9.12.0-alpha.22) (2026-12-06)
 
 
