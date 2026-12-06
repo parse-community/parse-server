@@ -1,3 +1,10 @@
+# [9.12.0-alpha.15](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.14...9.12.0-alpha.15) (2026-12-06)
+
+
+### Bug Fixes
+
+* Bump follow-redirects from 1.16.0 to 1.16.3 ([#10938](https://github.com/parse-community/parse-server/issues/10938)) ([d09325b](https://github.com/parse-community/parse-server/commit/d09325bf19756525a123d0fe95cad0068c807edd))
+
 # [9.12.0-alpha.14](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.13...9.12.0-alpha.14) (2026-12-05)
 
 
