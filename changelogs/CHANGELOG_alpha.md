@@ -1,3 +1,10 @@
+# [9.12.0-alpha.19](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.18...9.12.0-alpha.19) (2026-12-06)
+
+
+### Bug Fixes
+
+* Bump @graphql-tools/utils from 11.2.2 to 12.0.1 ([#10941](https://github.com/parse-community/parse-server/issues/10941)) ([6253853](https://github.com/parse-community/parse-server/commit/6253853362eeaa3bebe164870468268f5090ffa4))
+
 # [9.12.0-alpha.18](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.17...9.12.0-alpha.18) (2026-12-06)
 
 
