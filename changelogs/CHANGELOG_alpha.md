@@ -1,3 +1,10 @@
+# [9.12.0-alpha.20](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.19...9.12.0-alpha.20) (2026-12-06)
+
+
+### Bug Fixes
+
+* Bump fast-xml-parser from 5.11.1 to 5.12.1 ([#10945](https://github.com/parse-community/parse-server/issues/10945)) ([747eff7](https://github.com/parse-community/parse-server/commit/747eff7641e36ee3a48a1cad3b50317a76dad8f9))
+
 # [9.12.0-alpha.19](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.18...9.12.0-alpha.19) (2026-12-06)
 
 
