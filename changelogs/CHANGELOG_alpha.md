@@ -1,3 +1,10 @@
+# [9.12.0-alpha.16](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.15...9.12.0-alpha.16) (2026-12-06)
+
+
+### Bug Fixes
+
+* Bump @fastify/busboy from 3.2.0 to 3.2.7 ([#10939](https://github.com/parse-community/parse-server/issues/10939)) ([1be478f](https://github.com/parse-community/parse-server/commit/1be478f55489e47b6473aa8b7b1b7f082b850586))
+
 # [9.12.0-alpha.15](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.14...9.12.0-alpha.15) (2026-12-06)
 
 
