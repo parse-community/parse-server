@@ -1,3 +1,10 @@
+# [9.12.0-alpha.25](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.24...9.12.0-alpha.25) (2026-12-06)
+
+
+### Bug Fixes
+
+* Bump ws from 8.21.3 to 8.23.0, parse from 8.7.0 to 8.7.1 and @parse/push-adapter from 8.6.0 to 8.6.2 ([#10951](https://github.com/parse-community/parse-server/issues/10951)) ([0388c2d](https://github.com/parse-community/parse-server/commit/0388c2db0a24102544a5203c37e41ee6157370c8))
+
 # [9.12.0-alpha.24](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.23...9.12.0-alpha.24) (2026-12-06)
 
 
