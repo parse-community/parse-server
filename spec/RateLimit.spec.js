@@ -1,4 +1,5 @@
 const RedisCacheAdapter = require('../lib/Adapters/Cache/RedisCacheAdapter').default;
+const { getRateLimitRedisPrefix } = require('../lib/middlewares');
 const request = require('../lib/request');
 
 const headers = {
@@ -1901,17 +1902,16 @@ describe('rate limit', () => {
     return process.env.PARSE_SERVER_TEST_CACHE === 'redis';
   })('with RedisCache', function () {
     it('does work with cache', async () => {
+      const rule = {
+        requestPath: '/classes/*path',
+        requestTimeWindow: 10000,
+        requestCount: 1,
+        errorResponseMessage: 'Too many requests',
+        includeInternalRequests: true,
+        redisUrl: 'redis://localhost:6379',
+      };
       await reconfigureServer({
-        rateLimit: [
-          {
-            requestPath: '/classes/*path',
-            requestTimeWindow: 10000,
-            requestCount: 1,
-            errorResponseMessage: 'Too many requests',
-            includeInternalRequests: true,
-            redisUrl: 'redis://localhost:6379',
-          },
-        ],
+        rateLimit: [rule],
       });
       const obj = new Parse.Object('Test');
       await obj.save();
@@ -1920,10 +1920,57 @@ describe('rate limit', () => {
       );
       const cache = new RedisCacheAdapter();
       await cache.connect();
-      const value = await cache.get('rl:127.0.0.1');
+      const expectedKey = `${getRateLimitRedisPrefix(rule, 'test')}127.0.0.1`;
+      const value = await cache.get(expectedKey);
       expect(value).toEqual(2);
-      const ttl = await cache.client.ttl('rl:127.0.0.1');
+      const ttl = await cache.client.ttl(expectedKey);
       expect(ttl).toEqual(10);
+    });
+
+    it('isolates Redis keys and TTLs across different rate limit rules', async () => {
+      const ruleA = {
+        requestPath: '/functions/routeA',
+        requestMethods: ['POST'],
+        requestTimeWindow: 60000,
+        requestCount: 2,
+        zone: 'user',
+        errorResponseMessage: 'Too many requests on A',
+        includeInternalRequests: true,
+        redisUrl: 'redis://localhost:6379',
+      };
+      const ruleB = {
+        requestPath: '/functions/routeB',
+        requestMethods: ['POST'],
+        requestTimeWindow: 10000,
+        requestCount: 1,
+        zone: 'user',
+        errorResponseMessage: 'Too many requests on B',
+        includeInternalRequests: true,
+        redisUrl: 'redis://localhost:6379',
+      };
+      Parse.Cloud.define('routeA', () => 'A');
+      Parse.Cloud.define('routeB', () => 'B');
+      await reconfigureServer({
+        rateLimit: [ruleA, ruleB],
+      });
+      const user = await Parse.User.signUp('redisScopeUser', 'password');
+      await Parse.Cloud.run('routeA');
+      await Parse.Cloud.run('routeB');
+      await expectAsync(Parse.Cloud.run('routeB')).toBeRejectedWith(
+        new Parse.Error(Parse.Error.CONNECTION_FAILED, 'Too many requests on B')
+      );
+      // Route A should still have remaining quota despite route B hitting its limit.
+      expect(await Parse.Cloud.run('routeA')).toBe('A');
+
+      const cache = new RedisCacheAdapter();
+      await cache.connect();
+      const keyA = `${getRateLimitRedisPrefix(ruleA, 'test')}${user.id}`;
+      const keyB = `${getRateLimitRedisPrefix(ruleB, 'test')}${user.id}`;
+      expect(keyA).not.toEqual(keyB);
+      expect(await cache.get(keyA)).toEqual(2);
+      expect(await cache.get(keyB)).toEqual(2);
+      expect(await cache.client.ttl(keyA)).toBeGreaterThan(10);
+      expect(await cache.client.ttl(keyB)).toBeLessThanOrEqual(10);
     });
   });
 });
