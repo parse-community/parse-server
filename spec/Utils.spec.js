@@ -517,4 +517,99 @@ describe('Utils', () => {
       });
     }
   });
+
+  describe('isArrayIndex', () => {
+    it('returns true for a non-negative integer in its shortest decimal form', () => {
+      for (const key of ['0', '5', '10', '4294967294']) {
+        expect(Utils.isArrayIndex(key)).withContext(key).toBe(true);
+      }
+    });
+
+    it('returns false for a number above the largest array index', () => {
+      for (const key of ['4294967295', '4294967296', '99999999999', '1'.repeat(400)]) {
+        expect(Utils.isArrayIndex(key)).withContext(key).toBe(false);
+      }
+    });
+
+    it('returns false for a number in another form', () => {
+      for (const key of ['05', '00', '-1', '+1', '1.5', '1e3', '0x10', ' 5', '5 ', '5\n', '٥']) {
+        expect(Utils.isArrayIndex(key)).withContext(JSON.stringify(key)).toBe(false);
+      }
+    });
+
+    it('returns false for a key that is not a number', () => {
+      for (const key of ['', 'length', 'a', 'NaN', 'Infinity']) {
+        expect(Utils.isArrayIndex(key)).withContext(JSON.stringify(key)).toBe(false);
+      }
+    });
+
+    it('returns false for a value that is not a string', () => {
+      for (const key of [5, 0, null, undefined, true, ['5'], { 5: 5 }]) {
+        expect(Utils.isArrayIndex(key)).withContext(JSON.stringify(key)).toBe(false);
+      }
+    });
+
+    it('agrees with the indexes that grow an array', () => {
+      for (const key of ['0', '7', '07', '-1', '1e1', '4294967294', '4294967295']) {
+        const array = [];
+        array[key] = 1;
+        expect(Utils.isArrayIndex(key))
+          .withContext(key)
+          .toBe(array.length > 0);
+      }
+    });
+  });
+
+  describe('containsArray', () => {
+    it('returns true for an array', () => {
+      for (const value of [[], [1], [[]], [{}]]) {
+        expect(Utils.containsArray(value)).withContext(JSON.stringify(value)).toBe(true);
+      }
+    });
+
+    it('returns true for an object that contains an array at any depth', () => {
+      for (const value of [
+        { a: [] },
+        { a: 1, b: { c: { d: [1] } } },
+        { a: { b: 1 }, c: { d: [] } },
+      ]) {
+        expect(Utils.containsArray(value)).withContext(JSON.stringify(value)).toBe(true);
+      }
+    });
+
+    it('returns false for an object without an array', () => {
+      for (const value of [
+        {},
+        { a: 1 },
+        { a: { b: { c: 'x' } }, d: null },
+        { length: 1, 0: 'a' },
+      ]) {
+        expect(Utils.containsArray(value)).withContext(JSON.stringify(value)).toBe(false);
+      }
+    });
+
+    it('returns false for a value that is not an object', () => {
+      for (const value of [undefined, null, 0, 1, '', 'abc', true, () => []]) {
+        expect(Utils.containsArray(value)).withContext(String(value)).toBe(false);
+      }
+    });
+
+    it('checks a deeply nested object', () => {
+      const nest = leaf => {
+        let value = leaf;
+        for (let depth = 0; depth < 100000; depth++) {
+          value = { a: value };
+        }
+        return value;
+      };
+      expect(Utils.containsArray(nest(1))).toBe(false);
+      expect(Utils.containsArray(nest([]))).toBe(true);
+    });
+
+    it('checks an object with many keys', () => {
+      const wide = Object.fromEntries(Array.from({ length: 300000 }, (_, i) => [`k${i}`, i]));
+      expect(Utils.containsArray(wide)).toBe(false);
+      expect(Utils.containsArray({ ...wide, last: [] })).toBe(true);
+    });
+  });
 });

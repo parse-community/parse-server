@@ -636,6 +636,43 @@ class Utils {
       return results.get(arg);
     };
   }
+
+  /**
+   * @function isArrayIndex
+   * @description Checks whether a key is the index of an array element as JavaScript
+   * defines it: a string that holds an integer from 0 to 4294967294 in its shortest
+   * decimal form. Setting such a key on an array can extend the array. Other
+   * number-like strings, such as `'05'`, `'-1'` or `'1e3'`, name a property of an
+   * array, not one of its elements.
+   * @param {any} key The key to check.
+   * @returns {boolean} Whether the key is an array index.
+   */
+  static isArrayIndex(key) {
+    return typeof key === 'string' && /^(0|[1-9]\d{0,9})$/.test(key) && Number(key) < 4294967295;
+  }
+
+  /**
+   * @function containsArray
+   * @description Checks whether a value is an array or contains an array at any depth.
+   * The value is plain data without circular references, such as parsed JSON.
+   * @param {any} value The value to check.
+   * @returns {boolean} Whether the value is or contains an array.
+   */
+  static containsArray(value) {
+    const values = [value];
+    while (values.length > 0) {
+      const current = values.pop();
+      if (Array.isArray(current)) {
+        return true;
+      }
+      if (current !== null && typeof current === 'object') {
+        for (const child of Object.values(current)) {
+          values.push(child);
+        }
+      }
+    }
+    return false;
+  }
 }
 
 module.exports = Utils;

@@ -16297,13 +16297,33 @@ describe('Vulnerabilities', () => {
         }
       };
 
+      // The field for which the SDK creates an array, as the key beneath the missing
+      // field is a number; the trigger object holds an object, as the database stores it
+      const numberBeneathMissingField = {
+        create: {
+          'numeric keys beneath a missing field': 'h',
+          'numeric keys with a gap beneath a missing field': 'h',
+          'keys beneath a stored array': 'arr',
+          'keys with a gap beneath a stored array': 'arr',
+        },
+        update: {
+          'numeric keys beneath a missing field': 'h',
+          'numeric keys with a gap beneath a missing field': 'h',
+        },
+      };
+
+      // The keys that are set; the SDK fills the positions that its array skips
+      const entries = container =>
+        Object.entries(container).filter(([, value]) => value !== undefined);
+
       // Sends the write and compares what a beforeSave trigger reads with the SDK routines
-      const expectRoutinesOfSDK = async (method, body) => {
+      const expectRoutinesOfSDK = async (method, body, objectField) => {
         const seen = [];
         const objectId = method === 'update' ? await create(stored) : undefined;
         Parse.Cloud.beforeSave('Item', ({ object }) => {
           const read = () => ({
             attributes: describeValue(object.attributes),
+            entries: objectField && entries(object.attributes[objectField]),
             saveData: object._getSaveJSON(),
             dirtyKeys: object.dirtyKeys(),
           });
@@ -16315,7 +16335,16 @@ describe('Vulnerabilities', () => {
         );
         expect(seen.length).toBe(1);
         const [{ server, sdk }] = seen;
-        expect(server.attributes).toEqual(sdk.attributes);
+        if (objectField) {
+          const field = attributes => attributes.fields.find(([key]) => key === objectField)[1];
+          const others = attributes => attributes.fields.filter(([key]) => key !== objectField);
+          expect(field(sdk.attributes).array).toBeDefined();
+          expect(field(server.attributes).array).toBeUndefined();
+          expect(server.entries).toEqual(sdk.entries);
+          expect(others(server.attributes)).toEqual(others(sdk.attributes));
+        } else {
+          expect(server.attributes).toEqual(sdk.attributes);
+        }
         expect(server.saveData).toEqual(sdk.saveData);
         expect(Object.keys(server.saveData)).toEqual(Object.keys(sdk.saveData));
         expect(server.dirtyKeys).toEqual(sdk.dirtyKeys);
@@ -16323,8 +16352,12 @@ describe('Vulnerabilities', () => {
 
       for (const method of ['create', 'update']) {
         for (const [name, body] of Object.entries(bodies)) {
-          it(`has the attributes and save data of the SDK on ${method} with ${name}`, async () => {
-            await expectRoutinesOfSDK(method, body);
+          const objectField = numberBeneathMissingField[method][name];
+          const title = objectField
+            ? `has an object for the array of the SDK and the save data of the SDK on ${method} with ${name}`
+            : `has the attributes and save data of the SDK on ${method} with ${name}`;
+          it(title, async () => {
+            await expectRoutinesOfSDK(method, body, objectField);
           });
         }
       }
@@ -16536,6 +16569,1070 @@ describe('Vulnerabilities', () => {
       const where = { name: 'a' };
       where.self = where;
       expect(await findError(where)).toEqual(tooDeep);
+    });
+  });
+
+  describe('(GHSA-mrr8-5v7g-hq6f) Object write with a large array index', () => {
+    const headers = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+      'Content-Type': 'application/json',
+    };
+    const masterKey = { 'X-Parse-Master-Key': 'test' };
+    const increment = { __op: 'Increment', amount: 1 };
+    // The largest index of an array
+    const largestIndex = 4294967294;
+    const pointer = { __type: 'Pointer', className: 'Other', objectId: 'abc' };
+    const send = async (method, path, body, extraHeaders) => {
+      const start = Date.now();
+      const response = await request({
+        method,
+        url: `${Parse.serverURL}${path}`,
+        headers: { ...headers, ...extraHeaders },
+        body: JSON.stringify(body),
+      }).catch(e => e);
+      return { status: response.status, data: response.data, elapsed: Date.now() - start };
+    };
+    const create = async fields => (await send('POST', '/classes/Item', fields)).data.objectId;
+    const update = (objectId, fields, extraHeaders) =>
+      send('PUT', `/classes/Item/${objectId}`, fields, extraHeaders);
+    const stored = async objectId =>
+      (await send('GET', `/classes/Item/${objectId}`, undefined, masterKey)).data;
+    // The object as JSON, so that a missing array element equals null
+    const plain = object => JSON.parse(JSON.stringify(object.toJSON()));
+    // The length of the longest array in the fields of the object and of the objects in it
+    const longestArray = object => {
+      let longest = 0;
+      const visit = value => {
+        if (Array.isArray(value)) {
+          longest = Math.max(longest, value.length);
+        }
+        if (value instanceof Parse.Object) {
+          visit(value.attributes);
+        } else if (value !== null && typeof value === 'object' && longest < 1000) {
+          Object.values(value).forEach(visit);
+        }
+      };
+      visit(object.attributes);
+      return longest;
+    };
+    // Waits for an object that LiveQuery publishes after the response
+    const waitFor = async seen => {
+      for (let i = 0; i < 200 && seen.length === 0; i++) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+    };
+    // Forgets the object of the request that prepares a spec
+    const reset = async seen => {
+      await waitFor(seen);
+      expect(seen.length).toBe(1);
+      seen.length = 0;
+    };
+    const tooManyPositions = key => ({
+      code: Parse.Error.INVALID_KEY_NAME,
+      error: `Dot notation key skips too many array positions: ${JSON.stringify(key)}.`,
+    });
+    // Runs the class with LiveQuery only and returns the objects that are published
+    const publishWithLiveQuery = async () => {
+      await reconfigureServer({
+        liveQuery: { classNames: ['Item'] },
+        startLiveQueryServer: true,
+        verbose: false,
+        silent: true,
+      });
+      const published = [];
+      const controller = Config.get(Parse.applicationId).liveQueryController;
+      spyOn(controller, 'onAfterSave').and.callFake((className, object) => {
+        published.push(plain(object));
+      });
+      return published;
+    };
+    // The class in the three setups that make Parse Server build the object of a write;
+    // each returns what the trigger or LiveQuery got
+    const setups = {
+      'a beforeSave trigger': async () => {
+        const seen = [];
+        Parse.Cloud.beforeSave('Item', ({ object }) => {
+          seen.push(plain(object));
+        });
+        return seen;
+      },
+      'an afterSave trigger': async () => {
+        const seen = [];
+        Parse.Cloud.afterSave('Item', ({ object }) => {
+          seen.push(plain(object));
+        });
+        return seen;
+      },
+      LiveQuery: publishWithLiveQuery,
+    };
+
+    describe('number beneath a field that is not stored', () => {
+      for (const [setup, prepare] of Object.entries(setups)) {
+        it(`creates an object with a number as key of a new field in time when the class has ${setup}`, async () => {
+          const seen = await prepare();
+          // The class has the field, so that the request does not change the schema
+          await create({ a: [] });
+          await reset(seen);
+          const response = await send('POST', '/classes/Item', { [`a.${largestIndex}`]: null });
+          expect(response.status).toBe(201);
+          expect(response.elapsed).toBeLessThan(2000);
+          await waitFor(seen);
+          expect(seen.length).toBe(1);
+          expect(seen[0].a).toEqual({ [largestIndex]: null });
+        });
+      }
+
+      for (const [name, value, field] of [
+        ['null', null, { 20000000: null }],
+        ['an operation', increment, { 20000000: 1 }],
+      ]) {
+        it(`shows an object for a number set to ${name} as key of a new field to a beforeSave trigger`, async () => {
+          const seen = await setups['a beforeSave trigger']();
+          const response = await send('POST', '/classes/Item', { 'a.20000000': value });
+          expect(response.status).toBe(201);
+          expect(seen.length).toBe(1);
+          expect(Array.isArray(seen[0].a)).toBe(false);
+          expect(seen[0].a).toEqual(field);
+        });
+      }
+
+      it('returns an object for a number as key of a new field when the class has an afterSave trigger', async () => {
+        const seen = await setups['an afterSave trigger']();
+        const response = await send('POST', '/classes/Item', { 'a.20000000': null });
+        expect(response.status).toBe(201);
+        expect(response.data.a).toEqual({ 20000000: null });
+        expect(seen[0].a).toEqual({ 20000000: null });
+      });
+
+      it('shows an object for a number as key beneath a field that the stored object does not have', async () => {
+        const seen = await setups['a beforeSave trigger']();
+        const objectId = await create({ other: 1 });
+        seen.length = 0;
+        await update(objectId, { 'a.20000000': null });
+        expect(seen.length).toBe(1);
+        expect(seen[0].a).toEqual({ 20000000: null });
+      });
+
+      it_only_db('mongo')(
+        'shows the stored object for a counter with a number as key to triggers',
+        async () => {
+          const before = await setups['a beforeSave trigger']();
+          const after = await setups['an afterSave trigger']();
+          await create({ daily: [] });
+          const objectId = await create({ other: 1 });
+          before.length = after.length = 0;
+          const response = await update(objectId, { 'daily.20261206': increment });
+          expect(response.status).toBe(200);
+          expect(response.elapsed).toBeLessThan(2000);
+          expect(response.data.daily).toEqual({ 20261206: 1 });
+          expect(before[0].daily).toEqual({ 20261206: 1 });
+          expect(after[0].daily).toEqual({ 20261206: 1 });
+          expect((await stored(objectId)).daily).toEqual({ 20261206: 1 });
+        }
+      );
+
+      it('shows objects for numbers as keys beneath each other', async () => {
+        const seen = await setups['a beforeSave trigger']();
+        await send('POST', '/classes/Item', {
+          'a.3.20000000': null,
+          'b.20000000.x': null,
+        });
+        expect(seen.length).toBe(1);
+        expect(seen[0].a).toEqual({ 3: { 20000000: null } });
+        expect(seen[0].b).toEqual({ 20000000: { x: null } });
+      });
+
+      for (const trigger of ['beforeSave', 'afterSave']) {
+        it(`shows an object for a number as key beneath a field that the request writes to an ${trigger} trigger`, async () => {
+          await create({ f: {} });
+          const fields = [];
+          Parse.Cloud[trigger]('Item', ({ object }) => {
+            fields.push(JSON.parse(JSON.stringify(object.get('f'))));
+          });
+          const response = await send('POST', '/classes/Item', {
+            'f.x': 1,
+            'f.list.20000000': null,
+          });
+          expect(response.elapsed).toBeLessThan(2000);
+          expect(fields).toEqual([{ x: 1, list: { 20000000: null } }]);
+        });
+      }
+
+      it('writes the array of the SDK for an operation at a number before a value of the same new field when the class has a beforeSave trigger', async () => {
+        const fields = [];
+        Parse.Cloud.beforeSave('Item', ({ object }) => {
+          fields.push(JSON.parse(JSON.stringify(object.get('a'))));
+        });
+        const response = await send('POST', '/classes/Item', { 'a.3': increment, 'a.x': 1 });
+        expect(response.status).toBe(201);
+        expect(response.data.a).toEqual([null, null, null, 1]);
+        expect(fields).toEqual([[null, null, null, 1]]);
+      });
+
+      it('shows an object for a number as key of a new field in a new instance of the object of a beforeSave trigger', async () => {
+        const instances = [];
+        await create({ a: [] });
+        Parse.Cloud.beforeSave('Item', ({ object }) => {
+          const instance = object.newInstance();
+          instances.push([longestArray(instance), instance.get('a')]);
+        });
+        const response = await send('POST', '/classes/Item', { [`a.${largestIndex}`]: increment });
+        expect(response.status).toBe(201);
+        expect(response.elapsed).toBeLessThan(2000);
+        expect(instances).toEqual([[0, { [largestIndex]: 1 }]]);
+      });
+
+      it('reads the attributes of an object that inherits from the object of a beforeSave trigger', async () => {
+        const keys = [];
+        Parse.Cloud.beforeSave('Item', ({ object }) => {
+          keys.push(Object.keys(Object.create(object).attributes));
+          keys.push(Object.keys(new Proxy(object, {}).attributes));
+          keys.push(Object.keys(Object.create(object).newInstance().attributes));
+        });
+        const response = await send('POST', '/classes/Item', { 'a.5': increment });
+        expect(response.status).toBe(201);
+        expect(keys).toEqual([[], [], []]);
+      });
+
+      it('rejects an operation at the largest index before a value of the same new field in time when the class has a beforeSave trigger', async () => {
+        const trigger = jasmine.createSpy('trigger');
+        Parse.Cloud.beforeSave('Item', trigger);
+        const key = `a.${largestIndex}`;
+        const response = await send('POST', '/classes/Item', {
+          [key]: increment,
+          'a.x': 1,
+          marker: 1,
+        });
+        expect(response.status).toBe(400);
+        expect(response.data).toEqual(tooManyPositions(key));
+        expect(response.elapsed).toBeLessThan(2000);
+        expect(trigger).not.toHaveBeenCalled();
+        const where = encodeURIComponent(JSON.stringify({ marker: 1 }));
+        const found = await send('GET', `/classes/Item?where=${where}`, undefined, masterKey);
+        expect(found.data.results).toEqual([]);
+      });
+
+      for (const [setup, register] of [
+        ['no trigger and no LiveQuery', () => {}],
+        ['an afterSave trigger', () => Parse.Cloud.afterSave('Item', () => {})],
+      ]) {
+        it_only_db('mongo')(
+          `accepts an operation at a number before a value of the same new field when the class has ${setup}`,
+          async () => {
+            const objectId = await create({ other: 1 });
+            register();
+            const response = await update(objectId, { 'a.b.20000': increment, 'a.c': 1 });
+            expect(response.status).toBe(200);
+            expect((await stored(objectId)).a).toEqual({ b: { 20000: 1 }, c: 1 });
+          }
+        );
+      }
+
+      it('shows an object for a number before a value of the same new field to an afterSave trigger', async () => {
+        const fields = [];
+        const objectId = await create({ other: 1 });
+        Parse.Cloud.afterSave('Item', ({ object }) => {
+          fields.push(JSON.parse(JSON.stringify(object.get('a'))));
+        });
+        await update(objectId, { 'a.b.20000': null, 'a.c': 1 });
+        expect(fields).toEqual([{ b: { 20000: null }, c: 1 }]);
+      });
+
+      it('creates an object with a key that the SDK skips after a number in time', async () => {
+        const seen = await setups['an afterSave trigger']();
+        await create({ other: 1 });
+        seen.length = 0;
+        const response = await send('POST', '/classes/Item', {
+          [`a.${largestIndex}.prototype`]: null,
+        });
+        expect(response.status).toBe(201);
+        expect(response.elapsed).toBeLessThan(2000);
+        expect(seen.length).toBe(1);
+        expect(seen[0].a).toBeUndefined();
+      });
+
+      it('shows an object for a number-like key that is no array index beneath a new field', async () => {
+        const seen = await setups['a beforeSave trigger']();
+        await send('POST', '/classes/Item', { 'a.-1': null, 'b.1e3': null, 'c.0x10': null });
+        expect(seen.length).toBe(1);
+        expect(seen[0].a).toEqual({ '-1': null });
+        expect(seen[0].b).toEqual({ '1e3': null });
+        expect(seen[0].c).toEqual({ '0x10': null });
+      });
+
+      it('shows an object for a number as key beneath a missing element of a stored array', async () => {
+        const seen = await setups['a beforeSave trigger']();
+        const objectId = await create({ list: [] });
+        seen.length = 0;
+        await update(objectId, { 'list.2.20000000': null });
+        expect(seen.length).toBe(1);
+        expect(seen[0].list).toEqual([null, null, { 20000000: null }]);
+      });
+
+      describe('with an array operation on the field', () => {
+        const add = { __op: 'Add', objects: [1] };
+
+        for (const [setup, prepare] of Object.entries(setups)) {
+          for (const [name, body] of [
+            ['a new field', { 'a.5': increment, a: add }],
+            ['a new field that the request names first', { a: add, 'a.5': increment }],
+            ['a key of a new field', { 'a.b.5': increment, 'a.b': add }],
+          ]) {
+            it(`creates an object with a number as key of ${name} when the class has ${setup}`, async () => {
+              const seen = await prepare();
+              const response = await send('POST', '/classes/Item', body);
+              expect(response.status).toBe(201);
+              await waitFor(seen);
+              expect(seen.length).toBe(1);
+            });
+          }
+        }
+
+        it('creates an object with a number as key of a new field that also gets a value when the class has a beforeSave trigger', async () => {
+          Parse.Cloud.beforeSave('Item', () => {});
+          const response = await send('POST', '/classes/Item', {
+            'a.5': increment,
+            'a.x': 1,
+            a: add,
+          });
+          expect(response.status).toBe(201);
+          expect(response.data.a).toEqual([null, null, null, null, null, 1, 1]);
+        });
+
+        for (const [operation, array] of [
+          ['Add', [null, null, 1, 1]],
+          ['AddUnique', [null, null, 1]],
+          ['Remove', [null, null]],
+        ]) {
+          it(`shows the array of the SDK for a number as key of a new field with the operation ${operation} to a beforeSave trigger`, async () => {
+            const fields = [];
+            Parse.Cloud.beforeSave('Item', ({ object }) => {
+              const values = [object.get('a'), object.get('b'), object.newInstance().get('a')];
+              fields.push(JSON.parse(JSON.stringify(values)));
+            });
+            const change = { __op: operation, objects: [1] };
+            await send('POST', '/classes/Item', {
+              'a.2': increment,
+              a: change,
+              'b.c.2': increment,
+              'b.c': change,
+            });
+            expect(fields).toEqual([[array, { c: array }, array]]);
+          });
+        }
+
+        it('rejects the largest number as key of a new field with an array operation that has no objects when the class has an afterSave trigger', async () => {
+          Parse.Cloud.afterSave('Item', () => {});
+          const key = `a.${largestIndex}`;
+          const response = await send('POST', '/classes/Item', {
+            [key]: increment,
+            a: { __op: 'Add' },
+          });
+          expect(response.status).toBe(400);
+          expect(response.data).toEqual(tooManyPositions(key));
+          expect(response.elapsed).toBeLessThan(2000);
+        });
+
+        for (const [setup, prepare] of Object.entries(setups)) {
+          it(`rejects the largest number as key of a new field in time when the class has ${setup}`, async () => {
+            const seen = await prepare();
+            await create({ other: 1 });
+            await reset(seen);
+            const key = `a.${largestIndex}`;
+            const response = await send('POST', '/classes/Item', {
+              [key]: increment,
+              a: add,
+              marker: 1,
+            });
+            expect(response.status).toBe(400);
+            expect(response.data).toEqual(tooManyPositions(key));
+            expect(response.elapsed).toBeLessThan(2000);
+            const where = encodeURIComponent(JSON.stringify({ marker: 1 }));
+            const found = await send('GET', `/classes/Item?where=${where}`, undefined, masterKey);
+            expect(found.data.results).toEqual([]);
+            await new Promise(resolve => setTimeout(resolve, 50));
+            expect(seen.length).toBe(0);
+          });
+        }
+      });
+    });
+
+    describe('index past the end of an array', () => {
+      const forms = {
+        null: null,
+        'a value': 1,
+        'an operation': increment,
+        'a removal': { __op: 'Delete' },
+        'a relation operation': { __op: 'AddRelation', objects: [pointer] },
+      };
+      // Sends the update and expects that it is rejected for the key before the write
+      const expectRejected = async (objectId, fields, key, extraHeaders) => {
+        const before = await stored(objectId);
+        const response = await update(objectId, fields, extraHeaders);
+        expect(response.status).toBe(400);
+        expect(response.data).toEqual(tooManyPositions(key));
+        expect(response.elapsed).toBeLessThan(2000);
+        expect(await stored(objectId)).toEqual(before);
+      };
+      // Expects that no trigger ran and that LiveQuery published nothing
+      const expectNothingSeen = async seen => {
+        await new Promise(resolve => setTimeout(resolve, 50));
+        expect(seen.length).toBe(0);
+      };
+
+      for (const [setup, prepare] of Object.entries(setups)) {
+        for (const [form, value] of Object.entries(forms)) {
+          it(`rejects the largest index set to ${form} in time when the class has ${setup}`, async () => {
+            const seen = await prepare();
+            const objectId = await create({ list: [1, 2, 3] });
+            await reset(seen);
+            const key = `list.${largestIndex}`;
+            await expectRejected(objectId, { [key]: value }, key);
+            await expectNothingSeen(seen);
+          });
+        }
+
+        for (const [form, value] of Object.entries(forms)) {
+          it(`rejects a key beneath the largest index set to ${form} in time when the class has ${setup}`, async () => {
+            const seen = await prepare();
+            const objectId = await create({ list: [1, 2, 3] });
+            await reset(seen);
+            const key = `list.${largestIndex}.x`;
+            await expectRejected(objectId, { [key]: value }, key);
+            await expectNothingSeen(seen);
+          });
+        }
+
+        for (const [name, value] of [
+          ['a value', largestIndex + 1],
+          ['an operation', { __op: 'Increment', amount: largestIndex - 2 }],
+        ]) {
+          it(`rejects the largest length set to an array with ${name} in time when the class has ${setup}`, async () => {
+            const seen = await prepare();
+            const objectId = await create({ list: [1, 2, 3] });
+            await reset(seen);
+            await expectRejected(objectId, { 'list.length': value }, 'list.length');
+            await expectNothingSeen(seen);
+          });
+        }
+      }
+
+      it('accepts a key that skips 10,000 positions', async () => {
+        Parse.Cloud.beforeSave('Item', () => {});
+        const objectId = await create({ list: [] });
+        const response = await update(objectId, { 'list.10000': 1 });
+        expect(response.status).toBe(200);
+        const { list } = await stored(objectId);
+        expect(list.length).toBe(10001);
+        expect(list[0]).toBe(null);
+        expect(list[10000]).toBe(1);
+      });
+
+      it('rejects a key that skips more than 10,000 positions', async () => {
+        Parse.Cloud.beforeSave('Item', () => {});
+        const objectId = await create({ list: [] });
+        await expectRejected(objectId, { 'list.10001': 1 }, 'list.10001');
+      });
+
+      it('counts the skipped positions from the end of the stored array', async () => {
+        Parse.Cloud.beforeSave('Item', () => {});
+        const objectId = await create({ list: [1, 2, 3, 4, 5] });
+        await expectRejected(objectId, { 'list.10006': 1 }, 'list.10006');
+        const accepted = await update(objectId, { 'list.10005': 1 });
+        expect(accepted.status).toBe(200);
+        expect((await stored(objectId)).list.length).toBe(10006);
+      });
+
+      it('counts the positions that all keys of a write skip', async () => {
+        Parse.Cloud.beforeSave('Item', () => {});
+        const objectId = await create({ a: [], b: [] });
+        await expectRejected(objectId, { 'a.5000': 1, 'b.5001': 1 }, 'b.5001');
+        const accepted = await update(objectId, { 'a.5000': 1, 'b.5000': 1 });
+        expect(accepted.status).toBe(200);
+        const object = await stored(objectId);
+        expect(object.a.length).toBe(5001);
+        expect(object.b.length).toBe(5001);
+      });
+
+      it_only_db('mongo')(
+        'accepts an operation that skips positions before a value of the same field',
+        async () => {
+          Parse.Cloud.afterSave('Item', () => {});
+          const objectId = await create({ f: { list: [] } });
+          const response = await update(objectId, { 'f.list.6000': increment, 'f.y': 1 });
+          expect(response.status).toBe(200);
+          const { f } = await stored(objectId);
+          expect(f.list.length).toBe(6001);
+          expect(f.y).toBe(1);
+        }
+      );
+
+      it('does not count the positions that the keys of a write set', async () => {
+        Parse.Cloud.beforeSave('Item', () => {});
+        const objectId = await create({ list: [] });
+        const keys = Object.fromEntries(Array.from({ length: 12000 }, (_, i) => [`list.${i}`, i]));
+        const response = await update(objectId, keys);
+        expect(response.status).toBe(200);
+        const { list } = await stored(objectId);
+        expect(list.length).toBe(12000);
+        expect(list[11999]).toBe(11999);
+      });
+
+      it('rejects the largest index of an array in an object field', async () => {
+        Parse.Cloud.afterSave('Item', () => {});
+        const objectId = await create({ f: { list: [] } });
+        const key = `f.list.${largestIndex}`;
+        await expectRejected(objectId, { [key]: null }, key);
+      });
+
+      it('rejects the largest index of an array in an array', async () => {
+        Parse.Cloud.afterSave('Item', () => {});
+        const objectId = await create({ list: [[]] });
+        const key = `list.0.${largestIndex}`;
+        await expectRejected(objectId, { [key]: null }, key);
+      });
+
+      it('rejects keys that each skip a few positions of another array', async () => {
+        Parse.Cloud.beforeSave('Item', () => {});
+        const objectId = await create({ list: Array.from({ length: 200 }, () => []) });
+        const keys = Object.fromEntries(
+          Array.from({ length: 101 }, (_, i) => [`list.${i}.100`, null])
+        );
+        await expectRejected(objectId, keys, 'list.100.100');
+      });
+
+      it_only_db('mongo')(
+        'accepts keys that skip 10,000 positions of many arrays in total',
+        async () => {
+          Parse.Cloud.beforeSave('Item', () => {});
+          const objectId = await create({ list: Array.from({ length: 200 }, () => []) });
+          const keys = Object.fromEntries(
+            Array.from({ length: 100 }, (_, i) => [`list.${i}.100`, null])
+          );
+          const response = await update(objectId, keys);
+          expect(response.status).toBe(200);
+          const { list } = await stored(objectId);
+          expect(list[99].length).toBe(101);
+          expect(list[100]).toEqual([]);
+        }
+      );
+
+      for (const [name, written, key] of [
+        ['writes', { 'f.list': [] }, `f.list.${largestIndex}`],
+        ['writes in an object', { 'f.sub': { list: [] } }, `f.sub.list.${largestIndex}`],
+      ]) {
+        it(`rejects the largest index of an array that the request ${name}`, async () => {
+          const trigger = jasmine.createSpy('trigger');
+          Parse.Cloud.afterSave('Item', trigger);
+          const response = await send('POST', '/classes/Item', {
+            ...written,
+            'f.x': 1,
+            [key]: null,
+            marker: 1,
+          });
+          expect(response.status).toBe(400);
+          expect(response.data).toEqual(tooManyPositions(key));
+          expect(response.elapsed).toBeLessThan(2000);
+          expect(trigger).not.toHaveBeenCalled();
+          const where = encodeURIComponent(JSON.stringify({ marker: 1 }));
+          const found = await send('GET', `/classes/Item?where=${where}`, undefined, masterKey);
+          expect(found.data.results).toEqual([]);
+        });
+      }
+
+      it('rejects the largest length set to an array with a key that continues after it', async () => {
+        Parse.Cloud.beforeSave('Item', () => {});
+        const objectId = await create({ list: [1, 2, 3] });
+        await expectRejected(objectId, { 'list.length.x': largestIndex + 1 }, 'list.length.x');
+      });
+
+      it('rejects a length that skips more than 10,000 positions', async () => {
+        Parse.Cloud.beforeSave('Item', () => {});
+        const objectId = await create({ list: [1, 2, 3] });
+        await expectRejected(objectId, { 'list.length': 10004 }, 'list.length');
+        const accepted = await update(objectId, { 'list.length': 10003 });
+        expect(accepted.status).toBe(200);
+        expect((await stored(objectId)).list.length).toBe(10003);
+      });
+
+      for (const [setup, prepare] of Object.entries(setups)) {
+        it(`accepts a value that is no number at a key named length when the class has ${setup}`, async () => {
+          await prepare();
+          const response = await send('POST', '/classes/Item', {
+            'size.length': { toString: 'x' },
+            'size.width.length': [{ valueOf: 1, toString: 2 }],
+          });
+          expect(response.status).toBe(201);
+        });
+      }
+
+      it('accepts a value that is no number at a key named length when the class has no trigger and no LiveQuery', async () => {
+        const response = await send('POST', '/classes/Item', {
+          'size.length': { toString: 'x' },
+        });
+        expect(response.status).toBe(201);
+        const objectId = await create({ size: {} });
+        const updated = await update(objectId, { 'size.length': { toString: 'x' } });
+        expect(updated.status).toBe(200);
+      });
+
+      for (const [name, privileged] of [
+        ['master', masterKey],
+        ['maintenance', { 'X-Parse-Maintenance-Key': 'testing' }],
+      ]) {
+        it(`rejects the largest index with the ${name} key`, async () => {
+          const trigger = jasmine.createSpy('trigger');
+          Parse.Cloud.beforeSave('Item', trigger);
+          const objectId = await create({ list: [] });
+          trigger.calls.reset();
+          const key = `list.${largestIndex}`;
+          await expectRejected(objectId, { [key]: null }, key, privileged);
+          expect(trigger).not.toHaveBeenCalled();
+        });
+      }
+
+      it('rejects the largest index that a beforeSave trigger sets', async () => {
+        const key = `list.${largestIndex}`;
+        Parse.Cloud.beforeSave('Item', ({ object, original }) => {
+          if (original) {
+            object.set(key, 1);
+          }
+        });
+        const afterSave = jasmine.createSpy('afterSave');
+        Parse.Cloud.afterSave('Item', afterSave);
+        const objectId = await create({ list: [] });
+        afterSave.calls.reset();
+        const before = await stored(objectId);
+        const response = await update(objectId, { other: 1 });
+        expect(response.status).toBe(400);
+        expect(response.data.error).toContain(tooManyPositions(key).error);
+        expect(response.elapsed).toBeLessThan(2000);
+        expect(afterSave).not.toHaveBeenCalled();
+        expect(await stored(objectId)).toEqual(before);
+      });
+
+      it('rejects a key beneath the largest index that a beforeSave trigger sets with an operation', async () => {
+        const key = `list.${largestIndex}.x`;
+        let read = false;
+        Parse.Cloud.beforeSave('Item', ({ object, original }) => {
+          if (original) {
+            object.increment(key);
+            object.get('list');
+            read = true;
+          }
+        });
+        const objectId = await create({ list: [] });
+        const before = await stored(objectId);
+        const response = await update(objectId, { other: 1 });
+        expect(response.status).toBe(400);
+        expect(response.data.error).toContain(tooManyPositions(key).error);
+        expect(response.elapsed).toBeLessThan(2000);
+        expect(read).toBe(false);
+        expect(await stored(objectId)).toEqual(before);
+      });
+
+      it('leaves the largest index out of an array of an object that inherits from the object of a beforeSave trigger', async () => {
+        const lengths = [];
+        Parse.Cloud.beforeSave('Item', ({ object, original }) => {
+          if (original) {
+            const inherited = Object.create(object);
+            inherited.set('list', [1]);
+            inherited.set(`list.${largestIndex}`, 2);
+            lengths.push(inherited.get('list').length);
+          }
+        });
+        const objectId = await create({ other: 1 });
+        const response = await update(objectId, { other: 2 });
+        expect(response.status).toBe(200);
+        expect(response.elapsed).toBeLessThan(2000);
+        expect(lengths).toEqual([1]);
+      });
+
+      it('shows number-like keys that are no index of a stored array to a beforeSave trigger', async () => {
+        const keys = [];
+        Parse.Cloud.beforeSave('Item', ({ object, original }) => {
+          if (original) {
+            keys.push(Object.keys(object.get('list')));
+          }
+        });
+        const objectId = await create({ list: [1, 2, 3] });
+        const response = await update(objectId, {
+          'list.1e9': null,
+          'list.-1': null,
+          'list.0x7fffffff': null,
+        });
+        expect(keys).toEqual([['0', '1', '2', '1e9', '-1', '0x7fffffff']]);
+        expect(JSON.stringify(response.data)).not.toContain('too many array positions');
+      });
+
+      describe('after the write', () => {
+        // The response of the database changes the order in which the keys are applied
+        for (const setup of ['an afterSave trigger', 'LiveQuery']) {
+          it_only_db('mongo')(
+            `shows a write with a value between operations of the same array when the class has ${setup}`,
+            async () => {
+              const seen = await setups[setup]();
+              const objectId = await create({ list: [] });
+              await reset(seen);
+              const response = await update(objectId, {
+                'list.0': increment,
+                'list.9000': 1,
+                'list.19000': increment,
+              });
+              expect(response.status).toBe(200);
+              await waitFor(seen);
+              expect(seen.length).toBe(1);
+              expect(seen[0].list.length).toBe(19001);
+              expect((await stored(objectId)).list.length).toBe(19001);
+            }
+          );
+
+          it_only_db('mongo')(
+            `shows a write with a value between operations of the same object when the class has ${setup}`,
+            async () => {
+              const seen = await setups[setup]();
+              const objectId = await create({ f: { list: [1, 2, 3] }, g: { list: [] } });
+              await reset(seen);
+              const response = await update(objectId, {
+                'g.x': null,
+                'g.list.9999': 1,
+                'g.list.3': increment,
+                'f.list.10001': increment,
+              });
+              expect(response.status).toBe(200);
+              await waitFor(seen);
+              expect(seen.length).toBe(1);
+              const object = await stored(objectId);
+              expect(object.f.list.length).toBe(10002);
+              expect(object.g.list.length).toBe(10000);
+            }
+          );
+        }
+
+        // The value replaces the array in the object that is built before the write
+        for (const setup of ['an afterSave trigger', 'LiveQuery']) {
+          it_only_db('mongo')(
+            `updates an object in time with a relation operation at the largest index next to a value of the same array when the class has ${setup}`,
+            async () => {
+              const seen = await setups[setup]();
+              const objectId = await create({ g: { list: [] } });
+              await reset(seen);
+              const response = await update(objectId, {
+                'g.x': null,
+                'g.list.9999': 1,
+                'g.n': increment,
+                [`g.list.${largestIndex}`]: { __op: 'AddRelation', objects: [pointer] },
+              });
+              expect(response.status).toBe(200);
+              expect(response.elapsed).toBeLessThan(2000);
+              await waitFor(seen);
+              expect(seen.length).toBe(1);
+              expect(JSON.stringify(seen[0]).length).toBeLessThan(1000);
+              expect((await stored(objectId)).g.list.length).toBe(10000);
+            }
+          );
+        }
+
+        for (const setup of ['an afterSave trigger', 'LiveQuery']) {
+          it_only_db('mongo')(
+            `creates an object with an array operation at a key that a value beneath the same field replaces when the class has ${setup}`,
+            async () => {
+              const seen = await setups[setup]();
+              const response = await send('POST', '/classes/Item', {
+                'f.0x3': { __op: 'Delete' },
+                'f.a.0': { n: 1 },
+                'f.a': { __op: 'AddUnique', objects: [7, 1] },
+              });
+              expect(response.status).toBe(201);
+              await waitFor(seen);
+              expect(seen.length).toBe(1);
+            }
+          );
+        }
+
+        it('leaves the largest index that an afterSave trigger sets out of its object', async () => {
+          const longest = [];
+          await create({ list: [] });
+          Parse.Cloud.afterSave('Item', ({ object }) => {
+            object.set(`list.${largestIndex}`, 1);
+            longest.push(longestArray(object));
+            longest.push(object.get('list').length);
+          });
+          const response = await send('POST', '/classes/Item', { list: [1, 2, 3] });
+          expect(response.status).toBe(201);
+          expect(response.elapsed).toBeLessThan(2000);
+          expect(longest).toEqual([3, 3]);
+        });
+      });
+
+      it('signs up a user with auth data, an array operation on a new field and an index past its end when the user class has no trigger and no LiveQuery', async () => {
+        const response = await send('POST', '/users', {
+          authData: { anonymous: { id: '00000000-0000-4000-8000-000000000000' } },
+          f: { __op: 'Add', objects: [1] },
+          'f.10002': increment,
+        });
+        expect(response.status).toBe(201);
+      });
+
+      it('builds a Parse object before the write only for a key that can skip positions of an array', async () => {
+        const RestWrite = require('../lib/RestWrite');
+        const build = spyOn(RestWrite.prototype, 'buildParseObjects').and.callThrough();
+        const builds = async (...request) => {
+          build.calls.reset();
+          const { status } = await send(...request);
+          return [status, build.calls.count()];
+        };
+        // No trigger and no LiveQuery
+        const body = { list: [1], 'list.10001': 1 };
+        expect(await builds('POST', '/classes/Item', body)).toEqual([201, 0]);
+        Parse.Cloud.afterSave('Item', () => {});
+        const fields = { list: [], f: { y: {} }, g: { list: [], y: {} } };
+        const path = `/classes/Item/${await create(fields)}`;
+        // A number in a field without an array: the object of the afterSave trigger only
+        expect(await builds('PUT', path, { 'f.y.10001': 1 })).toEqual([200, 1]);
+        expect(await builds('PUT', path, { 'f.y.10002': 1, 'g.y.1': 1 })).toEqual([200, 1]);
+        // An index past the end of an array: the object that counts the positions
+        expect(await builds('PUT', path, { 'list.10001': 1 })).toEqual([400, 1]);
+      });
+
+      it_only_db('mongo')(
+        'leaves the positions that a key skips to the database when the class has no trigger and no LiveQuery',
+        async () => {
+          const objectId = await create({ list: [] });
+          const response = await update(objectId, { 'list.10001': 1 });
+          expect(response.status).toBe(200);
+          expect((await stored(objectId)).list.length).toBe(10002);
+        }
+      );
+
+      it_only_db('mongo')(
+        'leaves the positions that keys skip in an array of an array to the database when the class has no trigger and no LiveQuery',
+        async () => {
+          const objectId = await create({ list: [[]] });
+          const response = await update(objectId, { 'list.0.10000': [1], 'list.0.15000': null });
+          expect(response.status).toBe(200);
+          expect((await stored(objectId)).list[0].length).toBe(15001);
+        }
+      );
+    });
+
+    describe('save response', () => {
+      let original;
+
+      beforeEach(() => {
+        original = Parse.CoreManager.getObjectStateController();
+      });
+
+      afterEach(() => {
+        Parse.Object.disableSingleInstance();
+        Parse.CoreManager.setObjectStateController(original);
+        Parse.Object.unregisterSubclass('Other');
+      });
+
+      // Creates an object with the object state controller in use and returns what an
+      // afterSave trigger got
+      const createWith = async controller => {
+        const seen = await setups['an afterSave trigger']();
+        Parse.CoreManager.setObjectStateController(controller);
+        const response = await send('POST', '/classes/Item', { 'f.a': increment, g: 1 });
+        expect(response.status).toBe(201);
+        expect(Parse.CoreManager.getObjectStateController()).toBe(controller);
+        expect(seen.length).toBe(1);
+        return seen[0];
+      };
+
+      // Runs the code whenever the SDK builds an object of the class of the pointer, and
+      // updates an object so that the save response holds the pointer
+      const updateWithPointerBuilt = async run => {
+        class Other extends Parse.Object {
+          constructor() {
+            super('Other');
+            run();
+          }
+        }
+        Parse.Object.registerSubclass('Other', Other);
+        Parse.Cloud.afterSave('Item', () => {});
+        const objectId = await create({ list: [] });
+        return update(objectId, { list: { __op: 'Add', objects: [pointer] } });
+      };
+
+      it('runs the methods of a custom object state controller on the controller itself', async () => {
+        class Controller {
+          #calls = 0;
+          get calls() {
+            return this.#calls;
+          }
+          count() {
+            this.#calls++;
+          }
+        }
+        for (const name of Object.keys(original)) {
+          Controller.prototype[name] = function (...args) {
+            this.count();
+            return original[name](...args);
+          };
+        }
+        const controller = new Controller();
+        const object = await createWith(controller);
+        expect(object.g).toBe(1);
+        expect(controller.calls).toBeGreaterThan(0);
+      });
+
+      it('handles the save response with an object state controller that cannot be changed', async () => {
+        const object = await createWith(Object.freeze({ ...original }));
+        expect(object.g).toBe(1);
+      });
+
+      it('leaves an object that is built while the save response is handled to the SDK', async () => {
+        const lengths = [];
+        const response = await updateWithPointerBuilt(() => {
+          const object = Parse.Object.fromJSON({ className: 'Another', list: [], 'list.20000': 1 });
+          lengths.push(object.get('list').length);
+        });
+        expect(response.status).toBe(200);
+        expect(lengths.length).toBeGreaterThan(1);
+        expect(lengths.every(length => length === 20001)).toBe(true);
+      });
+
+      it('counts the positions that a key skips in the save response when single instance mode is enabled', async () => {
+        Parse.Cloud.beforeSave('Item', () => {});
+        Parse.Cloud.afterSave('Item', () => {});
+        const objectId = await create({ list: [1, 2, 3] });
+        const before = await stored(objectId);
+        const key = `list.${largestIndex}`;
+        Parse.Object.enableSingleInstance();
+        try {
+          const response = await update(objectId, {
+            [key]: { __op: 'AddRelation', objects: [pointer] },
+          });
+          expect(response.status).toBe(400);
+          expect(response.data).toEqual(tooManyPositions(key));
+          expect(response.elapsed).toBeLessThan(2000);
+        } finally {
+          Parse.Object._clearAllState();
+          Parse.Object.disableSingleInstance();
+        }
+        expect(await stored(objectId)).toEqual(before);
+      });
+
+      it('keeps an object state controller that is set while the save response is handled', async () => {
+        const controllers = [];
+        const response = await updateWithPointerBuilt(() => {
+          controllers.push({ ...original });
+          Parse.CoreManager.setObjectStateController(controllers[controllers.length - 1]);
+        });
+        expect(response.status).toBe(200);
+        expect(controllers.length).toBeGreaterThan(1);
+        expect(Parse.CoreManager.getObjectStateController()).toBe(
+          controllers[controllers.length - 1]
+        );
+      });
+    });
+
+    describe('pointer with a dot notation key', () => {
+      const key = `a.${largestIndex}`;
+
+      // Without a beforeSave trigger, PostgreSQL rejects the key before the write
+      for (const [setup, run] of [
+        ['a beforeSave trigger', it],
+        ['an afterSave trigger', it_only_db('mongo')],
+      ]) {
+        run(
+          `creates an object with such a pointer in time when the class has ${setup}`,
+          async () => {
+            const seen = await setups[setup]();
+            await create({ ptr: pointer });
+            seen.length = 0;
+            const response = await send('POST', '/classes/Item', {
+              ptr: { ...pointer, [key]: null },
+            });
+            expect(response.status).toBe(201);
+            expect(response.elapsed).toBeLessThan(2000);
+            expect(seen.length).toBe(1);
+            expect(seen[0].ptr).toEqual(pointer);
+          }
+        );
+      }
+
+      for (const [name, body] of Object.entries({
+        'in an array operation': { list: { __op: 'Add', objects: [{ ...pointer, [key]: null }] } },
+        'in an array operation that is also a file': {
+          list: {
+            __type: 'File',
+            name: 'file.txt',
+            __op: 'Add',
+            objects: [{ ...pointer, [key]: null }],
+          },
+        },
+        'in an object': { box: { inner: { ...pointer, [key]: null } } },
+        'at a dot notation key': { 'f.p': { ...pointer, [key]: null } },
+        'given as an object': { obj: { ...pointer, __type: 'Object', [key]: null } },
+        'that sets the length of its array': {
+          ptr: { ...pointer, list: [], 'list.length': largestIndex + 1 },
+        },
+        'that has the key in a class name given as an object': {
+          ptr: { ...pointer, className: { className: 'Other', [key]: null } },
+        },
+      })) {
+        it(`creates an object with such a pointer ${name} in time when the class has a beforeSave trigger`, async () => {
+          await create({ list: [], box: {}, f: {}, obj: pointer, ptr: pointer });
+          const longest = [];
+          Parse.Cloud.beforeSave('Item', ({ object }) => {
+            longest.push(longestArray(object));
+          });
+          const response = await send('POST', '/classes/Item', body);
+          expect(response.status).toBe(201);
+          expect(response.elapsed).toBeLessThan(2000);
+          expect(longest.length).toBe(1);
+          expect(longest[0]).toBeLessThan(2);
+        });
+      }
+
+      it('does not set the dot notation key of such a pointer on the object that a beforeSave trigger gets', async () => {
+        const fields = [];
+        Parse.Cloud.beforeSave('Item', ({ object }) => {
+          fields.push(Object.keys(object.get('ptr').attributes));
+        });
+        await send('POST', '/classes/Item', { ptr: { ...pointer, 'a.5': null, 'b.c': 1 } });
+        expect(fields).toEqual([[]]);
+      });
+
+      it('signs up a user with such a pointer as session token in time when the user class has a beforeSave trigger', async () => {
+        await send('POST', '/users', { username: 'other', password: 'password' });
+        const fields = [];
+        Parse.Cloud.beforeSave(Parse.User, ({ object }) => {
+          fields.push(Object.keys(object.get('sessionToken').attributes));
+        });
+        for (const type of ['Pointer', 'Object']) {
+          const response = await send('POST', '/users', {
+            username: `user${type}`,
+            password: 'password',
+            sessionToken: { ...pointer, __type: type, [key]: null },
+          });
+          expect(response.status).toBe(201);
+          expect(response.elapsed).toBeLessThan(2000);
+        }
+        expect(fields).toEqual([[], []]);
+      });
+
+      it('shows the dot notation key of a value that has the type of a pointer and no class name to a beforeSave trigger', async () => {
+        const seen = await setups['a beforeSave trigger']();
+        await send('POST', '/classes/Item', { f: { __type: 'Pointer', 'a.b': 1 } });
+        expect(seen.length).toBe(1);
+        expect(seen[0].f).toEqual({ __type: 'Pointer', 'a.b': 1 });
+      });
+
+      it('shows the other fields of an object that has a dot notation key to a beforeSave trigger', async () => {
+        let name;
+        Parse.Cloud.beforeSave('Item', ({ object }) => {
+          name = object.get('obj').get('name');
+        });
+        await send('POST', '/classes/Item', {
+          obj: { ...pointer, __type: 'Object', name: 'x', [key]: null },
+        });
+        expect(name).toBe('x');
+      });
     });
   });
 });
