@@ -17417,6 +17417,78 @@ describe('Vulnerabilities', () => {
       );
     });
 
+    describe('response of a create', () => {
+      // An index that shows in the size of the response
+      const farIndex = 2000000;
+      const add = { __op: 'Add', objects: [1] };
+      const size = response => JSON.stringify(response.data).length;
+      // The start of the list as text, so that a long list does not slow down a failing spec
+      const start = object => JSON.stringify(object.list).slice(0, 50);
+
+      for (const [name, body, list] of [
+        ['an array', { list: [1], 'list.5': increment, [`list.${farIndex}`]: increment }, [1]],
+        [
+          'an array in an array',
+          { list: [[1]], 'list.0.5': increment, [`list.0.${farIndex}`]: increment },
+          [[1]],
+        ],
+      ]) {
+        it_only_db('mongo')(
+          `does not extend ${name} that the request writes next to operations past its end`,
+          async () => {
+            const response = await send('POST', '/classes/Item', body);
+            expect(response.status).toBe(201);
+            expect(response.elapsed).toBeLessThan(2000);
+            expect(size(response)).toBeLessThan(1000);
+          }
+        );
+
+        for (const setup of ['an afterSave trigger', 'LiveQuery']) {
+          it_only_db('mongo')(
+            `shows ${name} that the request writes next to operations past its end when the class has ${setup}`,
+            async () => {
+              const seen = await setups[setup]();
+              const response = await send('POST', '/classes/Item', body);
+              expect(response.status).toBe(201);
+              expect(response.elapsed).toBeLessThan(2000);
+              expect(size(response)).toBeLessThan(1000);
+              await waitFor(seen);
+              expect(seen.map(start)).toEqual([JSON.stringify(list)]);
+            }
+          );
+        }
+      }
+
+      it_only_db('mongo')(
+        'does not extend the array of an operation next to an operation past its end',
+        async () => {
+          const response = await send('POST', '/classes/Item', {
+            list: add,
+            [`list.${farIndex}`]: increment,
+          });
+          expect(response.status).toBe(201);
+          expect(response.elapsed).toBeLessThan(2000);
+          expect(start(response.data)).toBe('[1]');
+        }
+      );
+
+      it_only_db('mongo')(
+        'does not extend an array that a sign-up writes next to operations past its end',
+        async () => {
+          const response = await send('POST', '/users', {
+            username: 'user',
+            password: 'password',
+            list: [1],
+            'list.5': increment,
+            [`list.${farIndex}`]: increment,
+          });
+          expect(response.status).toBe(201);
+          expect(response.elapsed).toBeLessThan(2000);
+          expect(size(response)).toBeLessThan(1000);
+        }
+      );
+    });
+
     describe('save response', () => {
       let original;
 
