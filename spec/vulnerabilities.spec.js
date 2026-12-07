@@ -17303,6 +17303,7 @@ describe('Vulnerabilities', () => {
               expect(response.status).toBe(200);
               await waitFor(seen);
               expect(seen.length).toBe(1);
+              expect(JSON.stringify(seen[0]).length).toBeLessThan(1000);
               const object = await stored(objectId);
               expect(object.f.list.length).toBe(10002);
               expect(object.g.list.length).toBe(10000);
