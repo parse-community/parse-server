@@ -17367,14 +17367,17 @@ describe('Vulnerabilities', () => {
         });
       });
 
-      it('signs up a user with auth data, an array operation on a new field and an index past its end when the user class has no trigger and no LiveQuery', async () => {
-        const response = await send('POST', '/users', {
-          authData: { anonymous: { id: '00000000-0000-4000-8000-000000000000' } },
-          f: { __op: 'Add', objects: [1] },
-          'f.10002': increment,
-        });
-        expect(response.status).toBe(201);
-      });
+      it_only_db('mongo')(
+        'signs up a user with auth data, an array operation on a new field and an index past its end when the user class has no trigger and no LiveQuery',
+        async () => {
+          const response = await send('POST', '/users', {
+            authData: { anonymous: { id: '00000000-0000-4000-8000-000000000000' } },
+            f: { __op: 'Add', objects: [1] },
+            'f.10002': increment,
+          });
+          expect(response.status).toBe(201);
+        }
+      );
 
       it('builds a Parse object before the write only for a key that can skip positions of an array', async () => {
         const RestWrite = require('../lib/RestWrite');
@@ -17486,6 +17489,130 @@ describe('Vulnerabilities', () => {
           expect(response.status).toBe(201);
           expect(response.elapsed).toBeLessThan(2000);
           expect(size(response)).toBeLessThan(1000);
+        }
+      );
+    });
+
+    describe('index past the end of an array that the request writes', () => {
+      // An index that shows in the size of the stored object
+      const farIndex = 2000000;
+      const add = { __op: 'Add', objects: [1] };
+      // The lists of the objects that the requests create; their lengths, so that a long
+      // list does not slow down a failing spec
+      const lengths = async () => {
+        const where = encodeURIComponent(JSON.stringify({ marker: 1 }));
+        const found = await send('GET', `/classes/Item?where=${where}`, undefined, masterKey);
+        return found.data.results.map(object => object.list?.length);
+      };
+
+      // The class has the fields, so that the requests do not change the schema
+      beforeEach(async () => {
+        await create({ list: [], f: {}, marker: 0 });
+      });
+
+      for (const [name, body, key] of [
+        ['an array', { list: [1], [`list.${farIndex}`]: 1 }, `list.${farIndex}`],
+        ['an array in an array', { list: [[1]], [`list.0.${farIndex}`]: 1 }, `list.0.${farIndex}`],
+        [
+          'an array in an object',
+          { f: { list: [1] }, [`f.list.${farIndex}`]: 1 },
+          `f.list.${farIndex}`,
+        ],
+        [
+          'an array at a dot notation key',
+          { 'f.list': [1], [`f.list.${farIndex}`]: 1 },
+          `f.list.${farIndex}`,
+        ],
+        [
+          'the array of an operation',
+          { list: add, [`list.${farIndex}`]: increment },
+          `list.${farIndex}`,
+        ],
+        [
+          'an array and a key beneath the index',
+          { list: [1], [`list.${farIndex}.x`]: 1 },
+          `list.${farIndex}.x`,
+        ],
+        [
+          'an array and its length',
+          { f: { list: [1] }, 'f.list.length': farIndex },
+          'f.list.length',
+        ],
+      ]) {
+        it_only_db('postgres')(
+          `rejects a create that writes ${name} with an index far past its end`,
+          async () => {
+            const response = await send('POST', '/classes/Item', { ...body, marker: 1 });
+            expect(response.status).toBe(400);
+            expect(response.data).toEqual(tooManyPositions(key));
+            expect(response.elapsed).toBeLessThan(2000);
+            expect(await lengths()).toEqual([]);
+          }
+        );
+      }
+
+      for (const [name, fields] of [
+        ['a stored array', { list: [1] }],
+        ['a field that is not stored', { other: 1 }],
+      ]) {
+        it_only_db('postgres')(
+          `rejects an update that writes an array over ${name} with an index far past its end`,
+          async () => {
+            const objectId = await create(fields);
+            const { updatedAt } = await stored(objectId);
+            const key = `list.${farIndex}`;
+            const response = await update(objectId, { list: [1], [key]: 1 });
+            expect(response.status).toBe(400);
+            expect(response.data).toEqual(tooManyPositions(key));
+            expect(response.elapsed).toBeLessThan(2000);
+            expect((await stored(objectId)).updatedAt).toBe(updatedAt);
+          }
+        );
+      }
+
+      it_only_db('postgres')(
+        'rejects a sign-up that writes an array with an index far past its end',
+        async () => {
+          const key = `list.${farIndex}`;
+          const response = await send('POST', '/users', {
+            username: 'user',
+            password: 'password',
+            list: [1],
+            [key]: 1,
+          });
+          expect(response.status).toBe(400);
+          expect(response.data).toEqual(tooManyPositions(key));
+          const users = await send('GET', '/users', undefined, masterKey);
+          expect(users.data.results.length).toBe(0);
+        }
+      );
+
+      it_only_db('postgres')(
+        'accepts an index that skips 10,000 positions of an array that the request writes',
+        async () => {
+          const response = await send('POST', '/classes/Item', {
+            list: [1],
+            'list.10001': 2,
+            marker: 1,
+          });
+          expect(response.status).toBe(201);
+          expect(await lengths()).toEqual([10002]);
+        }
+      );
+
+      it_only_db('postgres')(
+        'rejects indexes that skip more than 10,000 positions of the arrays that the request writes',
+        async () => {
+          const response = await send('POST', '/classes/Item', {
+            list: [1],
+            'list.5001': 2,
+            f: { list: [] },
+            'f.list.5001': 2,
+            marker: 1,
+          });
+          expect(response.status).toBe(400);
+          expect(response.data).toEqual(tooManyPositions('f.list.5001'));
+          expect(await lengths()).toEqual([]);
         }
       );
     });

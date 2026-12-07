@@ -560,6 +560,68 @@ describe('Utils', () => {
     });
   });
 
+  describe('skippedArrayPositions', () => {
+    it('returns the positions between the end of an array and an index', () => {
+      expect(Utils.skippedArrayPositions([], '5')).toBe(5);
+      expect(Utils.skippedArrayPositions([1, 2, 3], '10')).toBe(7);
+      expect(Utils.skippedArrayPositions([], '4294967294')).toBe(4294967294);
+    });
+
+    it('returns 0 for an index within the array or right after its end', () => {
+      expect(Utils.skippedArrayPositions([], '0')).toBe(0);
+      expect(Utils.skippedArrayPositions([1, 2, 3], '1')).toBe(0);
+      expect(Utils.skippedArrayPositions([1, 2, 3], '3')).toBe(0);
+    });
+
+    it('returns the positions that the key length adds', () => {
+      expect(Utils.skippedArrayPositions([1, 2, 3], 'length', 10)).toBe(7);
+      expect(Utils.skippedArrayPositions([1, 2, 3], 'length', '10')).toBe(7);
+      expect(Utils.skippedArrayPositions([1, 2, 3], 'length', 2)).toBe(0);
+    });
+
+    it('returns 0 for a length that is not a number', () => {
+      const throwing = {
+        valueOf() {
+          throw new Error('no value');
+        },
+      };
+      for (const value of [undefined, null, 'x', {}, NaN, -5, Symbol('length'), throwing]) {
+        expect(Utils.skippedArrayPositions([1, 2, 3], 'length', value)).toBe(0);
+      }
+    });
+
+    it('returns 0 for a key that is not an array index', () => {
+      for (const key of ['05', '-1', '1e3', 'x', '', '4294967295']) {
+        expect(Utils.skippedArrayPositions([], key)).withContext(key).toBe(0);
+      }
+    });
+
+    it('returns 0 for a container that is not an array', () => {
+      for (const container of [{}, { length: 0 }, 'abc', null, undefined, 5]) {
+        expect(Utils.skippedArrayPositions(container, '10')).toBe(0);
+        expect(Utils.skippedArrayPositions(container, 'length', 10)).toBe(0);
+      }
+    });
+
+    it('agrees with the positions by which the array grows', () => {
+      for (const [array, key, value] of [
+        [[1], '7', 'x'],
+        [[1, 2, 3], 'length', 9],
+        [[], '0', 1],
+        [[1, 2], '1', 1],
+        [[1, 2], 'length', 1],
+      ]) {
+        const copy = [...array];
+        copy[key] = value;
+        // An index sets one position itself
+        const set = key === 'length' ? 0 : 1;
+        expect(Utils.skippedArrayPositions(array, key, value))
+          .withContext(key)
+          .toBe(Math.max(copy.length - array.length - set, 0));
+      }
+    });
+  });
+
   describe('containsArray', () => {
     it('returns true for an array', () => {
       for (const value of [[], [1], [[]], [{}]]) {

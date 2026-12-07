@@ -2210,26 +2210,13 @@ const writtenContainer = value => {
   return value;
 };
 
-// The length that a value gives an array; none if the value is no number
-const arrayLength = value => {
-  try {
-    const length = Number(value);
-    return length > 0 ? length : 0;
-  } catch {
-    return 0;
-  }
-};
-
-// The array positions that a dot notation key can skip at most: the indexes in it, and
-// the length that it sets
+// The array positions that a dot notation key can skip at most: those that its indexes,
+// and the length that it sets, skip in an empty array
 const skippableArrayPositions = (segments, value) => {
+  const length = value?.__op === 'Increment' ? value.amount : value;
   let positions = 0;
   for (let depth = 1; depth < segments.length; depth++) {
-    if (Utils.isArrayIndex(segments[depth])) {
-      positions += Number(segments[depth]);
-    } else if (segments[depth] === 'length') {
-      positions += arrayLength(value?.__op === 'Increment' ? value.amount : value);
-    }
+    positions += Utils.skippedArrayPositions([], segments[depth], length);
   }
   return positions;
 };
@@ -2574,11 +2561,7 @@ const newGrowth = ({ written, rejects }) => ({ skipped: 0, written, rejects });
 // set: too many positions are an error where the write can be rejected, and leave the
 // key out elsewhere.
 const countSkippedPositions = (container, key, value, growth, dotNotationKey) => {
-  if (!Array.isArray(container)) {
-    return true;
-  }
-  const end = key === 'length' ? arrayLength(value) : Utils.isArrayIndex(key) ? Number(key) : 0;
-  const skipped = Math.max(end - container.length, 0);
+  const skipped = Utils.skippedArrayPositions(container, key, value);
   if (growth.skipped + skipped > maxSkippedArrayPositions) {
     if (growth.rejects) {
       throw new SkippedArrayPositionsError(dotNotationKey);

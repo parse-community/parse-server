@@ -652,6 +652,34 @@ class Utils {
   }
 
   /**
+   * @function skippedArrayPositions
+   * @description Returns the number of array positions that setting a key on a container
+   * skips: the positions between the end of an array and the index that the key sets, or
+   * the positions that the key `length` adds. Returns 0 if the container is not an array
+   * or if the key does not extend it.
+   * @param {any} container The container on which the key is set.
+   * @param {string} key The key to set.
+   * @param {any} [value] The value to set, which the key `length` uses.
+   * @returns {number} The number of skipped positions.
+   */
+  static skippedArrayPositions(container, key, value) {
+    if (!Array.isArray(container)) {
+      return 0;
+    }
+    let end = 0;
+    if (Utils.isArrayIndex(key)) {
+      end = Number(key);
+    } else if (key === 'length') {
+      try {
+        end = Number(value);
+      } catch {
+        // Not a number
+      }
+    }
+    return end > container.length ? end - container.length : 0;
+  }
+
+  /**
    * @function containsArray
    * @description Checks whether a value is an array or contains an array at any depth.
    * The value is plain data without circular references, such as parsed JSON.
