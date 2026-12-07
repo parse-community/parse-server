@@ -59,6 +59,25 @@ describe('ProtectedFields', function () {
       await reconfigureServer({ userSensitiveFields: ['ssn'] });
       expect((await new Parse.Query(Parse.User).get(user.id)).has('ssn')).toBeFalse();
     });
+
+    it('should apply protected fields changed at runtime through Parse.Server', async function () {
+      const user = new Parse.User();
+      user.setUsername('Alice');
+      user.setPassword('sekrit');
+      user.set('ssn', '999-99-9999');
+      const acl = new Parse.ACL();
+      acl.setPublicReadAccess(true);
+      user.setACL(acl);
+      await user.signUp();
+      await Parse.User.logOut();
+      expect((await new Parse.Query(Parse.User).get(user.id)).get('ssn')).toBe('999-99-9999');
+
+      // Change the protected fields in place, keeping the identity of the configured object
+      const config = Parse.Server;
+      config.protectedFields._User['*'].push('ssn');
+      Parse.Server = config;
+      expect((await new Parse.Query(Parse.User).get(user.id)).has('ssn')).toBeFalse();
+    });
   });
 
   describe('interaction with legacy userSensitiveFields', function () {
