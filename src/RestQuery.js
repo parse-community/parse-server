@@ -36,6 +36,7 @@ const Utils = require('./Utils');
  * @param options.runAfterFind {boolean} Whether to run the afterFind trigger
  * @param options.runBeforeFind {boolean} Whether to run the beforeFind trigger
  * @param options.context {object} The context object for the query
+ * @param options.subqueryDepth {number} The subquery nesting depth of the query
  * @returns {Promise<_UnsafeRestQuery>} A promise that is resolved with the _UnsafeRestQuery object
  */
 async function RestQuery({
@@ -48,6 +49,7 @@ async function RestQuery({
   runAfterFind = true,
   runBeforeFind = true,
   context,
+  subqueryDepth = 0,
 }) {
   if (![RestQuery.Method.find, RestQuery.Method.get].includes(method)) {
     throw new Parse.Error(Parse.Error.INVALID_QUERY, 'bad query type');
@@ -75,7 +77,8 @@ async function RestQuery({
     result.restOptions || restOptions,
     runAfterFind,
     context,
-    isGet
+    isGet,
+    subqueryDepth
   );
 }
 
@@ -94,6 +97,8 @@ RestQuery.Method = Object.freeze({
  * @param restOptions
  * @param runAfterFind
  * @param context
+ * @param isGet
+ * @param subqueryDepth
  */
 function _UnsafeRestQuery(
   config,
@@ -103,7 +108,8 @@ function _UnsafeRestQuery(
   restOptions = {},
   runAfterFind = true,
   context,
-  isGet
+  isGet,
+  subqueryDepth = 0
 ) {
   this.config = config;
   this.auth = auth;
@@ -115,6 +121,7 @@ function _UnsafeRestQuery(
   this.findOptions = {};
   this.context = context || {};
   this.isGet = isGet;
+  this.subqueryDepth = subqueryDepth;
   if (!this.auth.isMaster) {
     if (this.className == '_Session') {
       if (!this.auth.user) {
@@ -556,8 +563,7 @@ _UnsafeRestQuery.prototype.checkSubqueryDepth = function () {
   if (!rc || rc.subqueryDepth === -1) {
     return;
   }
-  const depth = this.context._subqueryDepth || 0;
-  if (depth > rc.subqueryDepth) {
+  if (this.subqueryDepth > rc.subqueryDepth) {
     const message = `Subquery nesting depth exceeds maximum allowed depth of ${rc.subqueryDepth}`;
     logger.warn(message);
     throw new Parse.Error(Parse.Error.INVALID_QUERY, message);
@@ -568,8 +574,10 @@ _UnsafeRestQuery.prototype.checkSubqueryDepth = function () {
 // $inQuery clause.
 // The $inQuery clause turns into an $in with values that are just
 // pointers to the objects returned in the subquery.
-_UnsafeRestQuery.prototype.replaceInQuery = async function () {
-  var inQueryObject = findObjectWithKey(this.restWhere, '$inQuery');
+_UnsafeRestQuery.prototype.replaceInQuery = async function (
+  search = findObjectsWithKey(this.restWhere, '$inQuery')
+) {
+  var inQueryObject = search.next().value;
   if (!inQueryObject) {
     return;
   }
@@ -598,7 +606,6 @@ _UnsafeRestQuery.prototype.replaceInQuery = async function () {
     }
   }
 
-  const childContext = { ...this.context, _subqueryDepth: (this.context._subqueryDepth || 0) + 1 };
   const subquery = await RestQuery({
     method: RestQuery.Method.find,
     config: this.config,
@@ -606,12 +613,13 @@ _UnsafeRestQuery.prototype.replaceInQuery = async function () {
     className: inQueryValue.className,
     restWhere: inQueryValue.where,
     restOptions: additionalOptions,
-    context: childContext,
+    context: { ...this.context },
+    subqueryDepth: this.subqueryDepth + 1,
   });
   return subquery.execute().then(response => {
     transformInQuery(inQueryObject, subquery.className, response.results);
-    // Recurse to repeat
-    return this.replaceInQuery();
+    // Continue the search to repeat
+    return this.replaceInQuery(search);
   });
 };
 
@@ -636,8 +644,10 @@ function transformNotInQuery(notInQueryObject, className, results) {
 // $notInQuery clause.
 // The $notInQuery clause turns into a $nin with values that are just
 // pointers to the objects returned in the subquery.
-_UnsafeRestQuery.prototype.replaceNotInQuery = async function () {
-  var notInQueryObject = findObjectWithKey(this.restWhere, '$notInQuery');
+_UnsafeRestQuery.prototype.replaceNotInQuery = async function (
+  search = findObjectsWithKey(this.restWhere, '$notInQuery')
+) {
+  var notInQueryObject = search.next().value;
   if (!notInQueryObject) {
     return;
   }
@@ -666,7 +676,6 @@ _UnsafeRestQuery.prototype.replaceNotInQuery = async function () {
     }
   }
 
-  const childContext = { ...this.context, _subqueryDepth: (this.context._subqueryDepth || 0) + 1 };
   const subquery = await RestQuery({
     method: RestQuery.Method.find,
     config: this.config,
@@ -674,13 +683,14 @@ _UnsafeRestQuery.prototype.replaceNotInQuery = async function () {
     className: notInQueryValue.className,
     restWhere: notInQueryValue.where,
     restOptions: additionalOptions,
-    context: childContext,
+    context: { ...this.context },
+    subqueryDepth: this.subqueryDepth + 1,
   });
 
   return subquery.execute().then(response => {
     transformNotInQuery(notInQueryObject, subquery.className, response.results);
-    // Recurse to repeat
-    return this.replaceNotInQuery();
+    // Continue the search to repeat
+    return this.replaceNotInQuery(search);
   });
 };
 
@@ -710,8 +720,10 @@ const transformSelect = (selectObject, key, objects) => {
 // The $select clause turns into an $in with values selected out of
 // the subquery.
 // Returns a possible-promise.
-_UnsafeRestQuery.prototype.replaceSelect = async function () {
-  var selectObject = findObjectWithKey(this.restWhere, '$select');
+_UnsafeRestQuery.prototype.replaceSelect = async function (
+  search = findObjectsWithKey(this.restWhere, '$select')
+) {
+  var selectObject = search.next().value;
   if (!selectObject) {
     return;
   }
@@ -747,7 +759,6 @@ _UnsafeRestQuery.prototype.replaceSelect = async function () {
     }
   }
 
-  const childContext = { ...this.context, _subqueryDepth: (this.context._subqueryDepth || 0) + 1 };
   const subquery = await RestQuery({
     method: RestQuery.Method.find,
     config: this.config,
@@ -755,13 +766,14 @@ _UnsafeRestQuery.prototype.replaceSelect = async function () {
     className: selectValue.query.className,
     restWhere: selectValue.query.where,
     restOptions: additionalOptions,
-    context: childContext,
+    context: { ...this.context },
+    subqueryDepth: this.subqueryDepth + 1,
   });
 
   return subquery.execute().then(response => {
     transformSelect(selectObject, selectValue.key, response.results);
     // Keep replacing $select clauses
-    return this.replaceSelect();
+    return this.replaceSelect(search);
   });
 };
 
@@ -783,8 +795,10 @@ const transformDontSelect = (dontSelectObject, key, objects) => {
 // The $dontSelect clause turns into an $nin with values selected out of
 // the subquery.
 // Returns a possible-promise.
-_UnsafeRestQuery.prototype.replaceDontSelect = async function () {
-  var dontSelectObject = findObjectWithKey(this.restWhere, '$dontSelect');
+_UnsafeRestQuery.prototype.replaceDontSelect = async function (
+  search = findObjectsWithKey(this.restWhere, '$dontSelect')
+) {
+  var dontSelectObject = search.next().value;
   if (!dontSelectObject) {
     return;
   }
@@ -818,7 +832,6 @@ _UnsafeRestQuery.prototype.replaceDontSelect = async function () {
     }
   }
 
-  const childContext = { ...this.context, _subqueryDepth: (this.context._subqueryDepth || 0) + 1 };
   const subquery = await RestQuery({
     method: RestQuery.Method.find,
     config: this.config,
@@ -826,13 +839,14 @@ _UnsafeRestQuery.prototype.replaceDontSelect = async function () {
     className: dontSelectValue.query.className,
     restWhere: dontSelectValue.query.where,
     restOptions: additionalOptions,
-    context: childContext,
+    context: { ...this.context },
+    subqueryDepth: this.subqueryDepth + 1,
   });
 
   return subquery.execute().then(response => {
     transformDontSelect(dontSelectObject, dontSelectValue.key, response.results);
     // Keep replacing $dontSelect clauses
-    return this.replaceDontSelect();
+    return this.replaceDontSelect(search);
   });
 };
 
@@ -965,13 +979,16 @@ _UnsafeRestQuery.prototype.denyProtectedFields = async function () {
       this.auth,
       this.findOptions
     ) || [];
+  // Stored values of a user that a client cannot read
+  const deniedFields =
+    this.className === '_User' ? [...protectedFields, 'sessionToken', 'authData'] : protectedFields;
   const checkWhere = (where) => {
     if (typeof where !== 'object' || where === null) {
       return;
     }
     for (const whereKey of Object.keys(where)) {
       const rootField = whereKey.split('.')[0];
-      if (protectedFields.includes(whereKey) || protectedFields.includes(rootField)) {
+      if (deniedFields.includes(whereKey) || deniedFields.includes(rootField)) {
         throw createSanitizedError(
           Parse.Error.OPERATION_FORBIDDEN,
           `This user is not allowed to query ${whereKey} on class ${this.className}`,
@@ -994,7 +1011,7 @@ _UnsafeRestQuery.prototype.denyProtectedFields = async function () {
   if (this.findOptions.sort) {
     for (const sortKey of Object.keys(this.findOptions.sort)) {
       const rootField = sortKey.split('.')[0];
-      if (protectedFields.includes(sortKey) || protectedFields.includes(rootField)) {
+      if (deniedFields.includes(sortKey) || deniedFields.includes(rootField)) {
         throw createSanitizedError(
           Parse.Error.OPERATION_FORBIDDEN,
           `This user is not allowed to sort by ${sortKey} on class ${this.className}`,
@@ -1110,7 +1127,7 @@ _UnsafeRestQuery.prototype.handleInclude = async function () {
       path,
       this.context,
       this.restOptions,
-      this,
+      this.subqueryDepth
     );
     if (pathResponse.then) {
       const newResponse = await pathResponse
@@ -1197,7 +1214,7 @@ _UnsafeRestQuery.prototype.handleAuthAdapters = async function () {
 // Adds included values to the response.
 // Path is a list of field names.
 // Returns a promise for an augmented response.
-function includePath(config, auth, response, path, context, restOptions = {}) {
+function includePath(config, auth, response, path, context, restOptions = {}, subqueryDepth = 0) {
   var pointers = findPointers(response.results, path);
   if (pointers.length == 0) {
     return response;
@@ -1277,6 +1294,7 @@ function includePath(config, auth, response, path, context, restOptions = {}) {
       restWhere: where,
       restOptions: includeRestOptions,
       context: context,
+      subqueryDepth,
     });
     return query.execute({ op: 'get' }).then(results => {
       results.className = className;
@@ -1377,31 +1395,55 @@ function replacePointers(object, path, replace) {
   return answer;
 }
 
-// Finds a subobject that has the given key, if there is one.
-// Returns undefined otherwise.
-function findObjectWithKey(root, key) {
-  if (typeof root !== 'object') {
-    return;
-  }
-  if (Array.isArray(root)) {
-    for (var item of root) {
-      const answer = findObjectWithKey(item, key);
-      if (answer) {
-        return answer;
+// Maximum nesting depth of the query conditions that are searched
+const maxSearchDepth = 10000;
+// Ends the subobjects of an object on the search stack
+const endOfSubobjects = Symbol('endOfSubobjects');
+const isObject = value => typeof value === 'object' && value !== null;
+
+// Iterates over the subobjects that have the given key, depth first.
+// A yielded object is searched after the caller has replaced the key.
+function* findObjectsWithKey(root, key) {
+  const stack = [root].filter(isObject);
+  let depth = 0;
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (node === endOfSubobjects) {
+      depth--;
+      continue;
+    }
+    const start = stack.length;
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i++) {
+        const item = node[i];
+        if (isObject(item)) {
+          stack.push(item);
+        }
+      }
+    } else {
+      if (node[key]) {
+        yield node;
+      }
+      for (const subkey in node) {
+        const value = node[subkey];
+        if (isObject(value)) {
+          stack.push(value);
+        }
       }
     }
-    // Arrays are fully traversed above; returning here avoids re-walking the same
-    // elements through the `for (subkey in root)` loop below, which would make this
-    // function O(2^n) for nested arrays (e.g. deeply nested $or/$and/$nor).
-    return;
-  }
-  if (root && root[key]) {
-    return root;
-  }
-  for (var subkey in root) {
-    const answer = findObjectWithKey(root[subkey], key);
-    if (answer) {
-      return answer;
+    if (stack.length === start) {
+      continue;
+    }
+    // Conditions that contain themselves end here
+    if (++depth > maxSearchDepth) {
+      throw new Parse.Error(Parse.Error.INVALID_QUERY, 'Query conditions are nested too deeply.');
+    }
+    // The stack returns the last subobject first
+    stack.push(endOfSubobjects);
+    for (let i = start, j = stack.length - 1; i < j; i++, j--) {
+      const last = stack[j];
+      stack[j] = stack[i];
+      stack[i] = last;
     }
   }
 }
