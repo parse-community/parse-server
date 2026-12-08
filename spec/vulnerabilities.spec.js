@@ -17835,4 +17835,75 @@ describe('Vulnerabilities', () => {
       });
     });
   });
+
+  describe('(GHSA-fh4x-c57g-c79v) GraphQL error response processing', () => {
+    const send = async (body, contentType, headers) => {
+      const start = Date.now();
+      const response = await fetch('http://localhost:8378/graphql', {
+        method: 'POST',
+        headers: {
+          'Content-Type': contentType,
+          'X-Parse-Application-Id': 'test',
+          'X-Parse-Javascript-Key': 'test',
+          ...headers,
+        },
+        body,
+      });
+      const data = await response.json();
+      return { status: response.status, data, elapsed: Date.now() - start };
+    };
+    const sendJson = (query, variables, headers) =>
+      send(JSON.stringify({ query, variables }), 'application/json', headers);
+    // A multipart request accepts a larger operation than a JSON request
+    const sendMultipart = query => {
+      const boundary = 'boundary';
+      const body = [
+        `--${boundary}`,
+        'Content-Disposition: form-data; name="operations"',
+        '',
+        JSON.stringify({ query }),
+        `--${boundary}`,
+        'Content-Disposition: form-data; name="map"',
+        '',
+        '{}',
+        `--${boundary}--`,
+        '',
+      ].join('\r\n');
+      return send(body, `multipart/form-data; boundary=${boundary}`);
+    };
+
+    beforeEach(async () => {
+      await reconfigureServer({ mountGraphQL: true });
+    });
+
+    it('processes a syntax error that repeats the words of a schema suggestion', async () => {
+      const text = 'Did you mean'.repeat(75000);
+      const response = await sendMultipart(`{ "${text}" }`);
+      expect(response.status).toBe(400);
+      const message = response.data.errors[0].message;
+      expect(message.startsWith('Syntax Error: Expected Name, found String "Did you mean')).toBe(true);
+      expect(message.length).toBe(text.length + 45);
+      expect(response.elapsed).toBeLessThan(2000);
+    });
+
+    it('processes many errors of a long operation', async () => {
+      const fields = Array.from({ length: 500 }, (_, i) => `f${i}:node(id:""){id}`).join(' ');
+      const response = await sendMultipart(`{ ${fields} }\n# ${'a '.repeat(450000)}`);
+      expect(response.data.errors.length).toBe(500);
+      expect(response.elapsed).toBeLessThan(2000);
+    });
+
+    it('removes a schema suggestion from an error that contains the words of a suggestion in a variable value', async () => {
+      const query = 'query Find($where: UserWhereInput) { users(where: $where) { count } }';
+      const variables = { where: { 'Did you mean x': {}, usernme: { equalTo: 'x' } } };
+      const unredacted = await sendJson(query, variables, { 'X-Parse-Master-Key': 'test' });
+      expect(unredacted.data.errors.some(error => error.message.includes('"username"'))).toBe(true);
+      const response = await sendJson(query, variables);
+      const messages = response.data.errors.map(error => error.message);
+      expect(messages.length).toBeGreaterThan(0);
+      for (const message of messages) {
+        expect(message).not.toContain('"username"');
+      }
+    });
+  });
 });
