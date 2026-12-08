@@ -1964,13 +1964,17 @@ describe('rate limit', () => {
 
       const cache = new RedisCacheAdapter();
       await cache.connect();
-      const keyA = `${getRateLimitRedisPrefix(ruleA, 'test')}${user.id}`;
-      const keyB = `${getRateLimitRedisPrefix(ruleB, 'test')}${user.id}`;
-      expect(keyA).not.toEqual(keyB);
-      expect(await cache.get(keyA)).toEqual(2);
-      expect(await cache.get(keyB)).toEqual(2);
-      expect(await cache.client.ttl(keyA)).toBeGreaterThan(10);
-      expect(await cache.client.ttl(keyB)).toBeLessThanOrEqual(10);
+      try {
+        const keyA = `${getRateLimitRedisPrefix(ruleA, 'test')}${user.id}`;
+        const keyB = `${getRateLimitRedisPrefix(ruleB, 'test')}${user.id}`;
+        expect(keyA).not.toEqual(keyB);
+        expect(await cache.get(keyA)).toEqual(2);
+        expect(await cache.get(keyB)).toEqual(2);
+        expect(await cache.client.ttl(keyA)).toBeGreaterThan(10);
+        expect(await cache.client.ttl(keyB)).toBeLessThanOrEqual(10);
+      } finally {
+        await cache.handleShutdown();
+      }
     });
   });
 });
