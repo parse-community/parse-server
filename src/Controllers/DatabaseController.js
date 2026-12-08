@@ -2172,7 +2172,10 @@ class DatabaseController {
 
   _expandResultOnKeyPath(object: any, key: string, value: any): any {
     if (key.indexOf('.') < 0) {
-      object[key] = value[key];
+      // Not a key that the result lacks, which would extend an array
+      if (Object.hasOwn(value, key)) {
+        object[key] = value[key];
+      }
       return object;
     }
     const path = key.split('.');

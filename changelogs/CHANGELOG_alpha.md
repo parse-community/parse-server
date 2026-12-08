@@ -1,3 +1,10 @@
+# [9.12.0-alpha.26](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.25...9.12.0-alpha.26) (2026-12-07)
+
+
+### Bug Fixes
+
+* Object write with a large array index can exhaust memory and block the event loop ([GHSA-mrr8-5v7g-hq6f](https://github.com/parse-community/parse-server/security/advisories/GHSA-mrr8-5v7g-hq6f)) ([#10955](https://github.com/parse-community/parse-server/issues/10955)) ([86f601f](https://github.com/parse-community/parse-server/commit/86f601f3827fdd8718a6d65113b7e41752cc5e1b))
+
 # [9.12.0-alpha.25](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.24...9.12.0-alpha.25) (2026-12-06)
 
 
