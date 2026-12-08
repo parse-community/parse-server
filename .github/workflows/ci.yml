@@ -267,8 +267,11 @@ jobs:
           - name: PostgreSQL 17, PostGIS 3.5
             POSTGRES_IMAGE: postgis/postgis:17-3.5
             NODE_VERSION: 26.13.0
-          - name: PostgreSQL 18, PostGIS 3.6
-            POSTGRES_IMAGE: postgis/postgis:18-3.6
+          - name: PostgreSQL 18, PostGIS 3.7
+            POSTGRES_IMAGE: postgis/postgis:18-3.7
+            NODE_VERSION: 26.13.0
+          - name: PostgreSQL 19, PostGIS 3.7
+            POSTGRES_IMAGE: postgis/postgis:19-3.7
             NODE_VERSION: 26.13.0
       fail-fast: false
     name: ${{ matrix.name }}
