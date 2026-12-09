@@ -538,6 +538,35 @@ describe_only_db('mongo')('MongoStorageAdapter', () => {
     expect(createdIndex.sparse).toBeFalsy();
   });
 
+  it('ends the session when a transactional session cannot start its transaction', async () => {
+    const adapter = new MongoStorageAdapter({ uri: databaseURI });
+    await adapter.connect();
+    const session = adapter.client.startSession();
+    spyOn(adapter.client, 'startSession').and.returnValue(session);
+    spyOn(session, 'endSession').and.callThrough();
+    spyOn(adapter.database, 'collection').and.returnValue({
+      findOne: () => Promise.reject(new Error('transaction not started')),
+    });
+    await expectAsync(adapter.createTransactionalSession()).toBeRejectedWithError(
+      'transaction not started'
+    );
+    expect(session.endSession).toHaveBeenCalledTimes(1);
+    await adapter.handleShutdown();
+  });
+
+  if (['replicaset', 'replset'].includes(process.env.MONGODB_TOPOLOGY)) {
+    it('creates a transactional session when the read preference of the database client is not primary', async () => {
+      const adapter = new MongoStorageAdapter({
+        uri: databaseURI,
+        mongoOptions: { readPreference: 'secondaryPreferred' },
+      });
+      const session = await adapter.createTransactionalSession();
+      expect(session.inTransaction()).toBeTrue();
+      await adapter.abortTransactionalSession(session);
+      await adapter.handleShutdown();
+    });
+  }
+
   if (process.env.MONGODB_TOPOLOGY === 'replicaset') {
     describe('transactions', () => {
       const headers = {
