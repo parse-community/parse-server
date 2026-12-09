@@ -343,6 +343,155 @@ describe('request complexity', () => {
         rest.find(config, auth.nobody(config), '_User', where)
       ).toBeResolved();
     });
+
+    describe('request context', () => {
+      const headers = {
+        'X-Parse-Application-Id': 'test',
+        'X-Parse-REST-API-Key': 'rest',
+        'Content-Type': 'application/json',
+      };
+      const find = (where, context, className = '_User') =>
+        request({
+          method: 'POST',
+          url: `http://localhost:8378/1/classes/${className}`,
+          headers: context
+            ? { ...headers, 'X-Parse-Cloud-Context': JSON.stringify(context) }
+            : headers,
+          body: JSON.stringify({ _method: 'GET', where }),
+        });
+      const depthError = (limit = 3) =>
+        jasmine.objectContaining({
+          status: 400,
+          data: {
+            code: Parse.Error.INVALID_QUERY,
+            error: `Subquery nesting depth exceeds maximum allowed depth of ${limit}`,
+          },
+        });
+      const builders = {
+        $inQuery: buildNestedInQuery,
+        $notInQuery: buildNestedNotInQuery,
+        $select: buildNestedSelect,
+        $dontSelect: buildNestedDontSelect,
+      };
+
+      for (const [operator, build] of Object.entries(builders)) {
+        it(`should reject ${operator} exceeding depth limit when context header sets negative depth`, async () => {
+          await expectAsync(find(build(4), { _subqueryDepth: -100 })).toBeRejectedWith(
+            depthError()
+          );
+        });
+      }
+
+      for (const value of ['x', {}, -1]) {
+        it(`should reject $inQuery exceeding depth limit when context header sets depth to ${JSON.stringify(value)}`, async () => {
+          await expectAsync(
+            find(buildNestedInQuery(4), { _subqueryDepth: value })
+          ).toBeRejectedWith(depthError());
+        });
+      }
+
+      it('should reject $inQuery exceeding depth limit when body context sets negative depth', async () => {
+        let context;
+        Parse.Cloud.beforeFind('_User', req => {
+          context = { ...req.context };
+        });
+        await expectAsync(
+          request({
+            method: 'POST',
+            url: 'http://localhost:8378/1/classes/_User',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              _method: 'GET',
+              _ApplicationId: 'test',
+              _JavaScriptKey: 'test',
+              _context: { _subqueryDepth: -100 },
+              where: buildNestedInQuery(4),
+            }),
+          })
+        ).toBeRejectedWith(depthError());
+        expect(context).toEqual({ _subqueryDepth: -100 });
+      });
+
+      it('should reject $inQuery exceeding depth limit when context of rest.find sets negative depth', async () => {
+        const context = { _subqueryDepth: -100 };
+        await expectAsync(
+          rest.find(config, auth.nobody(config), '_User', buildNestedInQuery(4), {}, context)
+        ).toBeRejectedWith(
+          jasmine.objectContaining({
+            code: Parse.Error.INVALID_QUERY,
+            message: 'Subquery nesting depth exceeds maximum allowed depth of 3',
+          })
+        );
+      });
+
+      it('should allow $inQuery within depth limit when context header sets depth above limit', async () => {
+        await expectAsync(find(buildNestedInQuery(3), { _subqueryDepth: 100 })).toBeResolvedTo(
+          jasmine.objectContaining({ status: 200 })
+        );
+      });
+
+      it('should pass request context unchanged to beforeFind trigger of subquery', async () => {
+        const contexts = [];
+        Parse.Cloud.beforeFind('SubqueryDepthItem', req => {
+          contexts.push({ ...req.context });
+        });
+        const where = { item: { $inQuery: { className: 'SubqueryDepthItem', where: {} } } };
+        await expectAsync(find(where, { key: 'value' }, 'SubqueryDepthItem')).toBeResolvedTo(
+          jasmine.objectContaining({ status: 200 })
+        );
+        expect(contexts).toEqual([{ key: 'value' }, { key: 'value' }]);
+      });
+
+      for (const [operator, build] of Object.entries(builders)) {
+        it(`should not pass context changes of ${operator} beforeFind trigger to sibling subquery`, async () => {
+          const contexts = [];
+          Parse.Cloud.beforeFind('SubqueryDepthInner', req => {
+            contexts.push({ ...req.context });
+            req.context.changed = true;
+          });
+          const where = { $or: [build(1, 'SubqueryDepthInner'), build(1, 'SubqueryDepthInner')] };
+          await expectAsync(find(where, { key: 'value' }, 'SubqueryDepthOuter')).toBeResolvedTo(
+            jasmine.objectContaining({ status: 200 })
+          );
+          expect(contexts).toEqual([{ key: 'value' }, { key: 'value' }]);
+        });
+      }
+
+      it('should count subquery of included class from depth of including subquery', async () => {
+        await reconfigureServer({
+          requestComplexity: { subqueryDepth: 1 },
+        });
+        const target = await new Parse.Object('SubqueryDepthTarget').save();
+        await new Parse.Object('SubqueryDepthInner', { target }).save();
+        Parse.Cloud.beforeFind('SubqueryDepthInner', req => {
+          req.query.include('target');
+        });
+        Parse.Cloud.beforeFind('SubqueryDepthTarget', req => {
+          req.query.matchesQuery('item', new Parse.Query('SubqueryDepthOther'));
+        });
+        const where = { item: { $inQuery: { className: 'SubqueryDepthInner', where: {} } } };
+        await expectAsync(find(where, undefined, 'SubqueryDepthOuter')).toBeRejectedWith(
+          depthError(1)
+        );
+      });
+
+      it('should not count nesting of outer query for query that trigger runs with request context', async () => {
+        await reconfigureServer({
+          requestComplexity: { subqueryDepth: 1 },
+        });
+        let triggerResults;
+        Parse.Cloud.beforeFind('SubqueryDepthInner', async req => {
+          const query = new Parse.Query('SubqueryDepthOther');
+          query.matchesQuery('item', new Parse.Query('SubqueryDepthOther'));
+          triggerResults = await query.find({ context: req.context });
+        });
+        const where = { item: { $inQuery: { className: 'SubqueryDepthInner', where: {} } } };
+        await expectAsync(find(where, undefined, 'SubqueryDepthOuter')).toBeResolvedTo(
+          jasmine.objectContaining({ status: 200 })
+        );
+        expect(triggerResults).toEqual([]);
+      });
+    });
   });
 
   describe('query depth', () => {

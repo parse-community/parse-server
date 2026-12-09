@@ -88,6 +88,7 @@ A big _thank you_ 🙏 to our [sponsors](#sponsors) and [backers](#backers) who 
   - [Multi-Tenancy](#multi-tenancy)
   - [Logging](#logging)
 - [Deprecations](#deprecations)
+- [Post-Quantum Cryptography](#post-quantum-cryptography)
 - [Live Query](#live-query)
 - [GraphQL](#graphql)
   - [Running](#running)
@@ -152,7 +153,7 @@ Parse Server is continuously tested with the most recent releases of MongoDB to 
 | MongoDB 6 | 6.0.19          | July 2025   | <= 8.x (2025)        |
 | MongoDB 7 | 7.0.16          | August 2026 | <= 9.x (2026)        |
 | MongoDB 8 | 8.0.4           | TDB         | <= 10.x (2027)       |
-| MongoDB 9 | 9.0.2           | TBD         | <= 11.x (2028)       |
+| MongoDB 9 | 9.0.8           | TBD         | <= 11.x (2028)       |
 
 #### PostgreSQL
 
@@ -948,6 +949,10 @@ Logs are also viewable in Parse Dashboard.
 # Deprecations
 
 See the [Deprecation Plan](https://github.com/parse-community/parse-server/blob/master/DEPRECATIONS.md) for an overview of deprecations and planned breaking changes.
+
+# Post-Quantum Cryptography
+
+See the [Post-Quantum Cryptography Roadmap](POST_QUANTUM.md) for the steps that Parse Server and its deployments take to prepare for post-quantum cryptography.
 
 # Live Query
 

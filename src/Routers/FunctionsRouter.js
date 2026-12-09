@@ -273,7 +273,7 @@ export class FunctionsRouter extends PromiseRouter {
           }
           fields[name] = {
             filename,
-            contentType: mimeType || 'application/octet-stream',
+            contentType: mimeType?.trim() || 'application/octet-stream',
             data: Buffer.concat(chunks),
           };
         });

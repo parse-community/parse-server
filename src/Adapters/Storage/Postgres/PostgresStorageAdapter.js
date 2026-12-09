@@ -183,7 +183,21 @@ const toPostgresSchema = schema => {
 
 const isArrayIndex = (arrayIndex) => Array.from(arrayIndex).every(c => c >= '0' && c <= '9');
 
+// Array positions that the dot notation keys of a write may skip
+const maxSkippedArrayPositions = 10000;
+
 const handleDotFields = object => {
+  let skipped = 0;
+  // Counts the array positions that setting the key skips
+  const countSkippedPositions = (container, key, value, fieldName) => {
+    skipped += Utils.skippedArrayPositions(container, key, value);
+    if (skipped > maxSkippedArrayPositions) {
+      throw new Parse.Error(
+        Parse.Error.INVALID_KEY_NAME,
+        `Dot notation key skips too many array positions: ${JSON.stringify(fieldName)}.`
+      );
+    }
+  };
   Object.keys(object).forEach(fieldName => {
     if (fieldName.indexOf('.') > -1) {
       const components = fieldName.split('.');
@@ -201,8 +215,10 @@ const handleDotFields = object => {
       }
       while ((next = components.shift())) {
         if (components.length === 0) {
+          countSkippedPositions(currentObj, next, value, fieldName);
           currentObj[next] = value;
         } else {
+          countSkippedPositions(currentObj, next, undefined, fieldName);
           currentObj[next] =
             Object.hasOwn(currentObj, next) && currentObj[next] && typeof currentObj[next] === 'object'
               ? currentObj[next]

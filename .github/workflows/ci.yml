@@ -199,7 +199,7 @@ jobs:
             MONGODB_TOPOLOGY: replset
             NODE_VERSION: 26.13.0
           - name: MongoDB 9, ReplicaSet
-            MONGODB_VERSION: 9.0.2
+            MONGODB_VERSION: 9.0.8
             MONGODB_TOPOLOGY: replset
             NODE_VERSION: 26.13.0
           - name: Redis Cache
