@@ -170,9 +170,9 @@ Parse Server is continuously tested with the most recent releases of PostgreSQL 
 ### Locally
 
 ```bash
-$ npm install -g parse-server mongodb-runner
-$ mongodb-runner start
-$ parse-server --appId APPLICATION_ID --masterKey MASTER_KEY --databaseURI mongodb://localhost/test
+$ npm install -g parse-server @mongodb-js/mongodb-runner
+$ mongodb-runner start -- --port 27017
+$ parse-server --appId APPLICATION_ID --masterKey MASTER_KEY --databaseURI mongodb://localhost:27017/test
 ```
 
 **_Note:_** _If installation with_ `-g` _fails due to permission problems_ (`npm ERR! code 'EACCES'`), _please refer to [this link](https://docs.npmjs.com/getting-started/fixing-npm-permissions)._
@@ -970,9 +970,9 @@ Take a look at [Live Query Guide](https://docs.parseplatform.org/parse-server/gu
 The easiest way to run the Parse GraphQL API is through the CLI:
 
 ```bash
-$ npm install -g parse-server mongodb-runner
-$ mongodb-runner start
-$ parse-server --appId APPLICATION_ID --masterKey MASTER_KEY --databaseURI mongodb://localhost/test --publicServerURL http://localhost:1337/parse --mountGraphQL --mountPlayground
+$ npm install -g parse-server @mongodb-js/mongodb-runner
+$ mongodb-runner start -- --port 27017
+$ parse-server --appId APPLICATION_ID --masterKey MASTER_KEY --databaseURI mongodb://localhost:27017/test --publicServerURL http://localhost:1337/parse --mountGraphQL --mountPlayground
 ```
 
 After starting the server, you can visit http://localhost:1337/playground in your browser to start playing with your GraphQL API.
@@ -1048,7 +1048,7 @@ app.listen(1337, function () {
 And finally start your app:
 
 ```bash
-$ npx mongodb-runner start
+$ npx @mongodb-js/mongodb-runner start -- --port 27017
 $ node index.js
 ```
 
