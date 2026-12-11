@@ -2694,9 +2694,7 @@ describe('Cloud Code', () => {
       const update = waitForLiveQueryEvent(subscription, 'update');
       obj.unset('field.sub');
       obj.increment('count');
-      await obj.save();
-
-      const updatedObject = await update;
+      const updatedObject = (await Promise.all([obj.save(), update]))[1];
       expect(updatedObject.get('field')).toEqual({ sub: 'original' });
       expect(updatedObject.get('count')).toBe(1);
       expect(obj.get('field')).toEqual({ sub: 'original' });
@@ -2714,9 +2712,7 @@ describe('Cloud Code', () => {
       const update = waitForLiveQueryEvent(subscription, 'update');
       obj.unset('field.sub');
       obj.increment('count');
-      await obj.save();
-
-      const updatedObject = await update;
+      const updatedObject = (await Promise.all([obj.save(), update]))[1];
       expect(updatedObject.get('field')).toEqual(replacement);
       expect(updatedObject.get('count')).toBe(1);
       expect(obj.get('field')).toEqual(replacement);
@@ -2834,9 +2830,7 @@ describe('Cloud Code', () => {
       const subscription = await new Parse.Query('TestObject').equalTo('objectId', obj.id).subscribe();
       const update = waitForLiveQueryEvent(subscription, 'update');
       obj.set('field.sub', null);
-      await obj.save();
-
-      const updatedObject = await update;
+      const updatedObject = (await Promise.all([obj.save(), update]))[1];
       expect(updatedObject.get('field')).toEqual({ sub: null, other: 1 });
     });
   });
