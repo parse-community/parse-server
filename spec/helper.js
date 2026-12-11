@@ -229,6 +229,13 @@ const reconfigureServer = async (changedConfiguration = {}) => {
 };
 
 beforeAll(async () => {
+  // Lets jasmine print the MongoDB client options, an object without prototype that has symbol keys
+  jasmine.addCustomObjectFormatter(value => {
+    const isObject = value !== null && typeof value === 'object';
+    if (isObject && !Object.getPrototypeOf(value) && Object.getOwnPropertySymbols(value).length) {
+      return '<object without prototype>';
+    }
+  });
   global.restoreFetch();
   await reconfigureServer();
   Parse.initialize('test', 'test', 'test');
