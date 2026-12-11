@@ -2,7 +2,7 @@
 
 const Config = require('../lib/Config');
 const { MongoClient } = require('mongodb');
-const databaseURI = 'mongodb://localhost:27017/';
+const databaseURI = process.env.PARSE_SERVER_TEST_DATABASE_URI || 'mongodb://localhost:27017/';
 const request = require('../lib/request');
 
 let config, client, database;
