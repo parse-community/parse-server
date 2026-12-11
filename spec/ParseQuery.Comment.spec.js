@@ -24,9 +24,9 @@ describe_only_db('mongo')('Parse.Query with comment testing', () => {
   beforeAll(async () => {
     config = Config.get('test');
     client = await MongoClient.connect(databaseURI);
-    const databaseName =
-      databaseURI.split('?')[0].split('/').slice(3).join('/') || 'parseServerMongoAdapterTestDatabase';
-    database = client.db(databaseName);
+    database = process.env.PARSE_SERVER_TEST_DATABASE_URI
+      ? client.db()
+      : client.db('parseServerMongoAdapterTestDatabase');
     let profiler = await database.command({ profile: 0 });
     originalProfileLevel = profiler.was;
     expect(profiler.was).toEqual(0);
