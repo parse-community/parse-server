@@ -1,3 +1,17 @@
+## [9.12.1-alpha.3](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.2...9.12.1-alpha.3) (2026-12-11)
+
+
+### Bug Fixes
+
+* Security upgrade mongodb from 7.1.0 to 7.10.0 ([#10972](https://github.com/parse-community/parse-server/issues/10972)) ([e881b24](https://github.com/parse-community/parse-server/commit/e881b2450394c5a1b119e2777036f921e4823993))
+
+## [9.12.1-alpha.2](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.1...9.12.1-alpha.2) (2026-12-11)
+
+
+### Bug Fixes
+
+* Transactional batch request intermittently fails with internal server error on MongoDB ([#10973](https://github.com/parse-community/parse-server/issues/10973)) ([00d44c0](https://github.com/parse-community/parse-server/commit/00d44c0cf9b569e06c0289b8e7d23fcaa33d88c0))
+
 ## [9.12.1-alpha.1](https://github.com/parse-community/parse-server/compare/9.12.0...9.12.1-alpha.1) (2026-12-08)
 
 
