@@ -664,7 +664,8 @@ export class MongoStorageAdapter implements StorageAdapter {
       this._adaptiveCollection(className).then(collection =>
         collection.updateMany(mongoWhere, mongoUpdate, transactionalSession)
       )
-    ).catch(err => this.handleError(err));
+    )
+      .catch(err => this.handleError(err));
   }
 
   // Atomically finds and updates an object based on query.
@@ -739,7 +740,8 @@ export class MongoStorageAdapter implements StorageAdapter {
       this._adaptiveCollection(className).then(collection =>
         collection.upsertOne(mongoWhere, mongoUpdate, transactionalSession)
       )
-    ).catch(err => this.handleError(err));
+    )
+      .catch(err => this.handleError(err));
   }
 
   // Executes a find. Accepts: className, query in Parse format, and { skip, limit, sort }.
