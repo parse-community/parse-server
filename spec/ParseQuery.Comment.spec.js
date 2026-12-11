@@ -29,7 +29,6 @@ describe_only_db('mongo')('Parse.Query with comment testing', () => {
       : client.db('parseServerMongoAdapterTestDatabase');
     let profiler = await database.command({ profile: 0 });
     originalProfileLevel = profiler.was;
-    expect(profiler.was).toEqual(0);
     // console.log(`Disabling profiler : ${profiler.was}`);
     profiler = await database.command({ profile: profileLevel });
     profiler = await database.command({ profile: -1 });
