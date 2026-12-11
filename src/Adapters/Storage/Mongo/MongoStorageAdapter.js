@@ -58,6 +58,24 @@ function isTransientError(error) {
   return false;
 }
 
+// Pending operations of each transactional session
+const transactionalSessionQueues = new WeakMap();
+
+// Runs the operations of a transactional session one at a time
+function runInTransactionalSession(transactionalSession, operation) {
+  if (!transactionalSession) {
+    return operation();
+  }
+  const queue = transactionalSessionQueues.get(transactionalSession) || Promise.resolve();
+  const result = queue.then(operation);
+  // A failed operation does not block the following operations
+  transactionalSessionQueues.set(
+    transactionalSession,
+    result.catch(() => {})
+  );
+  return result;
+}
+
 const storageAdapterAllCollections = mongoAdapter => {
   return mongoAdapter
     .connect()
@@ -567,8 +585,11 @@ export class MongoStorageAdapter implements StorageAdapter {
   createObject(className: string, schema: SchemaType, object: any, transactionalSession: ?any) {
     schema = convertParseSchemaToMongoSchema(schema);
     const mongoObject = parseObjectToMongoObjectForCreate(className, object, schema);
-    return this._adaptiveCollection(className)
-      .then(collection => collection.insertOne(mongoObject, transactionalSession))
+    return runInTransactionalSession(transactionalSession, () =>
+      this._adaptiveCollection(className).then(collection =>
+        collection.insertOne(mongoObject, transactionalSession)
+      )
+    )
       .then(() => ({ ops: [mongoObject] }))
       .catch(error => {
         if (error.code === 11000) {
@@ -608,11 +629,12 @@ export class MongoStorageAdapter implements StorageAdapter {
     transactionalSession: ?any
   ) {
     schema = convertParseSchemaToMongoSchema(schema);
-    return this._adaptiveCollection(className)
-      .then(collection => {
+    return runInTransactionalSession(transactionalSession, () =>
+      this._adaptiveCollection(className).then(collection => {
         const mongoWhere = transformWhere(className, query, schema);
         return collection.deleteMany(mongoWhere, transactionalSession);
       })
+    )
       .catch(err => this.handleError(err))
       .then(
         ({ deletedCount }) => {
@@ -638,9 +660,11 @@ export class MongoStorageAdapter implements StorageAdapter {
     schema = convertParseSchemaToMongoSchema(schema);
     const mongoUpdate = transformUpdate(className, update, schema);
     const mongoWhere = transformWhere(className, query, schema);
-    return this._adaptiveCollection(className)
-      .then(collection => collection.updateMany(mongoWhere, mongoUpdate, transactionalSession))
-      .catch(err => this.handleError(err));
+    return runInTransactionalSession(transactionalSession, () =>
+      this._adaptiveCollection(className).then(collection =>
+        collection.updateMany(mongoWhere, mongoUpdate, transactionalSession)
+      )
+    ).catch(err => this.handleError(err));
   }
 
   // Atomically finds and updates an object based on query.
@@ -655,13 +679,14 @@ export class MongoStorageAdapter implements StorageAdapter {
     schema = convertParseSchemaToMongoSchema(schema);
     const mongoUpdate = transformUpdate(className, update, schema);
     const mongoWhere = transformWhere(className, query, schema);
-    return this._adaptiveCollection(className)
-      .then(collection =>
+    return runInTransactionalSession(transactionalSession, () =>
+      this._adaptiveCollection(className).then(collection =>
         collection._mongoCollection.findOneAndUpdate(mongoWhere, mongoUpdate, {
           returnDocument: 'after',
           session: transactionalSession || undefined,
         })
       )
+    )
       .then(result => {
         const object = mongoObjectToParseObject(className, result, schema);
         // Reports the read access of an object without ACL
@@ -710,9 +735,11 @@ export class MongoStorageAdapter implements StorageAdapter {
     schema = convertParseSchemaToMongoSchema(schema);
     const mongoUpdate = transformUpdate(className, update, schema);
     const mongoWhere = transformWhere(className, query, schema);
-    return this._adaptiveCollection(className)
-      .then(collection => collection.upsertOne(mongoWhere, mongoUpdate, transactionalSession))
-      .catch(err => this.handleError(err));
+    return runInTransactionalSession(transactionalSession, () =>
+      this._adaptiveCollection(className).then(collection =>
+        collection.upsertOne(mongoWhere, mongoUpdate, transactionalSession)
+      )
+    ).catch(err => this.handleError(err));
   }
 
   // Executes a find. Accepts: className, query in Parse format, and { skip, limit, sort }.
@@ -1305,13 +1332,15 @@ export class MongoStorageAdapter implements StorageAdapter {
           transactionalSection.endSession();
         });
     };
-    return commit(5);
+    return runInTransactionalSession(transactionalSection, () => commit(5));
   }
 
   abortTransactionalSession(transactionalSection: any): Promise<void> {
-    return transactionalSection.abortTransaction().then(() => {
-      transactionalSection.endSession();
-    });
+    return runInTransactionalSession(transactionalSection, () =>
+      transactionalSection.abortTransaction().then(() => {
+        transactionalSection.endSession();
+      })
+    );
   }
 }
 
