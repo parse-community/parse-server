@@ -20,7 +20,7 @@
   ],
   "license": "Apache-2.0",
   "dependencies": {
-    "@apollo/server": "5.5.0",
+    "@apollo/server": "6.0.0",
     "@as-integrations/express5": "1.1.2",
     "@fastify/busboy": "3.2.7",
     "@graphql-tools/merge": "9.2.4",
@@ -45,7 +45,7 @@
     "lodash": "4.18.1",
     "lru-cache": "11.5.2",
     "mime": "4.1.0",
-    "mongodb": "7.1.0",
+    "mongodb": "7.8.0",
     "mustache": "4.2.0",
     "otpauth": "9.5.0",
     "parse": "8.7.1",
