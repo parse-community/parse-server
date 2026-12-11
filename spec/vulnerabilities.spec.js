@@ -17906,4 +17906,345 @@ describe('Vulnerabilities', () => {
       }
     });
   });
+
+  describe('(GHSA-gfrj-3qp2-hw3g) Query formatting variable in a dot notation key', () => {
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+    };
+    const serverURL = 'http://localhost:8378/1';
+    const className = 'GHSAgfrj';
+    const classURL = `${serverURL}/classes/${className}`;
+    // Every form of a formatting variable; $1 is the class name in each query, $9 is out of range
+    const variables = [
+      '$1',
+      '$1^',
+      '$1:raw',
+      '$1~',
+      '$1:name',
+      '$1:alias',
+      '$1#',
+      '$1:value',
+      '$1:json',
+      '$1:csv',
+      '$1:list',
+      '$9',
+    ];
+
+    const getStored = async id => {
+      const response = await request({
+        url: `${classURL}/${id}`,
+        headers: { ...headers, 'X-Parse-Master-Key': 'test' },
+      });
+      return response.data;
+    };
+
+    const signUp = async body => {
+      const response = await request({
+        method: 'POST',
+        url: `${serverURL}/users`,
+        headers,
+        body: JSON.stringify(body),
+      });
+      return response.data;
+    };
+
+    it_only_db('postgres')(
+      'does not execute a stacked statement through a raw variable in a sort key',
+      async () => {
+        const obj = new Parse.Object(className);
+        await obj.save({ name: 'original', data: { key: 'value' } });
+
+        // $3 is the value of the name constraint
+        const payload = `x' ASC; UPDATE "${className}" SET "name" = 'changed' WHERE true; --`;
+        const response = await request({
+          url: classURL,
+          headers,
+          qs: { where: JSON.stringify({ name: payload }), order: 'data.$3:raw' },
+        });
+
+        expect(response.data.results).toEqual([]);
+        expect((await getStored(obj.id)).name).toBe('original');
+      }
+    );
+
+    it_only_db('postgres')(
+      'does not execute a stacked statement through a plain variable in a sort key',
+      async () => {
+        const obj = new Parse.Object(className);
+        await obj.save({ name: 'original', data: { key: 'value' } });
+
+        // A plain variable is written with quotes of its own, which end the surrounding literal
+        const payload = ` IS NULL; UPDATE "${className}" SET "name" = $q$changed$q$ WHERE true; --`;
+        const response = await request({
+          url: classURL,
+          headers,
+          qs: { where: JSON.stringify({ name: payload }), order: 'data.$3' },
+        });
+
+        expect(response.data.results).toEqual([]);
+        expect((await getStored(obj.id)).name).toBe('original');
+      }
+    );
+
+    it_only_db('postgres')(
+      'does not execute a stacked statement through a sort key on a user field added at sign-up',
+      async () => {
+        await signUp({ username: 'victim', password: 'victim-pass-1' });
+        const attacker = await signUp({ username: 'mallory', password: 'mallory-pass-1', zz: {} });
+
+        const payload = `x' ASC; UPDATE "_User" SET "zz" = jsonb_build_object('hashes', (SELECT string_agg("_hashed_password", ' ') FROM "_User")) WHERE "username" = 'mallory'; --`;
+        const response = await request({
+          url: `${serverURL}/users`,
+          headers,
+          qs: { where: JSON.stringify({ username: payload }), order: 'zz.$3:raw' },
+        }).catch(e => e);
+        expect(response.data.results).toEqual([]);
+
+        const me = await request({
+          url: `${serverURL}/users/me`,
+          headers: { ...headers, 'X-Parse-Session-Token': attacker.sessionToken },
+        });
+        expect(me.data.zz).toEqual({});
+      }
+    );
+
+    it_only_db('postgres')(
+      'does not execute a stacked statement through a sort key on the session field createdWith',
+      async () => {
+        const attacker = await signUp({ username: 'mallory', password: 'mallory-pass-1' });
+        const sessionHeaders = { ...headers, 'X-Parse-Session-Token': attacker.sessionToken };
+
+        const payload = `x' ASC; UPDATE "_Session" SET "installationId" = 'changed' WHERE true; --`;
+        const response = await request({
+          url: `${serverURL}/sessions`,
+          headers: sessionHeaders,
+          qs: { where: JSON.stringify({ installationId: payload }), order: 'createdWith.$3:raw' },
+        }).catch(e => e);
+        expect(response.data.results).toEqual([]);
+
+        const me = await request({ url: `${serverURL}/sessions/me`, headers: sessionHeaders });
+        expect(me.data.installationId).toBeUndefined();
+      }
+    );
+
+    it_only_db('postgres')('treats a variable in a sort key as a literal key', async () => {
+      // Without the fix, $1 is replaced by the class name, plain or in double quotes
+      await Parse.Object.saveAll([
+        new Parse.Object(className, { name: 'a', data: { [className]: 1, [`"${className}"`]: 1 } }),
+        new Parse.Object(className, { name: 'b', data: { [className]: 2, [`"${className}"`]: 2 } }),
+      ]);
+
+      for (const variable of variables) {
+        const response = await request({
+          url: classURL,
+          headers,
+          qs: { order: `-data.${variable},name` },
+        }).catch(e => e);
+        expect(response.status).withContext(variable).toBe(200);
+        expect(response.data.results?.map(result => result.name))
+          .withContext(variable)
+          .toEqual(['a', 'b']);
+      }
+    });
+
+    it('orders by a dot notation key', async () => {
+      await Parse.Object.saveAll([
+        new Parse.Object(className, { name: 'a', data: { inner: { rank: 2 } } }),
+        new Parse.Object(className, { name: 'b', data: { inner: { rank: 3 } } }),
+        new Parse.Object(className, { name: 'c', data: { inner: { rank: 1 } } }),
+      ]);
+      const names = async order =>
+        (await request({ url: classURL, headers, qs: { order } })).data.results.map(
+          result => result.name
+        );
+
+      expect(await names('data.inner.rank')).toEqual(['c', 'a', 'b']);
+      expect(await names('-data.inner.rank')).toEqual(['b', 'a', 'c']);
+    });
+
+    it('orders by a dot notation key with selected keys, limit and skip', async () => {
+      await Parse.Object.saveAll([
+        new Parse.Object(className, { name: 'a', data: { rank: 2 } }),
+        new Parse.Object(className, { name: 'b', data: { rank: 3 } }),
+        new Parse.Object(className, { name: 'c', data: { rank: 1 } }),
+      ]);
+
+      const response = await request({
+        url: classURL,
+        headers,
+        qs: { order: '-data.rank,name', keys: 'name', limit: 1, skip: 1 },
+      });
+
+      expect(response.data.results.length).toBe(1);
+      expect(response.data.results[0].name).toBe('a');
+      expect(response.data.results[0].data).toBeUndefined();
+    });
+
+    it_only_db('postgres')(
+      'finds objects near a location with a dot notation sort key and selected keys',
+      async () => {
+        await Parse.Object.saveAll([
+          new Parse.Object(className, {
+            name: 'a',
+            data: { rank: 2 },
+            location: new Parse.GeoPoint(10, 10),
+          }),
+          new Parse.Object(className, {
+            name: 'b',
+            data: { rank: 1 },
+            location: new Parse.GeoPoint(40, 40),
+          }),
+        ]);
+
+        const where = {
+          location: { $nearSphere: { __type: 'GeoPoint', latitude: 10, longitude: 10 } },
+        };
+        const response = await request({
+          url: classURL,
+          headers,
+          qs: { where: JSON.stringify(where), order: 'data.rank', keys: 'name' },
+        });
+
+        expect(response.data.results.map(result => result.name).sort()).toEqual(['a', 'b']);
+        expect(response.data.results[0].data).toBeUndefined();
+      }
+    );
+
+    it_only_db('postgres')(
+      'does not execute a stacked statement through a raw variable in an Increment key',
+      async () => {
+        const obj = new Parse.Object(className);
+        await obj.save({ name: 'original', data: { key: 'value' }, s: '' });
+
+        // $3 is the value of the field s
+        const payload = `a":1}')::jsonb) WHERE false; UPDATE "${className}" SET "name" = 'changed' WHERE true; --`;
+        const response = await request({
+          method: 'PUT',
+          url: `${classURL}/${obj.id}`,
+          headers,
+          body: JSON.stringify({ s: payload, 'data.$3:raw': { __op: 'Increment', amount: 1 } }),
+        }).catch(e => e);
+
+        expect(response.status).toBe(200);
+        expect((await getStored(obj.id)).name).toBe('original');
+      }
+    );
+
+    it_only_db('postgres')(
+      'does not execute a stacked statement through an Increment key on a user field added at sign-up',
+      async () => {
+        await signUp({ username: 'victim', password: 'victim-pass-1' });
+        const attacker = await signUp({
+          username: 'mallory',
+          password: 'mallory-pass-1',
+          zz: {},
+          s: '',
+        });
+        const sessionHeaders = { ...headers, 'X-Parse-Session-Token': attacker.sessionToken };
+
+        // $3 is the value of the field s
+        const payload = `a":1}')::jsonb) WHERE false; UPDATE "_User" SET "s" = (SELECT string_agg("_hashed_password", ' ') FROM "_User") WHERE "username" = 'mallory'; --`;
+        const response = await request({
+          method: 'PUT',
+          url: `${serverURL}/users/${attacker.objectId}`,
+          headers: sessionHeaders,
+          body: JSON.stringify({ s: payload, 'zz.$3:raw': { __op: 'Increment', amount: 1 } }),
+        }).catch(e => e);
+        expect(response.status).toBe(200);
+
+        const me = await request({ url: `${serverURL}/users/me`, headers: sessionHeaders });
+        expect(me.data.s).toBe(payload);
+      }
+    );
+
+    it_only_db('postgres')('treats a variable in an Increment key as a literal key', async () => {
+      for (const variable of variables) {
+        const obj = new Parse.Object(className);
+        await obj.save({ data: { key: 'value' } });
+
+        const response = await request({
+          method: 'PUT',
+          url: `${classURL}/${obj.id}`,
+          headers,
+          body: JSON.stringify({ [`data.${variable}`]: { __op: 'Increment', amount: 1 } }),
+        }).catch(e => e);
+
+        expect(response.status).withContext(variable).toBe(200);
+        expect((await getStored(obj.id)).data)
+          .withContext(variable)
+          .toEqual({ key: 'value', [variable]: 1 });
+      }
+    });
+
+    it('applies several Increment operations, a Delete and a plain value beneath one object field', async () => {
+      const obj = new Parse.Object(className);
+      await obj.save({ data: { a: 1, b: 10, c: 'x', d: 'y' } });
+
+      const response = await request({
+        method: 'PUT',
+        url: `${classURL}/${obj.id}`,
+        headers,
+        body: JSON.stringify({
+          'data.a': { __op: 'Increment', amount: 2 },
+          'data.b': { __op: 'Increment', amount: -3 },
+          'data.c': { __op: 'Delete' },
+          'data.e': 'z',
+        }),
+      });
+
+      expect(response.status).toBe(200);
+      expect((await getStored(obj.id)).data).toEqual({ a: 3, b: 7, d: 'y', e: 'z' });
+    });
+
+    it_only_db('postgres')(
+      'treats a variable in a dot notation constraint key as a literal key',
+      async () => {
+        const obj = new Parse.Object(className);
+        await obj.save({ data: { a: 'b', k: 'k', x: 'x', 5: 5, 6: 6 } });
+        const { database } = Config.get('test');
+        const schema = await (await database.loadSchema()).getOneSchema(className);
+
+        // $2 and $3 are the constraint values; without the fix they replace the variable in the key
+        const cases = [
+          [{ 'data.$2:raw': { $eq: 'k' } }, 0],
+          [{ 'data.$2:raw': { $eq: 5 } }, 0],
+          [{ 'data.$2:raw': { $gt: 'a' } }, 0],
+          [{ 'data.$2:raw': { $gte: 5 } }, 0],
+          [{ 'data.$3:raw': { $ne: 'x' } }, 1],
+          [{ 'data.$3:raw': { $ne: 6 } }, 1],
+        ];
+        for (const [where, count] of cases) {
+          const results = await database.adapter.find(className, schema, where, {});
+          expect(results.length).withContext(JSON.stringify(where)).toBe(count);
+        }
+      }
+    );
+
+    it('matches dot notation constraints with comparison operators', async () => {
+      await Parse.Object.saveAll([
+        new Parse.Object(className, { name: 'a', data: { n: 1, s: 'x', b: true } }),
+        new Parse.Object(className, { name: 'b', data: { n: 2, s: 'y', b: false } }),
+      ]);
+      const names = async where =>
+        (
+          await request({
+            url: classURL,
+            headers,
+            qs: { where: JSON.stringify(where), order: 'name' },
+          })
+        ).data.results.map(result => result.name);
+
+      expect(await names({ 'data.n': { $eq: 2 } })).toEqual(['b']);
+      expect(await names({ 'data.s': { $eq: 'x' } })).toEqual(['a']);
+      expect(await names({ 'data.b': { $eq: true } })).toEqual(['a']);
+      expect(await names({ 'data.n': { $ne: 2 } })).toEqual(['a']);
+      expect(await names({ 'data.s': { $ne: 'x' } })).toEqual(['b']);
+      expect(await names({ 'data.n': { $gt: 1 } })).toEqual(['b']);
+      expect(await names({ 'data.n': { $lte: 1 } })).toEqual(['a']);
+      expect(await names({ 'data.s': { $gte: 'y' } })).toEqual(['b']);
+      expect(await names({ 'data.n': { $gt: 0, $lt: 2 } })).toEqual(['a']);
+    });
+  });
 });

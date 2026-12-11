@@ -235,6 +235,7 @@ const handleDotFields = object => {
 const escapeSqlString = value => value.replace(/'/g, "''");
 const escapeJsonString = value => JSON.stringify(value).slice(1, -1);
 
+// Returns SQL text for a `:raw` value; in the query text, the formatter expands a `$1` in a key
 const transformDotFieldToComponents = fieldName => {
   return fieldName.split('.').map((cmpt, index) => {
     if (index === 0) {
@@ -442,8 +443,8 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
             if (fieldName.indexOf('.') >= 0) {
               const castType = toPostgresValueCastType(fieldValue.$ne);
               const constraintFieldName = castType
-                ? `CAST ((${transformDotField(fieldName)}) AS ${castType})`
-                : transformDotField(fieldName);
+                ? `CAST (($${index}:raw) AS ${castType})`
+                : `$${index}:raw`;
               patterns.push(
                 `(${constraintFieldName} <> $${index + 1} OR ${constraintFieldName} IS NULL)`
               );
@@ -464,7 +465,8 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
         index += 3;
       } else {
         // TODO: support arrays
-        values.push(fieldName, fieldValue.$ne);
+        const name = fieldName.indexOf('.') >= 0 ? transformDotField(fieldName) : fieldName;
+        values.push(name, fieldValue.$ne);
         index += 2;
       }
     }
@@ -477,10 +479,11 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
         if (fieldName.indexOf('.') >= 0) {
           const castType = toPostgresValueCastType(fieldValue.$eq);
           const constraintFieldName = castType
-            ? `CAST ((${transformDotField(fieldName)}) AS ${castType})`
-            : transformDotField(fieldName);
-          values.push(fieldValue.$eq);
-          patterns.push(`${constraintFieldName} = $${index++}`);
+            ? `CAST (($${index}:raw) AS ${castType})`
+            : `$${index}:raw`;
+          values.push(transformDotField(fieldName), fieldValue.$eq);
+          patterns.push(`${constraintFieldName} = $${index + 1}`);
+          index += 2;
         } else if (typeof fieldValue.$eq === 'object' && fieldValue.$eq.$relativeTime) {
           throw new Parse.Error(
             Parse.Error.INVALID_JSON,
@@ -869,8 +872,10 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
         if (fieldName.indexOf('.') >= 0) {
           const castType = toPostgresValueCastType(fieldValue[cmp]);
           constraintFieldName = castType
-            ? `CAST ((${transformDotField(fieldName)}) AS ${castType})`
-            : transformDotField(fieldName);
+            ? `CAST (($${index}:raw) AS ${castType})`
+            : `$${index}:raw`;
+          index += 1;
+          values.push(transformDotField(fieldName));
         } else {
           if (typeof postgresValue === 'object' && postgresValue.$relativeTime) {
             if (schema.fields[fieldName].type !== 'Date') {
@@ -1808,11 +1813,10 @@ export class PostgresStorageAdapter implements StorageAdapter {
                 if (typeof amount !== 'number') {
                   throw new Parse.Error(Parse.Error.INVALID_JSON, 'incrementing must provide a number');
                 }
-                incrementValues.push(amount);
-                const amountIndex = index + incrementValues.length;
-                const jsonSafeName = escapeSqlString(escapeJsonString(c));
-                const sqlSafeName = escapeSqlString(c);
-                return `CONCAT('{"${jsonSafeName}":', COALESCE($${index}:name->>'${sqlSafeName}','0')::int + $${amountIndex}, '}')::jsonb`;
+                const amountIndex = index + incrementValues.length + 1;
+                // Amount, key as JSON string content, key; a key must not be part of the query text
+                incrementValues.push(amount, escapeJsonString(c), c);
+                return `CONCAT('{"$${amountIndex + 1}:value":', COALESCE($${index}:name->>'$${amountIndex + 2}:value','0')::int + $${amountIndex}, '}')::jsonb`;
               })
               .join(' || ');
           // Strip the keys
@@ -1967,8 +1971,9 @@ export class PostgresStorageAdapter implements StorageAdapter {
       const sortCopy: any = sort;
       const sorting = Object.keys(sort)
         .map(key => {
-          const transformKey = transformDotFieldToComponents(key).join('->');
-          // Using $idx pattern gives:  non-integer constant in ORDER BY
+          // Raw value; a plain $idx pattern gives: non-integer constant in ORDER BY
+          values.push(transformDotFieldToComponents(key).join('->'));
+          const transformKey = `$${values.length}:raw`;
           if (sortCopy[key] === 1) {
             return `${transformKey} ASC`;
           }
