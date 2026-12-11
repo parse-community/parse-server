@@ -628,6 +628,10 @@ function injectDefaults(options: ParseServerOptions) {
     }
   }
 
+  // Merge into a copy, so that neither the configured nor the default protected fields
+  // change; schema controllers cache data per protected fields object
+  options.protectedFields = structuredClone(options.protectedFields);
+
   // Backwards compatibility
   if (options.userSensitiveFields) {
     /* eslint-disable no-console */
@@ -658,7 +662,7 @@ function injectDefaults(options: ParseServerOptions) {
   Object.keys(defaults.protectedFields).forEach(c => {
     const cur = options.protectedFields[c];
     if (!cur) {
-      options.protectedFields[c] = defaults.protectedFields[c];
+      options.protectedFields[c] = structuredClone(defaults.protectedFields[c]);
     } else {
       Object.keys(defaults.protectedFields[c]).forEach(r => {
         if (options.protectedFields[c][r] && options.protectedFieldsOwnerExempt === false) {
