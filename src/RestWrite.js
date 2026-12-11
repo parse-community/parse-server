@@ -2718,10 +2718,12 @@ const isStateOf = (object, identifier) => {
 // The save response handling of the SDK, estimating the attributes once instead of
 // once per returned field, and preparing the data for each change that the SDK sets
 function handleSaveResponse(response, status) {
-  let attributes;
+  // The SDK pops pending operations before merging returned subdocuments. Capture
+  // their estimate first so a partial operation result keeps sibling writes.
+  const attributes = estimateAttributes.call(this);
   Object.defineProperty(this, 'attributes', {
     configurable: true,
-    get: () => (attributes ??= estimateAttributes.call(this)),
+    get: () => attributes,
   });
   const controller = Parse.CoreManager.getObjectStateController();
   const commitServerChanges = (identifier, changes) => {
