@@ -1,3 +1,10 @@
+## [9.12.1-alpha.4](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.3...9.12.1-alpha.4) (2026-12-11)
+
+
+### Bug Fixes
+
+* Query sort order or increment operation with a dot notation key allows SQL injection on PostgreSQL ([GHSA-gfrj-3qp2-hw3g](https://github.com/parse-community/parse-server/security/advisories/GHSA-gfrj-3qp2-hw3g)) ([#10980](https://github.com/parse-community/parse-server/issues/10980)) ([4e69cfc](https://github.com/parse-community/parse-server/commit/4e69cfcaa48502c72e10f75519a62010c52ee43c))
+
 ## [9.12.1-alpha.3](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.2...9.12.1-alpha.3) (2026-12-11)
 
 
