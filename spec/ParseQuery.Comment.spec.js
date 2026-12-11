@@ -5,7 +5,7 @@ const { MongoClient } = require('mongodb');
 const databaseURI = process.env.PARSE_SERVER_TEST_DATABASE_URI || 'mongodb://localhost:27017/';
 const request = require('../lib/request');
 
-let config, client, database;
+let config, client, database, originalProfileLevel;
 
 const masterKeyHeaders = {
   'X-Parse-Application-Id': 'test',
@@ -24,8 +24,11 @@ describe_only_db('mongo')('Parse.Query with comment testing', () => {
   beforeAll(async () => {
     config = Config.get('test');
     client = await MongoClient.connect(databaseURI);
-    database = client.db('parseServerMongoAdapterTestDatabase');
+    const databaseName =
+      new URL(databaseURI).pathname.replace(/^\//, '') || 'parseServerMongoAdapterTestDatabase';
+    database = client.db(databaseName);
     let profiler = await database.command({ profile: 0 });
+    originalProfileLevel = profiler.was;
     expect(profiler.was).toEqual(0);
     // console.log(`Disabling profiler : ${profiler.was}`);
     profiler = await database.command({ profile: profileLevel });
@@ -41,7 +44,9 @@ describe_only_db('mongo')('Parse.Query with comment testing', () => {
   });
 
   afterAll(async () => {
-    await database.command({ profile: 0 });
+    if (originalProfileLevel !== undefined) {
+      await database.command({ profile: originalProfileLevel });
+    }
     await client.close();
   });
 
