@@ -18429,4 +18429,95 @@ describe('Vulnerabilities', () => {
       expect(results[1].score).toBeGreaterThan(0);
     });
   });
+
+  describe('(GHSA-cv64-vhp5-qhhv) Text search on a class whose text index covers a protected field', () => {
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+    };
+    const masterKey = { 'X-Parse-Master-Key': 'test' };
+    const className = 'TextSearchNote';
+    const text = term => ({ $text: { $search: { $term: term } } });
+
+    const find = (where, extraHeaders = {}) =>
+      request({
+        url: `http://localhost:8378/1/classes/${className}`,
+        headers: { ...headers, ...extraHeaders },
+        qs: { where: JSON.stringify(where) },
+      }).catch(e => e);
+
+    const titles = response => response.data.results.map(result => result.title).sort();
+
+    beforeEach(async () => {
+      await reconfigureServer({ requestComplexity: { allowTextSearch: false } });
+      const schema = new Parse.Schema(className);
+      schema.addString('title');
+      schema.addString('secret');
+      schema.setCLP({
+        find: { '*': true },
+        get: { '*': true },
+        count: { '*': true },
+        create: { '*': true },
+        update: { '*': true },
+        delete: { '*': true },
+        addField: {},
+        protectedFields: { '*': ['secret'] },
+      });
+      await schema.save();
+      await Parse.Object.saveAll(
+        [
+          new Parse.Object(className, { title: 'coffee shop', secret: 'topsecret value' }),
+          new Parse.Object(className, { title: 'tea house', secret: 'nothing here' }),
+        ],
+        { useMasterKey: true }
+      );
+    });
+
+    afterEach(async () => {
+      // Indexes remain after the data cleanup between specs
+      if (process.env.PARSE_SERVER_TEST_DB !== 'postgres') {
+        await databaseAdapter.dropAllIndexes(className);
+      }
+    });
+
+    it('rejects a text search without the master key when text search is disabled', async () => {
+      // On MongoDB, the first text search on a class creates its text index on the named field
+      const master = await find({ secret: text('topsecret') }, masterKey);
+      expect(titles(master)).toEqual(['coffee shop']);
+      const response = await find({ title: text('topsecret') });
+      expect(response.status).toBe(400);
+      expect(response.data).toEqual({
+        code: Parse.Error.INVALID_QUERY,
+        error: '$text operator is not allowed',
+      });
+    });
+
+    it('rejects a text search through the GraphQL API without the master key when text search is disabled', async () => {
+      await reconfigureServer({
+        mountGraphQL: true,
+        requestComplexity: { allowTextSearch: false },
+      });
+      const response = await fetch('http://localhost:8378/graphql', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Parse-Application-Id': 'test',
+          'X-Parse-Javascript-Key': 'test',
+        },
+        body: JSON.stringify({
+          query:
+            '{ textSearchNotes(where: { title: { text: { search: { term: "topsecret" } } } }) { edges { node { title } } } }',
+        }),
+      });
+      const body = await response.json();
+      expect(body.errors?.[0]?.extensions?.code).toBe(Parse.Error.INVALID_QUERY);
+      expect(body.errors?.[0]?.message).toBe('$text operator is not allowed');
+    });
+
+    it('allows a text search with the master key when text search is disabled', async () => {
+      const response = await find({ secret: text('topsecret') }, masterKey);
+      expect(titles(response)).toEqual(['coffee shop']);
+    });
+  });
 });

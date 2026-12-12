@@ -467,6 +467,10 @@ export interface RequestComplexityOptions {
   :ENV: PARSE_SERVER_REQUEST_COMPLEXITY_ALLOW_REGEX
   :DEFAULT: true */
   allowRegex: ?boolean;
+  /* Whether to allow the `$text` query operator. Set to `false` to reject `$text` anywhere in a query for non-master-key users, including when nested in `$or`, `$and` or `$nor`. Default is `true`.
+  :ENV: PARSE_SERVER_REQUEST_COMPLEXITY_ALLOW_TEXT_SEARCH
+  :DEFAULT: true */
+  allowTextSearch: ?boolean;
   /* Maximum depth of include pointer chains (e.g. `a.b.c` = depth 3). Set to `-1` to disable. Default is `-1`.
   :DEFAULT: -1 */
   includeDepth: ?number;
