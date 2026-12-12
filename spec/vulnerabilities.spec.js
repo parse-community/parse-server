@@ -18520,4 +18520,654 @@ describe('Vulnerabilities', () => {
       expect(titles(response)).toEqual(['coffee shop']);
     });
   });
+
+  describe('(GHSA-hrfm-2v4w-m3p6) LiveQuery subscription with the session of another user than its connection', () => {
+    const { sleep } = require('../lib/TestUtils');
+    const { ParseLiveQueryServer } = require('../lib/LiveQuery/ParseLiveQueryServer');
+    const restHeaders = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+      'Content-Type': 'application/json',
+    };
+    const masterHeaders = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-Master-Key': 'test',
+      'Content-Type': 'application/json',
+    };
+    const pointer = objectId => ({ __type: 'Pointer', className: '_User', objectId });
+    let clients;
+    let sockets;
+
+    beforeEach(async () => {
+      clients = [];
+      sockets = [];
+      Parse.CoreManager.getLiveQueryController().setDefaultLiveQueryClient(null);
+      await reconfigureServer({
+        liveQuery: { classNames: ['SharedDocument', 'Account', 'Assignment'] },
+        startLiveQueryServer: true,
+        verbose: false,
+        silent: true,
+      });
+    });
+
+    afterEach(async () => {
+      await Promise.all(clients.map(client => client.close()));
+      for (const socket of sockets) {
+        if (socket.readyState !== ws.CLOSED) {
+          await new Promise(resolve => {
+            socket.once('close', resolve);
+            socket.close();
+          });
+        }
+      }
+    });
+
+    const until = async condition => {
+      for (let i = 0; !condition(); i++) {
+        if (i === 500) {
+          throw new Error('Timed out');
+        }
+        await sleep(10);
+      }
+    };
+
+    // Waits for an event of the subscription, then for events that the server sends late
+    const sent = async events => {
+      await until(() => events.length > 0);
+      await sleep(500);
+    };
+
+    async function signUp(username) {
+      const response = await request({
+        method: 'POST',
+        url: `${Parse.serverURL}/users`,
+        headers: restHeaders,
+        body: { username, password: 'password' },
+      });
+      return { id: response.data.objectId, sessionToken: response.data.sessionToken };
+    }
+
+    async function createClass(className, fields, classLevelPermissions) {
+      await request({
+        method: 'POST',
+        url: `${Parse.serverURL}/schemas/${className}`,
+        headers: masterHeaders,
+        body: { className, fields, classLevelPermissions },
+      });
+    }
+
+    async function save(className, objectId, body) {
+      const response = await request({
+        method: objectId ? 'PUT' : 'POST',
+        url: `${Parse.serverURL}/classes/${className}${objectId ? `/${objectId}` : ''}`,
+        headers: masterHeaders,
+        body,
+      });
+      return objectId || response.data.objectId;
+    }
+
+    async function getError(className, objectId, sessionToken) {
+      const response = await request({
+        url: `${Parse.serverURL}/classes/${className}/${objectId}`,
+        headers: { ...restHeaders, 'X-Parse-Session-Token': sessionToken },
+      }).catch(error => error);
+      return response.data.code;
+    }
+
+    // Connects with `connectToken` and subscribes with `subscribeToken`; resolves with
+    // the events of the subscription
+    async function subscribe(className, { connectToken, subscribeToken, where = {} } = {}) {
+      const client = new Parse.LiveQueryClient({
+        applicationId: Parse.applicationId,
+        serverURL: 'ws://localhost:8378',
+        javascriptKey: 'test',
+        sessionToken: connectToken,
+      });
+      clients.push(client);
+      client.open();
+      const query = new Parse.Query(className);
+      query.withJSON({ where });
+      const subscription = client.subscribe(query, subscribeToken);
+      const events = [];
+      for (const event of ['create', 'enter', 'update', 'leave', 'delete']) {
+        // The second argument is the original object if the event has one
+        subscription.on(event, (object, original) =>
+          events.push({
+            event,
+            object: object.toJSON(),
+            original: original instanceof Parse.Object ? original.toJSON() : undefined,
+          })
+        );
+      }
+      await subscription.subscribePromise;
+      return events;
+    }
+
+    // Opens a socket that sends each frame as given and connects with `connectToken`
+    async function openSocket(connectToken) {
+      const socket = new ws('ws://localhost:8378/1');
+      sockets.push(socket);
+      const messages = [];
+      socket.on('message', data => messages.push(JSON.parse(data.toString())));
+      await new Promise((resolve, reject) => {
+        socket.on('open', resolve);
+        socket.on('error', reject);
+      });
+      const send = frame => socket.send(JSON.stringify(frame));
+      send({ op: 'connect', applicationId: Parse.applicationId, sessionToken: connectToken });
+      await until(() => messages.some(({ op }) => op === 'connected'));
+      // The answers of the server to the subscriptions with the request ID
+      const responses = requestId =>
+        messages.filter(
+          message => message.requestId === requestId && ['subscribed', 'error'].includes(message.op)
+        );
+      const events = () =>
+        messages.filter(({ op }) => ['create', 'enter', 'update', 'leave', 'delete'].includes(op));
+      return { socket, messages, send, responses, events };
+    }
+
+    // Alice may read the document by its ACL but not by the class-level permissions, Bob
+    // by the class-level permissions but not by its ACL, Carol by both
+    async function setupDocument() {
+      const alice = await signUp('alice');
+      const bob = await signUp('bob');
+      const carol = await signUp('carol');
+      const readers = { [bob.id]: true, [carol.id]: true };
+      await createClass(
+        'SharedDocument',
+        { title: { type: 'String' } },
+        {
+          find: readers,
+          get: readers,
+          count: {},
+          create: {},
+          update: {},
+          delete: {},
+          addField: {},
+          protectedFields: { '*': [] },
+        }
+      );
+      const objectId = await save('SharedDocument', null, {
+        title: 'draft',
+        ACL: { [alice.id]: { read: true }, [carol.id]: { read: true } },
+      });
+      return { alice, bob, carol, objectId };
+    }
+
+    // The owner may read the account but not its balance, the auditor may read the balance
+    // of an account but not this account
+    async function setupAccount() {
+      const owner = await signUp('owner');
+      const auditor = await signUp('auditor');
+      await createClass(
+        'Account',
+        { balance: { type: 'Number' }, note: { type: 'String' } },
+        {
+          find: { '*': true },
+          get: { '*': true },
+          count: { '*': true },
+          create: {},
+          update: {},
+          delete: {},
+          addField: {},
+          protectedFields: { '*': ['balance'], [auditor.id]: [] },
+        }
+      );
+      const objectId = await save('Account', null, {
+        balance: 5000,
+        note: 'a',
+        ACL: { [owner.id]: { read: true } },
+      });
+      return { owner, auditor, objectId };
+    }
+
+    it('does not combine the ACL access of the connection user with the class-level access of the subscription user', async () => {
+      const { alice, bob, carol, objectId } = await setupDocument();
+      expect(await getError('SharedDocument', objectId, alice.sessionToken)).toBe(
+        Parse.Error.OPERATION_FORBIDDEN
+      );
+      expect(await getError('SharedDocument', objectId, bob.sessionToken)).toBe(
+        Parse.Error.OBJECT_NOT_FOUND
+      );
+      const mixed = await subscribe('SharedDocument', {
+        connectToken: alice.sessionToken,
+        subscribeToken: bob.sessionToken,
+      });
+      const control = await subscribe('SharedDocument', {
+        connectToken: carol.sessionToken,
+        subscribeToken: carol.sessionToken,
+      });
+      await save('SharedDocument', objectId, { title: 'final' });
+      await sent(control);
+      expect(control.map(({ event }) => event)).toEqual(['update']);
+      expect(mixed).toEqual([]);
+    });
+
+    it('does not send a delete by combining the ACL access of the connection user with the class-level access of the subscription user', async () => {
+      const { alice, bob, carol, objectId } = await setupDocument();
+      const mixed = await subscribe('SharedDocument', {
+        connectToken: alice.sessionToken,
+        subscribeToken: bob.sessionToken,
+      });
+      const control = await subscribe('SharedDocument', {
+        connectToken: carol.sessionToken,
+        subscribeToken: carol.sessionToken,
+      });
+      await request({
+        method: 'DELETE',
+        url: `${Parse.serverURL}/classes/SharedDocument/${objectId}`,
+        headers: masterHeaders,
+      });
+      await sent(control);
+      expect(control.map(({ event }) => event)).toEqual(['delete']);
+      expect(mixed).toEqual([]);
+    });
+
+    it('does not combine the ACL access of the connection user with the pointer permission of the subscription user', async () => {
+      const alice = await signUp('alice');
+      const bob = await signUp('bob');
+      const carol = await signUp('carol');
+      await createClass(
+        'Assignment',
+        { title: { type: 'String' }, assignees: { type: 'Array' } },
+        {
+          find: {},
+          get: {},
+          count: {},
+          create: {},
+          update: {},
+          delete: {},
+          addField: {},
+          readUserFields: ['assignees'],
+          protectedFields: { '*': [] },
+        }
+      );
+      const objectId = await save('Assignment', null, {
+        title: 'draft',
+        assignees: [pointer(bob.id), pointer(carol.id)],
+        ACL: { [alice.id]: { read: true }, [carol.id]: { read: true } },
+      });
+      const mixed = await subscribe('Assignment', {
+        connectToken: alice.sessionToken,
+        subscribeToken: bob.sessionToken,
+      });
+      const control = await subscribe('Assignment', {
+        connectToken: carol.sessionToken,
+        subscribeToken: carol.sessionToken,
+      });
+      await save('Assignment', objectId, { title: 'final' });
+      await sent(control);
+      expect(control.map(({ event }) => event)).toEqual(['update']);
+      expect(mixed).toEqual([]);
+    });
+
+    it('does not send a protected field by combining the ACL access of the connection user with the field access of the subscription user', async () => {
+      const { owner, auditor, objectId } = await setupAccount();
+      const mixed = await subscribe('Account', {
+        connectToken: owner.sessionToken,
+        subscribeToken: auditor.sessionToken,
+      });
+      const control = await subscribe('Account', {
+        connectToken: owner.sessionToken,
+        subscribeToken: owner.sessionToken,
+      });
+      await save('Account', objectId, { note: 'b' });
+      await sent(control);
+      expect(control.map(({ event, object }) => [event, object.note, object.balance])).toEqual([
+        ['update', 'b', undefined],
+      ]);
+      expect(mixed).toEqual([]);
+    });
+
+    it('does not match a constraint on a protected field by combining the ACL access of the connection user with the field access of the subscription user', async () => {
+      const { owner, auditor, objectId } = await setupAccount();
+      const mixed = await subscribe('Account', {
+        connectToken: owner.sessionToken,
+        subscribeToken: auditor.sessionToken,
+        where: { balance: { $gt: 1000 } },
+      });
+      const control = await subscribe('Account', {
+        connectToken: owner.sessionToken,
+        subscribeToken: owner.sessionToken,
+      });
+      await save('Account', objectId, { note: 'b' });
+      await sent(control);
+      expect(mixed).toEqual([]);
+    });
+
+    // On a connection of the owner, replaces a subscription with the auditor's session by one
+    // without a session token that constrains the balance; resolves with the server's answer
+    async function replaceSubscription(owner, auditor) {
+      const { send, responses } = await openSocket(owner.sessionToken);
+      send({
+        op: 'subscribe',
+        requestId: 1,
+        query: { className: 'Account', where: {} },
+        sessionToken: auditor.sessionToken,
+      });
+      await until(() => responses(1).length === 1);
+      expect(responses(1)[0].op).toBe('subscribed');
+      send({
+        op: 'subscribe',
+        requestId: 1,
+        query: { className: 'Account', where: { balance: { $gt: 1000 } } },
+      });
+      await until(() => responses(1).length === 2);
+      return responses(1)[1];
+    }
+
+    const permissionDenied = jasmine.objectContaining({
+      op: 'error',
+      code: Parse.Error.OPERATION_FORBIDDEN,
+      error: 'Permission denied',
+    });
+
+    it('validates a subscription that replaces another one and carries no session token with the session of the connection', async () => {
+      const { owner, auditor } = await setupAccount();
+      expect(await replaceSubscription(owner, auditor)).toEqual(permissionDenied);
+    });
+
+    it('validates a subscription that replaces another one and carries no session token with the session of the connection when the class has a beforeSubscribe trigger', async () => {
+      const { owner, auditor } = await setupAccount();
+      const users = [];
+      Parse.Cloud.beforeSubscribe('Account', ({ user }) => {
+        users.push(user?.id);
+      });
+      expect(await replaceSubscription(owner, auditor)).toEqual(permissionDenied);
+      expect(users).toEqual([auditor.id, owner.id]);
+    });
+
+    it('does not send an object that only the connection user may read to a subscription with an invalid session token', async () => {
+      const { owner, objectId } = await setupAccount();
+      const invalid = await subscribe('Account', {
+        connectToken: owner.sessionToken,
+        subscribeToken: 'r:invalid',
+      });
+      const control = await subscribe('Account', {
+        connectToken: owner.sessionToken,
+        subscribeToken: owner.sessionToken,
+      });
+      await save('Account', objectId, { note: 'b' });
+      await sent(control);
+      expect(invalid).toEqual([]);
+    });
+
+    it('sends an object that the subscription user may read to a subscription on a connection of another user', async () => {
+      const { alice, bob } = await setupDocument();
+      const objectId = await save('SharedDocument', null, {
+        title: 'draft',
+        ACL: { [bob.id]: { read: true } },
+      });
+      const mixed = await subscribe('SharedDocument', {
+        connectToken: alice.sessionToken,
+        subscribeToken: bob.sessionToken,
+      });
+      await save('SharedDocument', objectId, { title: 'final' });
+      await sent(mixed);
+      expect(mixed.map(({ event, object }) => [event, object.title])).toEqual([
+        ['update', 'final'],
+      ]);
+    });
+
+    it('sends an object that the connection user may read to a subscription without a session token', async () => {
+      const { carol, objectId } = await setupDocument();
+      const events = await subscribe('SharedDocument', { connectToken: carol.sessionToken });
+      await save('SharedDocument', objectId, { title: 'final' });
+      await sent(events);
+      expect(events.map(({ event, object }) => [event, object.title])).toEqual([
+        ['update', 'final'],
+      ]);
+    });
+
+    it('passes the session that a subscription is checked with to an afterLiveQueryEvent trigger', async () => {
+      const { alice, bob } = await setupDocument();
+      const objectId = await save('SharedDocument', null, {
+        title: 'draft',
+        ACL: { [bob.id]: { read: true } },
+      });
+      const triggered = [];
+      Parse.Cloud.afterLiveQueryEvent('SharedDocument', ({ event, sessionToken, user }) => {
+        triggered.push({ event, sessionToken, user: user?.id });
+      });
+      const mixed = await subscribe('SharedDocument', {
+        connectToken: alice.sessionToken,
+        subscribeToken: bob.sessionToken,
+      });
+      const withoutToken = await subscribe('SharedDocument', { connectToken: bob.sessionToken });
+      await save('SharedDocument', objectId, { title: 'final' });
+      await until(() => mixed.length === 1 && withoutToken.length === 1);
+      await request({
+        method: 'DELETE',
+        url: `${Parse.serverURL}/classes/SharedDocument/${objectId}`,
+        headers: masterHeaders,
+      });
+      await until(() => mixed.length === 2 && withoutToken.length === 2);
+      await sleep(500);
+      const bobSession = { sessionToken: bob.sessionToken, user: bob.id };
+      expect(triggered).toEqual([
+        { event: 'update', ...bobSession },
+        { event: 'update', ...bobSession },
+        { event: 'delete', ...bobSession },
+        { event: 'delete', ...bobSession },
+      ]);
+    });
+
+    it('does not send the state that only the connection user may read in a leave or an enter event', async () => {
+      const { alice, bob } = await setupDocument();
+      const leaving = await save('SharedDocument', null, {
+        title: 'draft',
+        ACL: { [bob.id]: { read: true } },
+      });
+      const entering = await save('SharedDocument', null, {
+        title: 'draft',
+        ACL: { [alice.id]: { read: true } },
+      });
+      const leave = await subscribe('SharedDocument', {
+        connectToken: alice.sessionToken,
+        subscribeToken: bob.sessionToken,
+        where: { objectId: leaving, title: 'draft' },
+      });
+      const enter = await subscribe('SharedDocument', {
+        connectToken: alice.sessionToken,
+        subscribeToken: bob.sessionToken,
+        where: { objectId: entering, title: 'final' },
+      });
+      await save('SharedDocument', leaving, {
+        title: 'final',
+        ACL: { [alice.id]: { read: true } },
+      });
+      await save('SharedDocument', entering, { title: 'final', ACL: { [bob.id]: { read: true } } });
+      await sent(leave);
+      await sent(enter);
+      expect(leave.map(({ event, object }) => [event, object.title])).toEqual([['leave', 'draft']]);
+      expect(enter.map(({ event, object, original }) => [event, object.title, original])).toEqual([
+        ['enter', 'final', undefined],
+      ]);
+    });
+
+    const update = objectId => save('Account', objectId, { note: 'b' });
+    const destroy = objectId =>
+      request({
+        method: 'DELETE',
+        url: `${Parse.serverURL}/classes/Account/${objectId}`,
+        headers: masterHeaders,
+      });
+
+    // Holds the event of `action` in the afterLiveQueryEvent trigger or after its ACL check,
+    // replaces the owner's subscription by one with the auditor's session meanwhile, and
+    // resolves with what the socket and the trigger received
+    async function replaceSubscriptionDuringEvent(action, { hold, triggerError } = {}) {
+      const { owner, auditor, objectId } = await setupAccount();
+      let release;
+      const released = new Promise(resolve => (release = resolve));
+      let held = false;
+      const triggered = [];
+      Parse.Cloud.afterLiveQueryEvent('Account', async ({ user, sessionToken }) => {
+        triggered.push({ user: user?.id, sessionToken });
+        if (hold === 'trigger') {
+          held = true;
+          await released;
+        }
+        if (triggerError) {
+          throw new Parse.Error(Parse.Error.SCRIPT_FAILED, triggerError);
+        }
+      });
+      if (hold === 'acl') {
+        const matchesACL = ParseLiveQueryServer.prototype._matchesACL;
+        spyOn(ParseLiveQueryServer.prototype, '_matchesACL').and.callFake(async function (...args) {
+          const matches = await matchesACL.apply(this, args);
+          held = true;
+          await released;
+          return matches;
+        });
+      }
+      const { messages, send, responses, events } = await openSocket(owner.sessionToken);
+      const query = { className: 'Account', where: { objectId } };
+      send({ op: 'subscribe', requestId: 1, query, sessionToken: owner.sessionToken });
+      await until(() => responses(1).length === 1);
+      await action(objectId);
+      await until(() => held);
+      send({ op: 'subscribe', requestId: 1, query, sessionToken: auditor.sessionToken });
+      await until(() => responses(1).length === 2);
+      expect(responses(1).map(({ op }) => op)).toEqual(['subscribed', 'subscribed']);
+      release();
+      await sleep(500);
+      const errors = messages.filter(({ op }) => op === 'error');
+      return { owner, events: events(), errors, triggered };
+    }
+
+    for (const [event, action] of [
+      ['update', update],
+      ['delete', destroy],
+    ]) {
+      it(`does not send ${event === 'update' ? 'an update' : 'a delete'} that was checked with a subscription that the client replaced in the meantime`, async () => {
+        const { owner, events, errors, triggered } = await replaceSubscriptionDuringEvent(action, {
+          hold: 'trigger',
+        });
+        expect(events).toEqual([]);
+        expect(errors).toEqual([]);
+        expect(triggered).toEqual([{ user: owner.id, sessionToken: owner.sessionToken }]);
+      });
+
+      it(`does not run the afterLiveQueryEvent trigger for ${event === 'update' ? 'an update' : 'a delete'} whose subscription the client replaced after it was checked`, async () => {
+        const { events, errors, triggered } = await replaceSubscriptionDuringEvent(action, {
+          hold: 'acl',
+        });
+        expect(triggered).toEqual([]);
+        expect(events).toEqual([]);
+        expect(errors).toEqual([]);
+      });
+
+      it(`does not send the error of ${event === 'update' ? 'an update' : 'a delete'} whose subscription the client replaced in the meantime`, async () => {
+        const { events, errors } = await replaceSubscriptionDuringEvent(action, {
+          hold: 'trigger',
+          triggerError: 'trigger failed',
+        });
+        expect(events).toEqual([]);
+        expect(errors).toEqual([]);
+      });
+    }
+
+    it('keeps a subscription with the client it was validated for when the socket connects again before the subscription is registered', async () => {
+      const { owner, auditor, objectId } = await setupAccount();
+      const auditorObjectId = await save('Account', null, {
+        balance: 5000,
+        note: 'a',
+        ACL: { [auditor.id]: { read: true } },
+      });
+      const { socket, messages, send, responses, events } = await openSocket(auditor.sessionToken);
+      // One write, so that the server reads the second connect frame before it registers the
+      // first subscription (ws dispatches the frames of one read synchronously)
+      socket._socket.cork();
+      send({
+        op: 'subscribe',
+        requestId: 1,
+        query: { className: 'Account', where: { balance: { $gt: 1000 } } },
+        sessionToken: auditor.sessionToken,
+      });
+      send({ op: 'connect', applicationId: Parse.applicationId, sessionToken: owner.sessionToken });
+      send({
+        op: 'subscribe',
+        requestId: 1,
+        query: { className: 'Account', where: { objectId: 'none' } },
+        sessionToken: owner.sessionToken,
+      });
+      process.nextTick(() => socket._socket.uncork());
+      await until(
+        () =>
+          responses(1).length === 2 && messages.filter(({ op }) => op === 'connected').length === 2
+      );
+      // The connect frame was handled before the first subscription was registered
+      expect(messages.map(({ op }) => op)).toEqual([
+        'connected',
+        'connected',
+        'subscribed',
+        'subscribed',
+      ]);
+      const ownerControl = await subscribe('Account', {
+        connectToken: owner.sessionToken,
+        subscribeToken: owner.sessionToken,
+        where: { objectId },
+      });
+      const auditorControl = await subscribe('Account', {
+        connectToken: auditor.sessionToken,
+        subscribeToken: auditor.sessionToken,
+        where: { objectId: auditorObjectId },
+      });
+      await save('Account', objectId, { note: 'b' });
+      await save('Account', auditorObjectId, { note: 'b' });
+      await sent(ownerControl);
+      await sent(auditorControl);
+      expect(
+        events().map(({ op, requestId, object }) => [
+          op,
+          requestId,
+          object.objectId,
+          object.balance,
+        ])
+      ).toEqual([['update', 1, auditorObjectId, 5000]]);
+    });
+
+    it('removes a replaced subscription from the client it was validated for when the socket connects again before the replacement is registered', async () => {
+      const { owner, auditor, objectId } = await setupAccount();
+      const { socket, messages, send, responses, events } = await openSocket(auditor.sessionToken);
+      send({
+        op: 'subscribe',
+        requestId: 1,
+        query: { className: 'Account', where: { balance: { $gt: 1000 } } },
+        sessionToken: auditor.sessionToken,
+      });
+      await until(() => responses(1).length === 1);
+      // One write, so that the server reads the connect frame before it replaces the subscription
+      // (ws dispatches the frames of one read synchronously)
+      socket._socket.cork();
+      send({
+        op: 'subscribe',
+        requestId: 1,
+        query: { className: 'Account', where: { objectId: 'none' } },
+        sessionToken: owner.sessionToken,
+      });
+      send({ op: 'connect', applicationId: Parse.applicationId, sessionToken: owner.sessionToken });
+      process.nextTick(() => socket._socket.uncork());
+      await until(
+        () =>
+          responses(1).length === 2 && messages.filter(({ op }) => op === 'connected').length === 2
+      );
+      // The connect frame was handled before the replacement was registered
+      expect(messages.map(({ op }) => op)).toEqual([
+        'connected',
+        'subscribed',
+        'connected',
+        'subscribed',
+      ]);
+      const control = await subscribe('Account', {
+        connectToken: owner.sessionToken,
+        subscribeToken: owner.sessionToken,
+        where: { objectId },
+      });
+      await save('Account', objectId, { note: 'b' });
+      await sent(control);
+      expect(events()).toEqual([]);
+    });
+  });
 });

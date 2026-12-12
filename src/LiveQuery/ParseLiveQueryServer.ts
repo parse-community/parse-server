@@ -213,6 +213,10 @@ class ParseLiveQueryServer {
           continue;
         }
         requestIds.forEach(async requestId => {
+          // The subscription that the event is checked with; the event is dropped if the client
+          // replaces or removes it in the meantime
+          const subscriptionInfo = client.getSubscriptionInfo(requestId);
+          const replaced = () => client.getSubscriptionInfo(requestId) !== subscriptionInfo;
           // Deep-clone shared object so each concurrent callback works on its own copy
           let localDeletedParseObject = JSON.parse(JSON.stringify(deletedParseObject));
           const acl = message.currentParseObject.getACL();
@@ -234,9 +238,12 @@ class ParseLiveQueryServer {
             if (!isMatched) {
               return null;
             }
+            if (replaced()) {
+              return;
+            }
             res = {
               event: 'delete',
-              sessionToken: client.sessionToken,
+              sessionToken: subscriptionInfo?.sessionToken || client.sessionToken,
               object: localDeletedParseObject,
               clients: this.clients.size,
               subscriptions: this.subscriptions.size,
@@ -246,7 +253,7 @@ class ParseLiveQueryServer {
             };
             const trigger = getTrigger(className, 'afterEvent', Parse.applicationId);
             if (trigger) {
-              const auth = await this.getAuthFromClient(client, requestId);
+              const { auth } = await this.getAuthForSessionToken(res.sessionToken);
               if (auth && auth.user) {
                 res.user = auth.user;
               }
@@ -271,10 +278,15 @@ class ParseLiveQueryServer {
               subscription.query,
               authDataReads
             );
+            if (replaced()) {
+              return;
+            }
             client.pushDelete(requestId, res.object);
           } catch (e) {
             const error = resolveError(e);
-            Client.pushError(client.parseWebSocket, error.code, error.message, false, requestId);
+            if (!replaced()) {
+              Client.pushError(client.parseWebSocket, error.code, error.message, false, requestId);
+            }
             logger.error(
               `Failed running afterLiveQueryEvent on class ${className} for event ${res.event} with session ${res.sessionToken} with:\n Error: ` +
                 JSON.stringify(error)
@@ -329,6 +341,10 @@ class ParseLiveQueryServer {
           continue;
         }
         requestIds.forEach(async requestId => {
+          // The subscription that the event is checked with; the event is dropped if the client
+          // replaces or removes it in the meantime
+          const subscriptionInfo = client.getSubscriptionInfo(requestId);
+          const replaced = () => client.getSubscriptionInfo(requestId) !== subscriptionInfo;
           // Deep-clone shared objects so each concurrent callback works on its own copy.
           // Without cloning, _filterSensitiveData's in-place field deletion and afterEvent
           // trigger modifications corrupt the shared state across concurrent subscribers.
@@ -432,9 +448,12 @@ class ParseLiveQueryServer {
                 localOriginalParseObject = null;
               }
             }
+            if (replaced()) {
+              return;
+            }
             res = {
               event: type,
-              sessionToken: client.sessionToken,
+              sessionToken: subscriptionInfo?.sessionToken || client.sessionToken,
               object: localCurrentParseObject,
               original: localOriginalParseObject,
               clients: this.clients.size,
@@ -451,7 +470,7 @@ class ParseLiveQueryServer {
               if (res.original) {
                 res.original = Parse.Object.fromJSON(res.original);
               }
-              const auth = await this.getAuthFromClient(client, requestId);
+              const { auth } = await this.getAuthForSessionToken(res.sessionToken);
               if (auth && auth.user) {
                 res.user = auth.user;
               }
@@ -480,13 +499,18 @@ class ParseLiveQueryServer {
               subscription.query,
               authDataReads
             );
+            if (replaced()) {
+              return;
+            }
             const functionName = 'push' + res.event.charAt(0).toUpperCase() + res.event.slice(1);
             if (client[functionName]) {
               client[functionName](requestId, res.object, res.original ?? null);
             }
           } catch (e) {
             const error = resolveError(e);
-            Client.pushError(client.parseWebSocket, error.code, error.message, false, requestId);
+            if (!replaced()) {
+              Client.pushError(client.parseWebSocket, error.code, error.message, false, requestId);
+            }
             logger.error(
               `Failed running afterLiveQueryEvent on class ${className} for event ${res.event} with session ${res.sessionToken} with:\n Error: ` +
                 JSON.stringify(error)
@@ -1044,24 +1068,12 @@ class ParseLiveQueryServer {
     if (!acl || acl.getPublicReadAccess() || client.hasMasterKey) {
       return true;
     }
-    // Check subscription sessionToken matches ACL first
     const subscriptionInfo = client.getSubscriptionInfo(requestId);
     if (typeof subscriptionInfo === 'undefined') {
       return false;
     }
-
-    const subscriptionToken = subscriptionInfo.sessionToken;
-    const clientSessionToken = client.sessionToken;
-
-    if (await this._verifyACL(acl, subscriptionToken)) {
-      return true;
-    }
-
-    if (await this._verifyACL(acl, clientSessionToken)) {
-      return true;
-    }
-
-    return false;
+    // One user per subscription, the same as for class-level permissions and protected fields
+    return this._verifyACL(acl, subscriptionInfo.sessionToken || client.sessionToken);
   }
 
   async _handleConnect(parseWebsocket: any, request: any): Promise<any> {
@@ -1149,17 +1161,21 @@ class ParseLiveQueryServer {
       logger.error('Can not find this client, make sure you connect to server before subscribing');
       return;
     }
-    const client = this.clients.get(parseWebsocket.clientId);
+    // The validated client; a later connect frame changes the socket's client ID
+    const clientId = parseWebsocket.clientId;
+    const client = this.clients.get(clientId);
     const className = request.query.className;
     let authCalled = false;
     let clientAuth;
     try {
+      // The session of the subscription's events, not of a subscription it replaces
+      const sessionToken = request.sessionToken || client.sessionToken;
       const appConfig = Config.get(this.config.appId);
       // Enforce the class access rules of a REST find
       enforceRoleSecurity('find', className, { isMaster: client.hasMasterKey }, appConfig);
       const trigger = getTrigger(className, 'beforeSubscribe', Parse.applicationId);
       if (trigger) {
-        const auth = await this.getAuthFromClient(client, request.requestId, request.sessionToken);
+        const { auth } = await this.getAuthForSessionToken(sessionToken);
         authCalled = true;
         clientAuth = auth;
         if (auth && auth.user) {
@@ -1177,11 +1193,7 @@ class ParseLiveQueryServer {
 
       if (className === '_Session') {
         if (!authCalled) {
-          const auth = await this.getAuthFromClient(
-            client,
-            request.requestId,
-            request.sessionToken
-          );
+          const { auth } = await this.getAuthForSessionToken(sessionToken);
           clientAuth = auth;
           if (auth && auth.user) {
             request.user = auth.user;
@@ -1266,11 +1278,7 @@ class ParseLiveQueryServer {
       const op = this._getCLPOperation(request.query);
       const aclGroup = ['*'];
       if (!authCalled) {
-        const auth = await this.getAuthFromClient(
-          client,
-          request.requestId,
-          request.sessionToken
-        );
+        const { auth } = await this.getAuthForSessionToken(sessionToken);
         authCalled = true;
         clientAuth = auth;
         if (auth && auth.user) {
@@ -1369,7 +1377,7 @@ class ParseLiveQueryServer {
       const previousSubscriptionInfo = client.getSubscriptionInfo(request.requestId);
       if (previousSubscriptionInfo) {
         const previousSubscription = previousSubscriptionInfo.subscription;
-        previousSubscription.deleteClientSubscription(parseWebsocket.clientId, request.requestId);
+        previousSubscription.deleteClientSubscription(clientId, request.requestId);
         const previousClassSubscriptions = this.subscriptions.get(previousSubscription.className);
         if (previousClassSubscriptions) {
           if (!previousSubscription.hasSubscribingClient()) {
@@ -1416,13 +1424,11 @@ class ParseLiveQueryServer {
       client.addSubscriptionInfo(request.requestId, subscriptionInfo);
 
       // Add clientId to subscription
-      subscription.addClientSubscription(parseWebsocket.clientId, request.requestId);
+      subscription.addClientSubscription(clientId, request.requestId);
 
       client.pushSubscribe(request.requestId);
 
-      logger.verbose(
-        `Create client ${parseWebsocket.clientId} new subscription: ${request.requestId}`
-      );
+      logger.verbose(`Create client ${clientId} new subscription: ${request.requestId}`);
       logger.verbose('Current client number: %d', this.clients.size);
       runLiveQueryEventHandlers({
         client,
