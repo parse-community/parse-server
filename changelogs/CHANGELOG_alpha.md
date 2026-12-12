@@ -1,3 +1,10 @@
+## [9.12.1-alpha.6](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.5...9.12.1-alpha.6) (2026-12-12)
+
+
+### Bug Fixes
+
+* Text search discloses protected fields covered by the text index on MongoDB ([GHSA-cv64-vhp5-qhhv](https://github.com/parse-community/parse-server/security/advisories/GHSA-cv64-vhp5-qhhv)) ([#10982](https://github.com/parse-community/parse-server/issues/10982)) ([5a4a96c](https://github.com/parse-community/parse-server/commit/5a4a96cf1d4801c5542a934ed79cb21da177349d))
+
 ## [9.12.1-alpha.5](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.4...9.12.1-alpha.5) (2026-12-12)
 
 
