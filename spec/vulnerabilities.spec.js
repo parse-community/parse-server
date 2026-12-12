@@ -19066,6 +19066,26 @@ describe('Vulnerabilities', () => {
         expect(events).toEqual([]);
         expect(errors).toEqual([]);
       });
+
+      it(`sends the error of ${event === 'update' ? 'an update' : 'a delete'} to a subscription that the client did not replace`, async () => {
+        const { owner, objectId } = await setupAccount();
+        Parse.Cloud.afterLiveQueryEvent('Account', () => {
+          throw new Parse.Error(Parse.Error.SCRIPT_FAILED, 'trigger failed');
+        });
+        const { messages, send, responses } = await openSocket(owner.sessionToken);
+        const query = { className: 'Account', where: { objectId } };
+        send({ op: 'subscribe', requestId: 1, query, sessionToken: owner.sessionToken });
+        await until(() => responses(1).length === 1);
+        await action(objectId);
+        await until(() => messages.some(({ op }) => op === 'error'));
+        expect(messages.filter(({ op }) => op === 'error')).toEqual([
+          jasmine.objectContaining({
+            code: Parse.Error.SCRIPT_FAILED,
+            error: 'trigger failed',
+            requestId: 1,
+          }),
+        ]);
+      });
     }
 
     it('keeps a subscription with the client it was validated for when the socket connects again before the subscription is registered', async () => {
