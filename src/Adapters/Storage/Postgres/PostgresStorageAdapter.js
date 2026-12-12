@@ -317,12 +317,15 @@ interface WhereClause {
   pattern: string;
   values: Array<any>;
   sorts: Array<any>;
+  textSearchIndex?: number;
 }
 
 const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClause => {
   const patterns = [];
   let values = [];
   const sorts = [];
+  // Index of the first value of the first $text constraint
+  let textSearchIndex;
 
   schema = toPostgresSchema(schema);
   for (const fieldName in query) {
@@ -413,6 +416,7 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
           clauses.push(clause.pattern);
           clauseValues.push(...clause.values);
           index += clause.values.length;
+          textSearchIndex ??= clause.textSearchIndex;
         }
       });
 
@@ -680,6 +684,7 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
         `to_tsvector($${index}, $${index + 1}:name) @@ to_tsquery($${index + 2}, $${index + 3})`
       );
       values.push(language, fieldName, language, search.$term);
+      textSearchIndex ??= index;
       index += 4;
     }
 
@@ -912,7 +917,7 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
     }
   }
   values = values.map(transformValue);
-  return { pattern: patterns.join(' AND '), values, sorts };
+  return { pattern: patterns.join(' AND '), values, sorts, textSearchIndex };
 };
 
 export class PostgresStorageAdapter implements StorageAdapter {
@@ -2008,7 +2013,15 @@ export class PostgresStorageAdapter implements StorageAdapter {
       columns = keys
         .map((key, index) => {
           if (key === '$score') {
-            return `ts_rank_cd(to_tsvector($${2}, $${3}:name), to_tsquery($${4}, $${5}), 32) as score`;
+            // The score is computed from the values of the $text constraint
+            const textIndex = where.textSearchIndex;
+            if (textIndex === undefined) {
+              throw new Parse.Error(
+                Parse.Error.INVALID_QUERY,
+                '$score requires a $text constraint'
+              );
+            }
+            return `ts_rank_cd(to_tsvector($${textIndex}, $${textIndex + 1}:name), to_tsquery($${textIndex + 2}, $${textIndex + 3}), 32) as score`;
           }
           return `$${index + values.length + 1}:name`;
         })
