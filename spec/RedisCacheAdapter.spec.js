@@ -97,10 +97,10 @@ describe_only(() => {
   });
 
   it('handleShutdown, close connection', async () => {
+    const client = cache.client;
     await cache.handleShutdown();
-    setTimeout(() => {
-      expect(cache.client.isOpen).toBe(false);
-    }, 0);
+    await wait(0);
+    expect(client.isOpen).toBe(false);
   });
 });
 
