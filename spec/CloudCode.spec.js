@@ -20,6 +20,27 @@ const mockAdapter = {
   },
 };
 
+const waitForLiveQueryEvent = (subscription, event, timeout = 5000) =>
+  new Promise((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error(`LiveQuery '${event}' event not received within ${timeout} ms`)),
+      timeout
+    );
+    const settle = fn => arg => {
+      clearTimeout(timer);
+      fn(arg);
+    };
+    subscription.on(event, settle(resolve));
+    subscription.on(
+      'error',
+      settle(error => reject(new Error(`LiveQuery subscription error: ${error?.message ?? error}`)))
+    );
+    subscription.on(
+      'close',
+      settle(() => reject(new Error(`LiveQuery subscription closed before '${event}'`)))
+    );
+  });
+
 describe('Cloud Code', () => {
   it('can load absolute cloud code file', done => {
     reconfigureServer({
@@ -2670,12 +2691,10 @@ describe('Cloud Code', () => {
       });
       liveQueryClient = await Parse.CoreManager.getLiveQueryController().getDefaultLiveQueryClient();
       const subscription = await new Parse.Query('TestObject').equalTo('objectId', obj.id).subscribe();
-      const update = new Promise(resolve => subscription.on('update', resolve));
+      const update = waitForLiveQueryEvent(subscription, 'update');
       obj.unset('field.sub');
       obj.increment('count');
-      await obj.save();
-
-      const updatedObject = await update;
+      const updatedObject = (await Promise.all([obj.save(), update]))[1];
       expect(updatedObject.get('field')).toEqual({ sub: 'original' });
       expect(updatedObject.get('count')).toBe(1);
       expect(obj.get('field')).toEqual({ sub: 'original' });
@@ -2690,12 +2709,10 @@ describe('Cloud Code', () => {
       });
       liveQueryClient = await Parse.CoreManager.getLiveQueryController().getDefaultLiveQueryClient();
       const subscription = await new Parse.Query('TestObject').equalTo('objectId', obj.id).subscribe();
-      const update = new Promise(resolve => subscription.on('update', resolve));
+      const update = waitForLiveQueryEvent(subscription, 'update');
       obj.unset('field.sub');
       obj.increment('count');
-      await obj.save();
-
-      const updatedObject = await update;
+      const updatedObject = (await Promise.all([obj.save(), update]))[1];
       expect(updatedObject.get('field')).toEqual(replacement);
       expect(updatedObject.get('count')).toBe(1);
       expect(obj.get('field')).toEqual(replacement);
@@ -2811,11 +2828,9 @@ describe('Cloud Code', () => {
       const obj = await new TestObject().save({ field: { sub: 'original', other: 1 } });
       liveQueryClient = await Parse.CoreManager.getLiveQueryController().getDefaultLiveQueryClient();
       const subscription = await new Parse.Query('TestObject').equalTo('objectId', obj.id).subscribe();
-      const update = new Promise(resolve => subscription.on('update', resolve));
+      const update = waitForLiveQueryEvent(subscription, 'update');
       obj.set('field.sub', null);
-      await obj.save();
-
-      const updatedObject = await update;
+      const updatedObject = (await Promise.all([obj.save(), update]))[1];
       expect(updatedObject.get('field')).toEqual({ sub: null, other: 1 });
     });
   });
