@@ -1,3 +1,17 @@
+## [9.12.1-alpha.5](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.4...9.12.1-alpha.5) (2026-12-12)
+
+
+### Bug Fixes
+
+* Text search score discloses protected and internal fields on PostgreSQL ([GHSA-c9c4-wv4p-p5c4](https://github.com/parse-community/parse-server/security/advisories/GHSA-c9c4-wv4p-p5c4)) ([#10981](https://github.com/parse-community/parse-server/issues/10981)) ([2691fbe](https://github.com/parse-community/parse-server/commit/2691fbe7a308f7de7cd23a976cb5bc57b6c77dd3))
+
+## [9.12.1-alpha.4](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.3...9.12.1-alpha.4) (2026-12-11)
+
+
+### Bug Fixes
+
+* Query sort order or increment operation with a dot notation key allows SQL injection on PostgreSQL ([GHSA-gfrj-3qp2-hw3g](https://github.com/parse-community/parse-server/security/advisories/GHSA-gfrj-3qp2-hw3g)) ([#10980](https://github.com/parse-community/parse-server/issues/10980)) ([4e69cfc](https://github.com/parse-community/parse-server/commit/4e69cfcaa48502c72e10f75519a62010c52ee43c))
+
 ## [9.12.1-alpha.3](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.2...9.12.1-alpha.3) (2026-12-11)
 
 
