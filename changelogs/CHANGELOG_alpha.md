@@ -1,3 +1,10 @@
+## [9.12.1-alpha.7](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.6...9.12.1-alpha.7) (2026-12-12)
+
+
+### Bug Fixes
+
+* LiveQuery discloses data to a client that combines the sessions of two users ([GHSA-hrfm-2v4w-m3p6](https://github.com/parse-community/parse-server/security/advisories/GHSA-hrfm-2v4w-m3p6)) ([#10983](https://github.com/parse-community/parse-server/issues/10983)) ([9843b28](https://github.com/parse-community/parse-server/commit/9843b2827df9626b02230294e78cb5f78b867397))
+
 ## [9.12.1-alpha.6](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.5...9.12.1-alpha.6) (2026-12-12)
 
 
