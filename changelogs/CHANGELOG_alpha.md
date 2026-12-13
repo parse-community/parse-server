@@ -1,3 +1,10 @@
+## [9.12.1-alpha.9](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.8...9.12.1-alpha.9) (2026-12-13)
+
+
+### Bug Fixes
+
+* LiveQuery subscription with a crafted typed value can block the event loop ([GHSA-fv98-rggw-35qc](https://github.com/parse-community/parse-server/security/advisories/GHSA-fv98-rggw-35qc)) ([#10986](https://github.com/parse-community/parse-server/issues/10986)) ([7be487a](https://github.com/parse-community/parse-server/commit/7be487abf7470a3b6a3877c8e9276f3631b48b0c))
+
 ## [9.12.1-alpha.8](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.7...9.12.1-alpha.8) (2026-12-13)
 
 
