@@ -1,3 +1,10 @@
+## [9.12.1-alpha.8](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.7...9.12.1-alpha.8) (2026-12-13)
+
+
+### Bug Fixes
+
+* Query with long lists of keys and excluded keys can block the event loop ([GHSA-4wfc-c375-r84h](https://github.com/parse-community/parse-server/security/advisories/GHSA-4wfc-c375-r84h)) ([#10984](https://github.com/parse-community/parse-server/issues/10984)) ([913db94](https://github.com/parse-community/parse-server/commit/913db94b7607064f014fc61794c8a8bf0888b1e9))
+
 ## [9.12.1-alpha.7](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.6...9.12.1-alpha.7) (2026-12-12)
 
 
