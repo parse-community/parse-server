@@ -634,6 +634,13 @@ class ParseLiveQueryServer {
     for (const key of Object.keys(where)) {
       const constraint = where[key];
       if (typeof constraint === 'object' && constraint !== null) {
+        // Subqueries of logical operators are checked above
+        if (!['$or', '$and', '$nor'].includes(key) && containsOperation(constraint)) {
+          throw new Parse.Error(
+            Parse.Error.INVALID_QUERY,
+            'Invalid query condition: __op is not allowed'
+          );
+        }
         if (constraint.$regex !== undefined) {
           const regex = constraint.$regex;
           const isRegExpLike =
@@ -1364,7 +1371,7 @@ class ParseLiveQueryServer {
         }
       }
 
-      // Validate regex patterns in the subscription query
+      // Validate the constraints of the subscription query
       this._validateQueryConstraints(request.query.where);
 
       // If this client already has a subscription registered under this
@@ -1538,6 +1545,17 @@ class ParseLiveQueryServer {
       `Delete client: ${parseWebsocket.clientId} | subscription: ${request.requestId}`
     );
   }
+}
+
+// True if a value or a value nested in it has an `__op` key
+function containsOperation(value: any): boolean {
+  if (Array.isArray(value)) {
+    return value.some(containsOperation);
+  }
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  return value.__op !== undefined || Object.keys(value).some(key => containsOperation(value[key]));
 }
 
 export { ParseLiveQueryServer };
