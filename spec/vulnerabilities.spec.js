@@ -19190,4 +19190,71 @@ describe('Vulnerabilities', () => {
       expect(events()).toEqual([]);
     });
   });
+
+  describe('(GHSA-4wfc-c375-r84h) Query with long lists of keys and excluded keys', () => {
+    const headers = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+      'Content-Type': 'application/json',
+    };
+    // Comma-separated list of the given number of field names with a prefix
+    const names = (prefix, count) =>
+      Array.from({ length: count }, (_, i) => `${prefix}${i}`).join(',');
+    const keys = `a,b,${names('k', 70000)}`;
+    const excludeKeys = `b,${names('x', 70000)}`;
+    const query = async (path, options) => {
+      const start = Date.now();
+      const response = await request({
+        method: 'POST',
+        url: `${Parse.serverURL}${path}`,
+        headers,
+        body: JSON.stringify({ _method: 'GET', ...options }),
+      }).catch(e => e);
+      return { status: response.status, data: response.data, elapsed: Date.now() - start };
+    };
+    let objectId;
+
+    // Creates the class, so that the time of its creation does not count
+    beforeEach(async () => {
+      objectId = (await new Parse.Object('Item', { a: 1, b: 2, c: 3 }).save()).id;
+    });
+
+    it('finds objects with long lists of keys and excluded keys in time', async () => {
+      const response = await query('/classes/Item', { keys, excludeKeys });
+      expect(response.status).toBe(200);
+      expect(response.elapsed).toBeLessThan(2000);
+      expect(response.data.results.length).toBe(1);
+      const [result] = response.data.results;
+      expect(result.a).toBe(1);
+      expect(result.b).toBeUndefined();
+      expect(result.c).toBeUndefined();
+    });
+
+    it('gets an object with long lists of keys and excluded keys in time', async () => {
+      const response = await query(`/classes/Item/${objectId}`, { keys, excludeKeys });
+      expect(response.status).toBe(200);
+      expect(response.elapsed).toBeLessThan(2000);
+      expect(response.data.a).toBe(1);
+      expect(response.data.b).toBeUndefined();
+      expect(response.data.c).toBeUndefined();
+    });
+
+    it('rejects a find with long lists of keys and excluded keys in time when clients cannot query the class', async () => {
+      const schema = new Parse.Schema('Locked');
+      schema.setCLP({ find: {} });
+      await schema.save();
+      const response = await query('/classes/Locked', { keys, excludeKeys });
+      expect(response.data.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
+      expect(response.elapsed).toBeLessThan(2000);
+    });
+
+    it('excludes keys from the fields of the class when no keys are selected', async () => {
+      const response = await query('/classes/Item', { excludeKeys });
+      expect(response.status).toBe(200);
+      const [result] = response.data.results;
+      expect(result.a).toBe(1);
+      expect(result.b).toBeUndefined();
+      expect(result.c).toBe(3);
+    });
+  });
 });
