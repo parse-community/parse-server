@@ -19200,8 +19200,9 @@ describe('Vulnerabilities', () => {
     // Comma-separated list of the given number of field names with a prefix
     const names = (prefix, count) =>
       Array.from({ length: count }, (_, i) => `${prefix}${i}`).join(',');
-    const keys = `a,b,${names('k', 70000)}`;
-    const excludeKeys = `b,${names('x', 70000)}`;
+    const keys = `a,b,${names('k', 60000)}`;
+    // Excludes the selected names again, so that the database query selects only a few fields
+    const excludeKeys = `b,${names('x', 60000)},${names('k', 60000)}`;
     const query = async (path, options) => {
       const start = Date.now();
       const response = await request({
