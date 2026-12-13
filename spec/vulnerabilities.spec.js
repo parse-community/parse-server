@@ -19258,4 +19258,217 @@ describe('Vulnerabilities', () => {
       expect(result.c).toBe(3);
     });
   });
+
+  describe('(GHSA-fv98-rggw-35qc) LiveQuery subscription with a typed value in a query condition', () => {
+    const { matchesQuery } = require('../lib/LiveQuery/QueryTools');
+    // Adds the given number of keys to an object
+    const withKeys = (object, count) => {
+      for (let i = 0; i < count; i++) {
+        object[`k${i}`] = i;
+      }
+      return object;
+    };
+    const timedMatch = (object, query) => {
+      const start = Date.now();
+      const matches = matchesQuery(object, query);
+      return { matches, elapsed: Date.now() - start };
+    };
+
+    it('matches a typed constraint with many keys against a large array field in time', () => {
+      const constraint = withKeys({ __type: 'Custom' }, 10000);
+      const values = Array.from({ length: 10000 }, () => ({}));
+      const other = timedMatch({ list: values }, { list: constraint });
+      const matching = timedMatch(
+        { list: [...values, withKeys({ __type: 'Custom' }, 10000)] },
+        { list: constraint }
+      );
+      expect(other.matches).toBe(false);
+      expect(matching.matches).toBe(true);
+      expect(other.elapsed + matching.elapsed).toBeLessThan(1000);
+    });
+
+    it('matches a typed constraint with a large nested object against a large array field in time', () => {
+      const constraint = { __type: 'Custom', nested: withKeys({}, 10000) };
+      const values = Array.from({ length: 10000 }, () => ({ nested: {}, other: 1 }));
+      const other = timedMatch({ list: values }, { list: constraint });
+      const matching = timedMatch(
+        { list: [...values, { __type: 'Custom', nested: withKeys({}, 10000) }] },
+        { list: constraint }
+      );
+      expect(other.matches).toBe(false);
+      expect(matching.matches).toBe(true);
+      expect(other.elapsed + matching.elapsed).toBeLessThan(1000);
+    });
+
+    it('matches a typed constraint with a large object in an array against a large array field in time', () => {
+      const constraint = { __type: 'Custom', items: [withKeys({}, 10000)] };
+      const values = Array.from({ length: 10000 }, () => ({ __type: 'Custom', items: [{}] }));
+      const other = timedMatch({ list: values }, { list: constraint });
+      const matching = timedMatch(
+        { list: [...values, { __type: 'Custom', items: [withKeys({}, 10000)] }] },
+        { list: constraint }
+      );
+      expect(other.matches).toBe(false);
+      expect(matching.matches).toBe(true);
+      expect(other.elapsed + matching.elapsed).toBeLessThan(1000);
+    });
+
+    it('matches a typed object constraint with many fields against a large array field in time', () => {
+      const constraint = withKeys({ __type: 'Object', className: 'Item', objectId: 'a' }, 8000);
+      const values = Array.from({ length: 8000 }, () => ({
+        attributes: {},
+        className: 'Item',
+        id: 'a',
+      }));
+      const result = timedMatch({ list: values }, { list: constraint });
+      expect(result.matches).toBe(false);
+      expect(result.elapsed).toBeLessThan(1000);
+    });
+
+    describe('LiveQuery', () => {
+      const { sleep } = require('../lib/TestUtils');
+      const operationError = jasmine.objectContaining({
+        code: Parse.Error.INVALID_QUERY,
+        message: 'Invalid query condition: __op is not allowed',
+      });
+      let clients;
+      let sockets;
+
+      beforeEach(async () => {
+        clients = [];
+        sockets = [];
+        Parse.CoreManager.getLiveQueryController().setDefaultLiveQueryClient(null);
+        await reconfigureServer({
+          liveQuery: { classNames: ['Item'] },
+          startLiveQueryServer: true,
+          verbose: false,
+          silent: true,
+        });
+      });
+
+      afterEach(async () => {
+        await Promise.all(clients.map(client => client.close()));
+        for (const socket of sockets) {
+          if (socket.readyState !== ws.CLOSED) {
+            await new Promise(resolve => {
+              socket.once('close', resolve);
+              socket.close();
+            });
+          }
+        }
+      });
+
+      // Subscribes with the query condition as given
+      function subscribe(where, options = {}) {
+        const client = new Parse.LiveQueryClient({
+          applicationId: Parse.applicationId,
+          serverURL: 'ws://localhost:8378',
+          javascriptKey: 'test',
+          ...options,
+        });
+        clients.push(client);
+        client.open();
+        const query = new Parse.Query('Item');
+        query.withJSON({ where });
+        return client.subscribe(query);
+      }
+
+      it('rejects an operation in a typed constraint', async () => {
+        const subscription = subscribe({
+          tags: { __type: 'Custom', __op: 'AddUnique', objects: ['a'] },
+        });
+        await expectAsync(subscription.subscribePromise).toBeRejectedWith(operationError);
+      });
+
+      it('rejects an operation nested in a typed operator value', async () => {
+        const subscription = subscribe({
+          tags: {
+            $eq: {
+              __type: 'Object',
+              className: 'Item',
+              objectId: 'a',
+              list: { __op: 'Remove', objects: ['a'] },
+            },
+          },
+        });
+        await expectAsync(subscription.subscribePromise).toBeRejectedWith(operationError);
+      });
+
+      for (const operator of ['$or', '$and', '$nor']) {
+        it(`rejects an operation in an array of a ${operator} subquery`, async () => {
+          const subscription = subscribe({
+            [operator]: [
+              { tags: { __type: 'Bytes', base64: 'YQ==', list: [{ __op: 'Batch', ops: [] }] } },
+            ],
+          });
+          await expectAsync(subscription.subscribePromise).toBeRejectedWith(operationError);
+        });
+      }
+
+      it('rejects an operation in a typed constraint with the master key', async () => {
+        const subscription = subscribe(
+          { tags: { __type: 'Custom', __op: 'AddUnique', objects: ['a'] } },
+          { masterKey: 'test' }
+        );
+        await expectAsync(subscription.subscribePromise).toBeRejectedWith(operationError);
+      });
+
+      it('rejects an operation in a typed constraint of an updated subscription', async () => {
+        const socket = new ws('ws://localhost:8378/1');
+        sockets.push(socket);
+        const messages = [];
+        socket.on('message', data => messages.push(JSON.parse(data.toString())));
+        await new Promise((resolve, reject) => {
+          socket.on('open', resolve);
+          socket.on('error', reject);
+        });
+        const waitForMessage = async predicate => {
+          for (let i = 0; i < 200 && !messages.some(predicate); i++) {
+            await sleep(20);
+          }
+          return messages.find(predicate);
+        };
+        socket.send(JSON.stringify({ op: 'connect', applicationId: Parse.applicationId }));
+        await waitForMessage(message => message.op === 'connected');
+        socket.send(
+          JSON.stringify({ op: 'subscribe', requestId: 1, query: { className: 'Item', where: {} } })
+        );
+        expect(await waitForMessage(message => message.op === 'subscribed')).toBeDefined();
+        socket.send(
+          JSON.stringify({
+            op: 'update',
+            requestId: 1,
+            query: {
+              className: 'Item',
+              where: { tags: { __type: 'Custom', __op: 'AddUnique', objects: ['a'] } },
+            },
+          })
+        );
+        const error = await waitForMessage(message => message.op === 'error');
+        expect(error).toEqual(
+          jasmine.objectContaining({
+            code: Parse.Error.INVALID_QUERY,
+            error: 'Invalid query condition: __op is not allowed',
+            requestId: 1,
+          })
+        );
+      });
+
+      it('delivers an event for a typed constraint against a large array field in time', async () => {
+        const subscription = subscribe({ tags: withKeys({ __type: 'Custom' }, 12000) });
+        await subscription.subscribePromise;
+        const created = new Promise(resolve => subscription.on('create', resolve));
+        const start = Date.now();
+        await new Parse.Object('Item').save({
+          tags: [
+            ...Array.from({ length: 12000 }, () => ({})),
+            withKeys({ __type: 'Custom' }, 12000),
+          ],
+        });
+        const object = await created;
+        expect(Date.now() - start).toBeLessThan(2000);
+        expect(object.get('tags').length).toBe(12001);
+      });
+    });
+  });
 });
