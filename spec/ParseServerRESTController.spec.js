@@ -130,7 +130,7 @@ describe('ParseServerRESTController', () => {
   });
 
   if (
-    process.env.MONGODB_TOPOLOGY === 'replicaset' ||
+    ['replicaset', 'replset'].includes(process.env.MONGODB_TOPOLOGY) ||
     process.env.PARSE_SERVER_TEST_DB === 'postgres'
   ) {
     describe('transactions', () => {

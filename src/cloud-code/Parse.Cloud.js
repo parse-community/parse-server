@@ -762,7 +762,7 @@ module.exports = ParseCloud;
  * @property {Boolean} master If true, means the master key or the read-only master key was used.
  * @property {Boolean} isReadOnly If true, means the read-only master key was used. This is a subset of `master`, so `master` will also be true. Use `master && !isReadOnly` to check for full master key access.
  * @property {Parse.User} user If set, the user that made the request, as stored, including data the user cannot read itself; to return it to the client, fetch it with the user's session token.
- * @property {Parse.File} file The file that triggered the hook. In `beforeFind` the file contains no data. In `afterFind` the file contains no data if only the file metadata is requested, or if the file is requested with a `Range` header and the files adapter supports streaming, for example the GridFS adapter.
+ * @property {Parse.File} file The file that triggered the hook. In `beforeFind` and `afterFind`, `file.getData()` returns the data of the stored file, or rejects with a `Parse.Error.FILE_READ_ERROR` if the stored file cannot be read. If the data is not loaded yet, `file.getData()` reads the whole file from the file storage into memory, also for a file download with a `Range` header and for a file metadata request.
  * @property {Integer} fileSize The size of the file in bytes.
  * @property {Integer} contentLength The value from Content-Length header
  * @property {String} ip The IP address of the client making the request.

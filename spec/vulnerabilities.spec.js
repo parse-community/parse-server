@@ -16297,13 +16297,33 @@ describe('Vulnerabilities', () => {
         }
       };
 
+      // The field for which the SDK creates an array, as the key beneath the missing
+      // field is a number; the trigger object holds an object, as the database stores it
+      const numberBeneathMissingField = {
+        create: {
+          'numeric keys beneath a missing field': 'h',
+          'numeric keys with a gap beneath a missing field': 'h',
+          'keys beneath a stored array': 'arr',
+          'keys with a gap beneath a stored array': 'arr',
+        },
+        update: {
+          'numeric keys beneath a missing field': 'h',
+          'numeric keys with a gap beneath a missing field': 'h',
+        },
+      };
+
+      // The keys that are set; the SDK fills the positions that its array skips
+      const entries = container =>
+        Object.entries(container).filter(([, value]) => value !== undefined);
+
       // Sends the write and compares what a beforeSave trigger reads with the SDK routines
-      const expectRoutinesOfSDK = async (method, body) => {
+      const expectRoutinesOfSDK = async (method, body, objectField) => {
         const seen = [];
         const objectId = method === 'update' ? await create(stored) : undefined;
         Parse.Cloud.beforeSave('Item', ({ object }) => {
           const read = () => ({
             attributes: describeValue(object.attributes),
+            entries: objectField && entries(object.attributes[objectField]),
             saveData: object._getSaveJSON(),
             dirtyKeys: object.dirtyKeys(),
           });
@@ -16315,7 +16335,16 @@ describe('Vulnerabilities', () => {
         );
         expect(seen.length).toBe(1);
         const [{ server, sdk }] = seen;
-        expect(server.attributes).toEqual(sdk.attributes);
+        if (objectField) {
+          const field = attributes => attributes.fields.find(([key]) => key === objectField)[1];
+          const others = attributes => attributes.fields.filter(([key]) => key !== objectField);
+          expect(field(sdk.attributes).array).toBeDefined();
+          expect(field(server.attributes).array).toBeUndefined();
+          expect(server.entries).toEqual(sdk.entries);
+          expect(others(server.attributes)).toEqual(others(sdk.attributes));
+        } else {
+          expect(server.attributes).toEqual(sdk.attributes);
+        }
         expect(server.saveData).toEqual(sdk.saveData);
         expect(Object.keys(server.saveData)).toEqual(Object.keys(sdk.saveData));
         expect(server.dirtyKeys).toEqual(sdk.dirtyKeys);
@@ -16323,8 +16352,12 @@ describe('Vulnerabilities', () => {
 
       for (const method of ['create', 'update']) {
         for (const [name, body] of Object.entries(bodies)) {
-          it(`has the attributes and save data of the SDK on ${method} with ${name}`, async () => {
-            await expectRoutinesOfSDK(method, body);
+          const objectField = numberBeneathMissingField[method][name];
+          const title = objectField
+            ? `has an object for the array of the SDK and the save data of the SDK on ${method} with ${name}`
+            : `has the attributes and save data of the SDK on ${method} with ${name}`;
+          it(title, async () => {
+            await expectRoutinesOfSDK(method, body, objectField);
           });
         }
       }
@@ -16536,6 +16569,2906 @@ describe('Vulnerabilities', () => {
       const where = { name: 'a' };
       where.self = where;
       expect(await findError(where)).toEqual(tooDeep);
+    });
+  });
+
+  describe('(GHSA-mrr8-5v7g-hq6f) Object write with a large array index', () => {
+    const headers = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+      'Content-Type': 'application/json',
+    };
+    const masterKey = { 'X-Parse-Master-Key': 'test' };
+    const increment = { __op: 'Increment', amount: 1 };
+    // The largest index of an array
+    const largestIndex = 4294967294;
+    const pointer = { __type: 'Pointer', className: 'Other', objectId: 'abc' };
+    const send = async (method, path, body, extraHeaders) => {
+      const start = Date.now();
+      const response = await request({
+        method,
+        url: `${Parse.serverURL}${path}`,
+        headers: { ...headers, ...extraHeaders },
+        body: JSON.stringify(body),
+      }).catch(e => e);
+      return { status: response.status, data: response.data, elapsed: Date.now() - start };
+    };
+    const create = async fields => (await send('POST', '/classes/Item', fields)).data.objectId;
+    const update = (objectId, fields, extraHeaders) =>
+      send('PUT', `/classes/Item/${objectId}`, fields, extraHeaders);
+    const stored = async objectId =>
+      (await send('GET', `/classes/Item/${objectId}`, undefined, masterKey)).data;
+    // The object as JSON, so that a missing array element equals null
+    const plain = object => JSON.parse(JSON.stringify(object.toJSON()));
+    // The length of the longest array in the fields of the object and of the objects in it
+    const longestArray = object => {
+      let longest = 0;
+      const visit = value => {
+        if (Array.isArray(value)) {
+          longest = Math.max(longest, value.length);
+        }
+        if (value instanceof Parse.Object) {
+          visit(value.attributes);
+        } else if (value !== null && typeof value === 'object' && longest < 1000) {
+          Object.values(value).forEach(visit);
+        }
+      };
+      visit(object.attributes);
+      return longest;
+    };
+    // Waits for an object that LiveQuery publishes after the response
+    const waitFor = async seen => {
+      for (let i = 0; i < 200 && seen.length === 0; i++) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+    };
+    // Forgets the object of the request that prepares a spec
+    const reset = async seen => {
+      await waitFor(seen);
+      expect(seen.length).toBe(1);
+      seen.length = 0;
+    };
+    const tooManyPositions = key => ({
+      code: Parse.Error.INVALID_KEY_NAME,
+      error: `Dot notation key skips too many array positions: ${JSON.stringify(key)}.`,
+    });
+    // Runs the class with LiveQuery only and returns the objects that are published
+    const publishWithLiveQuery = async () => {
+      await reconfigureServer({
+        liveQuery: { classNames: ['Item'] },
+        startLiveQueryServer: true,
+        verbose: false,
+        silent: true,
+      });
+      const published = [];
+      const controller = Config.get(Parse.applicationId).liveQueryController;
+      spyOn(controller, 'onAfterSave').and.callFake((className, object) => {
+        published.push(plain(object));
+      });
+      return published;
+    };
+    // The class in the three setups that make Parse Server build the object of a write;
+    // each returns what the trigger or LiveQuery got
+    const setups = {
+      'a beforeSave trigger': async () => {
+        const seen = [];
+        Parse.Cloud.beforeSave('Item', ({ object }) => {
+          seen.push(plain(object));
+        });
+        return seen;
+      },
+      'an afterSave trigger': async () => {
+        const seen = [];
+        Parse.Cloud.afterSave('Item', ({ object }) => {
+          seen.push(plain(object));
+        });
+        return seen;
+      },
+      LiveQuery: publishWithLiveQuery,
+    };
+
+    describe('number beneath a field that is not stored', () => {
+      for (const [setup, prepare] of Object.entries(setups)) {
+        it(`creates an object with a number as key of a new field in time when the class has ${setup}`, async () => {
+          const seen = await prepare();
+          // The class has the field, so that the request does not change the schema
+          await create({ a: [] });
+          await reset(seen);
+          const response = await send('POST', '/classes/Item', { [`a.${largestIndex}`]: null });
+          expect(response.status).toBe(201);
+          expect(response.elapsed).toBeLessThan(2000);
+          await waitFor(seen);
+          expect(seen.length).toBe(1);
+          expect(seen[0].a).toEqual({ [largestIndex]: null });
+        });
+      }
+
+      for (const [name, value, field] of [
+        ['null', null, { 20000000: null }],
+        ['an operation', increment, { 20000000: 1 }],
+      ]) {
+        it(`shows an object for a number set to ${name} as key of a new field to a beforeSave trigger`, async () => {
+          const seen = await setups['a beforeSave trigger']();
+          const response = await send('POST', '/classes/Item', { 'a.20000000': value });
+          expect(response.status).toBe(201);
+          expect(seen.length).toBe(1);
+          expect(Array.isArray(seen[0].a)).toBe(false);
+          expect(seen[0].a).toEqual(field);
+        });
+      }
+
+      it('returns an object for a number as key of a new field when the class has an afterSave trigger', async () => {
+        const seen = await setups['an afterSave trigger']();
+        const response = await send('POST', '/classes/Item', { 'a.20000000': null });
+        expect(response.status).toBe(201);
+        expect(response.data.a).toEqual({ 20000000: null });
+        expect(seen[0].a).toEqual({ 20000000: null });
+      });
+
+      it('shows an object for a number as key beneath a field that the stored object does not have', async () => {
+        const seen = await setups['a beforeSave trigger']();
+        const objectId = await create({ other: 1 });
+        seen.length = 0;
+        await update(objectId, { 'a.20000000': null });
+        expect(seen.length).toBe(1);
+        expect(seen[0].a).toEqual({ 20000000: null });
+      });
+
+      it_only_db('mongo')(
+        'shows the stored object for a counter with a number as key to triggers',
+        async () => {
+          const before = await setups['a beforeSave trigger']();
+          const after = await setups['an afterSave trigger']();
+          await create({ daily: [] });
+          const objectId = await create({ other: 1 });
+          before.length = after.length = 0;
+          const response = await update(objectId, { 'daily.20261206': increment });
+          expect(response.status).toBe(200);
+          expect(response.elapsed).toBeLessThan(2000);
+          expect(response.data.daily).toEqual({ 20261206: 1 });
+          expect(before[0].daily).toEqual({ 20261206: 1 });
+          expect(after[0].daily).toEqual({ 20261206: 1 });
+          expect((await stored(objectId)).daily).toEqual({ 20261206: 1 });
+        }
+      );
+
+      it('shows objects for numbers as keys beneath each other', async () => {
+        const seen = await setups['a beforeSave trigger']();
+        await send('POST', '/classes/Item', {
+          'a.3.20000000': null,
+          'b.20000000.x': null,
+        });
+        expect(seen.length).toBe(1);
+        expect(seen[0].a).toEqual({ 3: { 20000000: null } });
+        expect(seen[0].b).toEqual({ 20000000: { x: null } });
+      });
+
+      for (const trigger of ['beforeSave', 'afterSave']) {
+        it(`shows an object for a number as key beneath a field that the request writes to an ${trigger} trigger`, async () => {
+          await create({ f: {} });
+          const fields = [];
+          Parse.Cloud[trigger]('Item', ({ object }) => {
+            fields.push(JSON.parse(JSON.stringify(object.get('f'))));
+          });
+          const response = await send('POST', '/classes/Item', {
+            'f.x': 1,
+            'f.list.20000000': null,
+          });
+          expect(response.elapsed).toBeLessThan(2000);
+          expect(fields).toEqual([{ x: 1, list: { 20000000: null } }]);
+        });
+      }
+
+      it('writes the array of the SDK for an operation at a number before a value of the same new field when the class has a beforeSave trigger', async () => {
+        const fields = [];
+        Parse.Cloud.beforeSave('Item', ({ object }) => {
+          fields.push(JSON.parse(JSON.stringify(object.get('a'))));
+        });
+        const response = await send('POST', '/classes/Item', { 'a.3': increment, 'a.x': 1 });
+        expect(response.status).toBe(201);
+        expect(response.data.a).toEqual([null, null, null, 1]);
+        expect(fields).toEqual([[null, null, null, 1]]);
+      });
+
+      it('shows an object for a number as key of a new field in a new instance of the object of a beforeSave trigger', async () => {
+        const instances = [];
+        await create({ a: [] });
+        Parse.Cloud.beforeSave('Item', ({ object }) => {
+          const instance = object.newInstance();
+          instances.push([longestArray(instance), instance.get('a')]);
+        });
+        const response = await send('POST', '/classes/Item', { [`a.${largestIndex}`]: increment });
+        expect(response.status).toBe(201);
+        expect(response.elapsed).toBeLessThan(2000);
+        expect(instances).toEqual([[0, { [largestIndex]: 1 }]]);
+      });
+
+      it('reads the attributes of an object that inherits from the object of a beforeSave trigger', async () => {
+        const keys = [];
+        Parse.Cloud.beforeSave('Item', ({ object }) => {
+          keys.push(Object.keys(Object.create(object).attributes));
+          keys.push(Object.keys(new Proxy(object, {}).attributes));
+          keys.push(Object.keys(Object.create(object).newInstance().attributes));
+        });
+        const response = await send('POST', '/classes/Item', { 'a.5': increment });
+        expect(response.status).toBe(201);
+        expect(keys).toEqual([[], [], []]);
+      });
+
+      it('rejects an operation at the largest index before a value of the same new field in time when the class has a beforeSave trigger', async () => {
+        const trigger = jasmine.createSpy('trigger');
+        Parse.Cloud.beforeSave('Item', trigger);
+        const key = `a.${largestIndex}`;
+        const response = await send('POST', '/classes/Item', {
+          [key]: increment,
+          'a.x': 1,
+          marker: 1,
+        });
+        expect(response.status).toBe(400);
+        expect(response.data).toEqual(tooManyPositions(key));
+        expect(response.elapsed).toBeLessThan(2000);
+        expect(trigger).not.toHaveBeenCalled();
+        const where = encodeURIComponent(JSON.stringify({ marker: 1 }));
+        const found = await send('GET', `/classes/Item?where=${where}`, undefined, masterKey);
+        expect(found.data.results).toEqual([]);
+      });
+
+      for (const [setup, register] of [
+        ['no trigger and no LiveQuery', () => {}],
+        ['an afterSave trigger', () => Parse.Cloud.afterSave('Item', () => {})],
+      ]) {
+        it_only_db('mongo')(
+          `accepts an operation at a number before a value of the same new field when the class has ${setup}`,
+          async () => {
+            const objectId = await create({ other: 1 });
+            register();
+            const response = await update(objectId, { 'a.b.20000': increment, 'a.c': 1 });
+            expect(response.status).toBe(200);
+            expect((await stored(objectId)).a).toEqual({ b: { 20000: 1 }, c: 1 });
+          }
+        );
+      }
+
+      it('shows an object for a number before a value of the same new field to an afterSave trigger', async () => {
+        const fields = [];
+        const objectId = await create({ other: 1 });
+        Parse.Cloud.afterSave('Item', ({ object }) => {
+          fields.push(JSON.parse(JSON.stringify(object.get('a'))));
+        });
+        await update(objectId, { 'a.b.20000': null, 'a.c': 1 });
+        expect(fields).toEqual([{ b: { 20000: null }, c: 1 }]);
+      });
+
+      it('creates an object with a key that the SDK skips after a number in time', async () => {
+        const seen = await setups['an afterSave trigger']();
+        await create({ other: 1 });
+        seen.length = 0;
+        const response = await send('POST', '/classes/Item', {
+          [`a.${largestIndex}.prototype`]: null,
+        });
+        expect(response.status).toBe(201);
+        expect(response.elapsed).toBeLessThan(2000);
+        expect(seen.length).toBe(1);
+        expect(seen[0].a).toBeUndefined();
+      });
+
+      it('shows an object for a number-like key that is no array index beneath a new field', async () => {
+        const seen = await setups['a beforeSave trigger']();
+        await send('POST', '/classes/Item', { 'a.-1': null, 'b.1e3': null, 'c.0x10': null });
+        expect(seen.length).toBe(1);
+        expect(seen[0].a).toEqual({ '-1': null });
+        expect(seen[0].b).toEqual({ '1e3': null });
+        expect(seen[0].c).toEqual({ '0x10': null });
+      });
+
+      it('shows an object for a number as key beneath a missing element of a stored array', async () => {
+        const seen = await setups['a beforeSave trigger']();
+        const objectId = await create({ list: [] });
+        seen.length = 0;
+        await update(objectId, { 'list.2.20000000': null });
+        expect(seen.length).toBe(1);
+        expect(seen[0].list).toEqual([null, null, { 20000000: null }]);
+      });
+
+      describe('with an array operation on the field', () => {
+        const add = { __op: 'Add', objects: [1] };
+
+        for (const [setup, prepare] of Object.entries(setups)) {
+          for (const [name, body] of [
+            ['a new field', { 'a.5': increment, a: add }],
+            ['a new field that the request names first', { a: add, 'a.5': increment }],
+            ['a key of a new field', { 'a.b.5': increment, 'a.b': add }],
+          ]) {
+            it(`creates an object with a number as key of ${name} when the class has ${setup}`, async () => {
+              const seen = await prepare();
+              const response = await send('POST', '/classes/Item', body);
+              expect(response.status).toBe(201);
+              await waitFor(seen);
+              expect(seen.length).toBe(1);
+            });
+          }
+        }
+
+        it('creates an object with a number as key of a new field that also gets a value when the class has a beforeSave trigger', async () => {
+          Parse.Cloud.beforeSave('Item', () => {});
+          const response = await send('POST', '/classes/Item', {
+            'a.5': increment,
+            'a.x': 1,
+            a: add,
+          });
+          expect(response.status).toBe(201);
+          expect(response.data.a).toEqual([null, null, null, null, null, 1, 1]);
+        });
+
+        for (const [operation, array] of [
+          ['Add', [null, null, 1, 1]],
+          ['AddUnique', [null, null, 1]],
+          ['Remove', [null, null]],
+        ]) {
+          it(`shows the array of the SDK for a number as key of a new field with the operation ${operation} to a beforeSave trigger`, async () => {
+            const fields = [];
+            Parse.Cloud.beforeSave('Item', ({ object }) => {
+              const values = [object.get('a'), object.get('b'), object.newInstance().get('a')];
+              fields.push(JSON.parse(JSON.stringify(values)));
+            });
+            const change = { __op: operation, objects: [1] };
+            await send('POST', '/classes/Item', {
+              'a.2': increment,
+              a: change,
+              'b.c.2': increment,
+              'b.c': change,
+            });
+            expect(fields).toEqual([[array, { c: array }, array]]);
+          });
+        }
+
+        it('rejects the largest number as key of a new field with an array operation that has no objects when the class has an afterSave trigger', async () => {
+          Parse.Cloud.afterSave('Item', () => {});
+          const key = `a.${largestIndex}`;
+          const response = await send('POST', '/classes/Item', {
+            [key]: increment,
+            a: { __op: 'Add' },
+          });
+          expect(response.status).toBe(400);
+          expect(response.data).toEqual(tooManyPositions(key));
+          expect(response.elapsed).toBeLessThan(2000);
+        });
+
+        for (const [setup, prepare] of Object.entries(setups)) {
+          it(`rejects the largest number as key of a new field in time when the class has ${setup}`, async () => {
+            const seen = await prepare();
+            await create({ other: 1 });
+            await reset(seen);
+            const key = `a.${largestIndex}`;
+            const response = await send('POST', '/classes/Item', {
+              [key]: increment,
+              a: add,
+              marker: 1,
+            });
+            expect(response.status).toBe(400);
+            expect(response.data).toEqual(tooManyPositions(key));
+            expect(response.elapsed).toBeLessThan(2000);
+            const where = encodeURIComponent(JSON.stringify({ marker: 1 }));
+            const found = await send('GET', `/classes/Item?where=${where}`, undefined, masterKey);
+            expect(found.data.results).toEqual([]);
+            await new Promise(resolve => setTimeout(resolve, 50));
+            expect(seen.length).toBe(0);
+          });
+        }
+      });
+    });
+
+    describe('index past the end of an array', () => {
+      const forms = {
+        null: null,
+        'a value': 1,
+        'an operation': increment,
+        'a removal': { __op: 'Delete' },
+        'a relation operation': { __op: 'AddRelation', objects: [pointer] },
+      };
+      // Sends the update and expects that it is rejected for the key before the write
+      const expectRejected = async (objectId, fields, key, extraHeaders) => {
+        const before = await stored(objectId);
+        const response = await update(objectId, fields, extraHeaders);
+        expect(response.status).toBe(400);
+        expect(response.data).toEqual(tooManyPositions(key));
+        expect(response.elapsed).toBeLessThan(2000);
+        expect(await stored(objectId)).toEqual(before);
+      };
+      // Expects that no trigger ran and that LiveQuery published nothing
+      const expectNothingSeen = async seen => {
+        await new Promise(resolve => setTimeout(resolve, 50));
+        expect(seen.length).toBe(0);
+      };
+
+      for (const [setup, prepare] of Object.entries(setups)) {
+        for (const [form, value] of Object.entries(forms)) {
+          it(`rejects the largest index set to ${form} in time when the class has ${setup}`, async () => {
+            const seen = await prepare();
+            const objectId = await create({ list: [1, 2, 3] });
+            await reset(seen);
+            const key = `list.${largestIndex}`;
+            await expectRejected(objectId, { [key]: value }, key);
+            await expectNothingSeen(seen);
+          });
+        }
+
+        for (const [form, value] of Object.entries(forms)) {
+          it(`rejects a key beneath the largest index set to ${form} in time when the class has ${setup}`, async () => {
+            const seen = await prepare();
+            const objectId = await create({ list: [1, 2, 3] });
+            await reset(seen);
+            const key = `list.${largestIndex}.x`;
+            await expectRejected(objectId, { [key]: value }, key);
+            await expectNothingSeen(seen);
+          });
+        }
+
+        for (const [name, value] of [
+          ['a value', largestIndex + 1],
+          ['an operation', { __op: 'Increment', amount: largestIndex - 2 }],
+        ]) {
+          it(`rejects the largest length set to an array with ${name} in time when the class has ${setup}`, async () => {
+            const seen = await prepare();
+            const objectId = await create({ list: [1, 2, 3] });
+            await reset(seen);
+            await expectRejected(objectId, { 'list.length': value }, 'list.length');
+            await expectNothingSeen(seen);
+          });
+        }
+      }
+
+      it('accepts a key that skips 10,000 positions', async () => {
+        Parse.Cloud.beforeSave('Item', () => {});
+        const objectId = await create({ list: [] });
+        const response = await update(objectId, { 'list.10000': 1 });
+        expect(response.status).toBe(200);
+        const { list } = await stored(objectId);
+        expect(list.length).toBe(10001);
+        expect(list[0]).toBe(null);
+        expect(list[10000]).toBe(1);
+      });
+
+      it('rejects a key that skips more than 10,000 positions', async () => {
+        Parse.Cloud.beforeSave('Item', () => {});
+        const objectId = await create({ list: [] });
+        await expectRejected(objectId, { 'list.10001': 1 }, 'list.10001');
+      });
+
+      it('counts the skipped positions from the end of the stored array', async () => {
+        Parse.Cloud.beforeSave('Item', () => {});
+        const objectId = await create({ list: [1, 2, 3, 4, 5] });
+        await expectRejected(objectId, { 'list.10006': 1 }, 'list.10006');
+        const accepted = await update(objectId, { 'list.10005': 1 });
+        expect(accepted.status).toBe(200);
+        expect((await stored(objectId)).list.length).toBe(10006);
+      });
+
+      it('counts the positions that all keys of a write skip', async () => {
+        Parse.Cloud.beforeSave('Item', () => {});
+        const objectId = await create({ a: [], b: [] });
+        await expectRejected(objectId, { 'a.5000': 1, 'b.5001': 1 }, 'b.5001');
+        const accepted = await update(objectId, { 'a.5000': 1, 'b.5000': 1 });
+        expect(accepted.status).toBe(200);
+        const object = await stored(objectId);
+        expect(object.a.length).toBe(5001);
+        expect(object.b.length).toBe(5001);
+      });
+
+      it_only_db('mongo')(
+        'accepts an operation that skips positions before a value of the same field',
+        async () => {
+          Parse.Cloud.afterSave('Item', () => {});
+          const objectId = await create({ f: { list: [] } });
+          const response = await update(objectId, { 'f.list.6000': increment, 'f.y': 1 });
+          expect(response.status).toBe(200);
+          const { f } = await stored(objectId);
+          expect(f.list.length).toBe(6001);
+          expect(f.y).toBe(1);
+        }
+      );
+
+      it('does not count the positions that the keys of a write set', async () => {
+        Parse.Cloud.beforeSave('Item', () => {});
+        const objectId = await create({ list: [] });
+        const keys = Object.fromEntries(Array.from({ length: 12000 }, (_, i) => [`list.${i}`, i]));
+        const response = await update(objectId, keys);
+        expect(response.status).toBe(200);
+        const { list } = await stored(objectId);
+        expect(list.length).toBe(12000);
+        expect(list[11999]).toBe(11999);
+      });
+
+      it('rejects the largest index of an array in an object field', async () => {
+        Parse.Cloud.afterSave('Item', () => {});
+        const objectId = await create({ f: { list: [] } });
+        const key = `f.list.${largestIndex}`;
+        await expectRejected(objectId, { [key]: null }, key);
+      });
+
+      it('rejects the largest index of an array in an array', async () => {
+        Parse.Cloud.afterSave('Item', () => {});
+        const objectId = await create({ list: [[]] });
+        const key = `list.0.${largestIndex}`;
+        await expectRejected(objectId, { [key]: null }, key);
+      });
+
+      it('rejects keys that each skip a few positions of another array', async () => {
+        Parse.Cloud.beforeSave('Item', () => {});
+        const objectId = await create({ list: Array.from({ length: 200 }, () => []) });
+        const keys = Object.fromEntries(
+          Array.from({ length: 101 }, (_, i) => [`list.${i}.100`, null])
+        );
+        await expectRejected(objectId, keys, 'list.100.100');
+      });
+
+      it_only_db('mongo')(
+        'accepts keys that skip 10,000 positions of many arrays in total',
+        async () => {
+          Parse.Cloud.beforeSave('Item', () => {});
+          const objectId = await create({ list: Array.from({ length: 200 }, () => []) });
+          const keys = Object.fromEntries(
+            Array.from({ length: 100 }, (_, i) => [`list.${i}.100`, null])
+          );
+          const response = await update(objectId, keys);
+          expect(response.status).toBe(200);
+          const { list } = await stored(objectId);
+          expect(list[99].length).toBe(101);
+          expect(list[100]).toEqual([]);
+        }
+      );
+
+      for (const [name, written, key] of [
+        ['writes', { 'f.list': [] }, `f.list.${largestIndex}`],
+        ['writes in an object', { 'f.sub': { list: [] } }, `f.sub.list.${largestIndex}`],
+      ]) {
+        it(`rejects the largest index of an array that the request ${name}`, async () => {
+          const trigger = jasmine.createSpy('trigger');
+          Parse.Cloud.afterSave('Item', trigger);
+          const response = await send('POST', '/classes/Item', {
+            ...written,
+            'f.x': 1,
+            [key]: null,
+            marker: 1,
+          });
+          expect(response.status).toBe(400);
+          expect(response.data).toEqual(tooManyPositions(key));
+          expect(response.elapsed).toBeLessThan(2000);
+          expect(trigger).not.toHaveBeenCalled();
+          const where = encodeURIComponent(JSON.stringify({ marker: 1 }));
+          const found = await send('GET', `/classes/Item?where=${where}`, undefined, masterKey);
+          expect(found.data.results).toEqual([]);
+        });
+      }
+
+      it('rejects the largest length set to an array with a key that continues after it', async () => {
+        Parse.Cloud.beforeSave('Item', () => {});
+        const objectId = await create({ list: [1, 2, 3] });
+        await expectRejected(objectId, { 'list.length.x': largestIndex + 1 }, 'list.length.x');
+      });
+
+      it('rejects a length that skips more than 10,000 positions', async () => {
+        Parse.Cloud.beforeSave('Item', () => {});
+        const objectId = await create({ list: [1, 2, 3] });
+        await expectRejected(objectId, { 'list.length': 10004 }, 'list.length');
+        const accepted = await update(objectId, { 'list.length': 10003 });
+        expect(accepted.status).toBe(200);
+        expect((await stored(objectId)).list.length).toBe(10003);
+      });
+
+      for (const [setup, prepare] of Object.entries(setups)) {
+        it(`accepts a value that is no number at a key named length when the class has ${setup}`, async () => {
+          await prepare();
+          const response = await send('POST', '/classes/Item', {
+            'size.length': { toString: 'x' },
+            'size.width.length': [{ valueOf: 1, toString: 2 }],
+          });
+          expect(response.status).toBe(201);
+        });
+      }
+
+      it('accepts a value that is no number at a key named length when the class has no trigger and no LiveQuery', async () => {
+        const response = await send('POST', '/classes/Item', {
+          'size.length': { toString: 'x' },
+        });
+        expect(response.status).toBe(201);
+        const objectId = await create({ size: {} });
+        const updated = await update(objectId, { 'size.length': { toString: 'x' } });
+        expect(updated.status).toBe(200);
+      });
+
+      for (const [name, privileged] of [
+        ['master', masterKey],
+        ['maintenance', { 'X-Parse-Maintenance-Key': 'testing' }],
+      ]) {
+        it(`rejects the largest index with the ${name} key`, async () => {
+          const trigger = jasmine.createSpy('trigger');
+          Parse.Cloud.beforeSave('Item', trigger);
+          const objectId = await create({ list: [] });
+          trigger.calls.reset();
+          const key = `list.${largestIndex}`;
+          await expectRejected(objectId, { [key]: null }, key, privileged);
+          expect(trigger).not.toHaveBeenCalled();
+        });
+      }
+
+      it('rejects the largest index that a beforeSave trigger sets', async () => {
+        const key = `list.${largestIndex}`;
+        Parse.Cloud.beforeSave('Item', ({ object, original }) => {
+          if (original) {
+            object.set(key, 1);
+          }
+        });
+        const afterSave = jasmine.createSpy('afterSave');
+        Parse.Cloud.afterSave('Item', afterSave);
+        const objectId = await create({ list: [] });
+        afterSave.calls.reset();
+        const before = await stored(objectId);
+        const response = await update(objectId, { other: 1 });
+        expect(response.status).toBe(400);
+        expect(response.data.error).toContain(tooManyPositions(key).error);
+        expect(response.elapsed).toBeLessThan(2000);
+        expect(afterSave).not.toHaveBeenCalled();
+        expect(await stored(objectId)).toEqual(before);
+      });
+
+      it('rejects a key beneath the largest index that a beforeSave trigger sets with an operation', async () => {
+        const key = `list.${largestIndex}.x`;
+        let read = false;
+        Parse.Cloud.beforeSave('Item', ({ object, original }) => {
+          if (original) {
+            object.increment(key);
+            object.get('list');
+            read = true;
+          }
+        });
+        const objectId = await create({ list: [] });
+        const before = await stored(objectId);
+        const response = await update(objectId, { other: 1 });
+        expect(response.status).toBe(400);
+        expect(response.data.error).toContain(tooManyPositions(key).error);
+        expect(response.elapsed).toBeLessThan(2000);
+        expect(read).toBe(false);
+        expect(await stored(objectId)).toEqual(before);
+      });
+
+      it('leaves the largest index out of an array of an object that inherits from the object of a beforeSave trigger', async () => {
+        const lengths = [];
+        Parse.Cloud.beforeSave('Item', ({ object, original }) => {
+          if (original) {
+            const inherited = Object.create(object);
+            inherited.set('list', [1]);
+            inherited.set(`list.${largestIndex}`, 2);
+            lengths.push(inherited.get('list').length);
+          }
+        });
+        const objectId = await create({ other: 1 });
+        const response = await update(objectId, { other: 2 });
+        expect(response.status).toBe(200);
+        expect(response.elapsed).toBeLessThan(2000);
+        expect(lengths).toEqual([1]);
+      });
+
+      it('shows number-like keys that are no index of a stored array to a beforeSave trigger', async () => {
+        const keys = [];
+        Parse.Cloud.beforeSave('Item', ({ object, original }) => {
+          if (original) {
+            keys.push(Object.keys(object.get('list')));
+          }
+        });
+        const objectId = await create({ list: [1, 2, 3] });
+        const response = await update(objectId, {
+          'list.1e9': null,
+          'list.-1': null,
+          'list.0x7fffffff': null,
+        });
+        expect(keys).toEqual([['0', '1', '2', '1e9', '-1', '0x7fffffff']]);
+        expect(JSON.stringify(response.data)).not.toContain('too many array positions');
+      });
+
+      describe('after the write', () => {
+        // The response of the database changes the order in which the keys are applied
+        for (const setup of ['an afterSave trigger', 'LiveQuery']) {
+          it_only_db('mongo')(
+            `shows a write with a value between operations of the same array when the class has ${setup}`,
+            async () => {
+              const seen = await setups[setup]();
+              const objectId = await create({ list: [] });
+              await reset(seen);
+              const response = await update(objectId, {
+                'list.0': increment,
+                'list.9000': 1,
+                'list.19000': increment,
+              });
+              expect(response.status).toBe(200);
+              await waitFor(seen);
+              expect(seen.length).toBe(1);
+              expect(seen[0].list.length).toBe(19001);
+              expect((await stored(objectId)).list.length).toBe(19001);
+            }
+          );
+
+          it_only_db('mongo')(
+            `shows a write with a value between operations of the same object when the class has ${setup}`,
+            async () => {
+              const seen = await setups[setup]();
+              const objectId = await create({ f: { list: [1, 2, 3] }, g: { list: [] } });
+              await reset(seen);
+              const response = await update(objectId, {
+                'g.x': null,
+                'g.list.9999': 1,
+                'g.list.3': increment,
+                'f.list.10001': increment,
+              });
+              expect(response.status).toBe(200);
+              await waitFor(seen);
+              expect(seen.length).toBe(1);
+              expect(JSON.stringify(seen[0]).length).toBeLessThan(1000);
+              const object = await stored(objectId);
+              expect(object.f.list.length).toBe(10002);
+              expect(object.g.list.length).toBe(10000);
+            }
+          );
+        }
+
+        // The value replaces the array in the object that is built before the write
+        for (const setup of ['an afterSave trigger', 'LiveQuery']) {
+          it_only_db('mongo')(
+            `updates an object in time with a relation operation at the largest index next to a value of the same array when the class has ${setup}`,
+            async () => {
+              const seen = await setups[setup]();
+              const objectId = await create({ g: { list: [] } });
+              await reset(seen);
+              const response = await update(objectId, {
+                'g.x': null,
+                'g.list.9999': 1,
+                'g.n': increment,
+                [`g.list.${largestIndex}`]: { __op: 'AddRelation', objects: [pointer] },
+              });
+              expect(response.status).toBe(200);
+              expect(response.elapsed).toBeLessThan(2000);
+              await waitFor(seen);
+              expect(seen.length).toBe(1);
+              expect(JSON.stringify(seen[0]).length).toBeLessThan(1000);
+              expect((await stored(objectId)).g.list.length).toBe(10000);
+            }
+          );
+        }
+
+        for (const setup of ['an afterSave trigger', 'LiveQuery']) {
+          it_only_db('mongo')(
+            `creates an object with an array operation at a key that a value beneath the same field replaces when the class has ${setup}`,
+            async () => {
+              const seen = await setups[setup]();
+              const response = await send('POST', '/classes/Item', {
+                'f.0x3': { __op: 'Delete' },
+                'f.a.0': { n: 1 },
+                'f.a': { __op: 'AddUnique', objects: [7, 1] },
+              });
+              expect(response.status).toBe(201);
+              await waitFor(seen);
+              expect(seen.length).toBe(1);
+            }
+          );
+        }
+
+        it('leaves the largest index that an afterSave trigger sets out of its object', async () => {
+          const longest = [];
+          await create({ list: [] });
+          Parse.Cloud.afterSave('Item', ({ object }) => {
+            object.set(`list.${largestIndex}`, 1);
+            longest.push(longestArray(object));
+            longest.push(object.get('list').length);
+          });
+          const response = await send('POST', '/classes/Item', { list: [1, 2, 3] });
+          expect(response.status).toBe(201);
+          expect(response.elapsed).toBeLessThan(2000);
+          expect(longest).toEqual([3, 3]);
+        });
+      });
+
+      it_only_db('mongo')(
+        'signs up a user with auth data, an array operation on a new field and an index past its end when the user class has no trigger and no LiveQuery',
+        async () => {
+          const response = await send('POST', '/users', {
+            authData: { anonymous: { id: '00000000-0000-4000-8000-000000000000' } },
+            f: { __op: 'Add', objects: [1] },
+            'f.10002': increment,
+          });
+          expect(response.status).toBe(201);
+        }
+      );
+
+      it('builds a Parse object before the write only for a key that can skip positions of an array', async () => {
+        const RestWrite = require('../lib/RestWrite');
+        const build = spyOn(RestWrite.prototype, 'buildParseObjects').and.callThrough();
+        const builds = async (...request) => {
+          build.calls.reset();
+          const { status } = await send(...request);
+          return [status, build.calls.count()];
+        };
+        // No trigger and no LiveQuery
+        const body = { list: [1], 'list.10001': 1 };
+        expect(await builds('POST', '/classes/Item', body)).toEqual([201, 0]);
+        Parse.Cloud.afterSave('Item', () => {});
+        const fields = { list: [], f: { y: {} }, g: { list: [], y: {} } };
+        const path = `/classes/Item/${await create(fields)}`;
+        // A number in a field without an array: the object of the afterSave trigger only
+        expect(await builds('PUT', path, { 'f.y.10001': 1 })).toEqual([200, 1]);
+        expect(await builds('PUT', path, { 'f.y.10002': 1, 'g.y.1': 1 })).toEqual([200, 1]);
+        // An index past the end of an array: the object that counts the positions
+        expect(await builds('PUT', path, { 'list.10001': 1 })).toEqual([400, 1]);
+      });
+
+      it_only_db('mongo')(
+        'leaves the positions that a key skips to the database when the class has no trigger and no LiveQuery',
+        async () => {
+          const objectId = await create({ list: [] });
+          const response = await update(objectId, { 'list.10001': 1 });
+          expect(response.status).toBe(200);
+          expect((await stored(objectId)).list.length).toBe(10002);
+        }
+      );
+
+      it_only_db('mongo')(
+        'leaves the positions that keys skip in an array of an array to the database when the class has no trigger and no LiveQuery',
+        async () => {
+          const objectId = await create({ list: [[]] });
+          const response = await update(objectId, { 'list.0.10000': [1], 'list.0.15000': null });
+          expect(response.status).toBe(200);
+          expect((await stored(objectId)).list[0].length).toBe(15001);
+        }
+      );
+    });
+
+    describe('response of a create', () => {
+      // An index that shows in the size of the response
+      const farIndex = 2000000;
+      const add = { __op: 'Add', objects: [1] };
+      const size = response => JSON.stringify(response.data).length;
+      // The start of the list as text, so that a long list does not slow down a failing spec
+      const start = object => JSON.stringify(object.list).slice(0, 50);
+
+      for (const [name, body, list] of [
+        ['an array', { list: [1], 'list.5': increment, [`list.${farIndex}`]: increment }, [1]],
+        [
+          'an array in an array',
+          { list: [[1]], 'list.0.5': increment, [`list.0.${farIndex}`]: increment },
+          [[1]],
+        ],
+      ]) {
+        it_only_db('mongo')(
+          `does not extend ${name} that the request writes next to operations past its end`,
+          async () => {
+            const response = await send('POST', '/classes/Item', body);
+            expect(response.status).toBe(201);
+            expect(response.elapsed).toBeLessThan(2000);
+            expect(size(response)).toBeLessThan(1000);
+          }
+        );
+
+        for (const setup of ['an afterSave trigger', 'LiveQuery']) {
+          it_only_db('mongo')(
+            `shows ${name} that the request writes next to operations past its end when the class has ${setup}`,
+            async () => {
+              const seen = await setups[setup]();
+              const response = await send('POST', '/classes/Item', body);
+              expect(response.status).toBe(201);
+              expect(response.elapsed).toBeLessThan(2000);
+              expect(size(response)).toBeLessThan(1000);
+              await waitFor(seen);
+              expect(seen.map(start)).toEqual([JSON.stringify(list)]);
+            }
+          );
+        }
+      }
+
+      it_only_db('mongo')(
+        'does not extend the array of an operation next to an operation past its end',
+        async () => {
+          const response = await send('POST', '/classes/Item', {
+            list: add,
+            [`list.${farIndex}`]: increment,
+          });
+          expect(response.status).toBe(201);
+          expect(response.elapsed).toBeLessThan(2000);
+          expect(start(response.data)).toBe('[1]');
+        }
+      );
+
+      it_only_db('mongo')(
+        'does not extend an array that a sign-up writes next to operations past its end',
+        async () => {
+          const response = await send('POST', '/users', {
+            username: 'user',
+            password: 'password',
+            list: [1],
+            'list.5': increment,
+            [`list.${farIndex}`]: increment,
+          });
+          expect(response.status).toBe(201);
+          expect(response.elapsed).toBeLessThan(2000);
+          expect(size(response)).toBeLessThan(1000);
+        }
+      );
+    });
+
+    describe('index past the end of an array that the request writes', () => {
+      // An index that shows in the size of the stored object
+      const farIndex = 2000000;
+      const add = { __op: 'Add', objects: [1] };
+      // The lists of the objects that the requests create; their lengths, so that a long
+      // list does not slow down a failing spec
+      const lengths = async () => {
+        const where = encodeURIComponent(JSON.stringify({ marker: 1 }));
+        const found = await send('GET', `/classes/Item?where=${where}`, undefined, masterKey);
+        return found.data.results.map(object => object.list?.length);
+      };
+
+      // The class has the fields, so that the requests do not change the schema
+      beforeEach(async () => {
+        await create({ list: [], f: {}, marker: 0 });
+      });
+
+      for (const [name, body, key] of [
+        ['an array', { list: [1], [`list.${farIndex}`]: 1 }, `list.${farIndex}`],
+        ['an array in an array', { list: [[1]], [`list.0.${farIndex}`]: 1 }, `list.0.${farIndex}`],
+        [
+          'an array in an object',
+          { f: { list: [1] }, [`f.list.${farIndex}`]: 1 },
+          `f.list.${farIndex}`,
+        ],
+        [
+          'an array at a dot notation key',
+          { 'f.list': [1], [`f.list.${farIndex}`]: 1 },
+          `f.list.${farIndex}`,
+        ],
+        [
+          'the array of an operation',
+          { list: add, [`list.${farIndex}`]: increment },
+          `list.${farIndex}`,
+        ],
+        [
+          'an array and a key beneath the index',
+          { list: [1], [`list.${farIndex}.x`]: 1 },
+          `list.${farIndex}.x`,
+        ],
+        [
+          'an array and its length',
+          { f: { list: [1] }, 'f.list.length': farIndex },
+          'f.list.length',
+        ],
+      ]) {
+        it_only_db('postgres')(
+          `rejects a create that writes ${name} with an index far past its end`,
+          async () => {
+            const response = await send('POST', '/classes/Item', { ...body, marker: 1 });
+            expect(response.status).toBe(400);
+            expect(response.data).toEqual(tooManyPositions(key));
+            expect(response.elapsed).toBeLessThan(2000);
+            expect(await lengths()).toEqual([]);
+          }
+        );
+      }
+
+      for (const [name, fields] of [
+        ['a stored array', { list: [1] }],
+        ['a field that is not stored', { other: 1 }],
+      ]) {
+        it_only_db('postgres')(
+          `rejects an update that writes an array over ${name} with an index far past its end`,
+          async () => {
+            const objectId = await create(fields);
+            const { updatedAt } = await stored(objectId);
+            const key = `list.${farIndex}`;
+            const response = await update(objectId, { list: [1], [key]: 1 });
+            expect(response.status).toBe(400);
+            expect(response.data).toEqual(tooManyPositions(key));
+            expect(response.elapsed).toBeLessThan(2000);
+            expect((await stored(objectId)).updatedAt).toBe(updatedAt);
+          }
+        );
+      }
+
+      it_only_db('postgres')(
+        'rejects a sign-up that writes an array with an index far past its end',
+        async () => {
+          const key = `list.${farIndex}`;
+          const response = await send('POST', '/users', {
+            username: 'user',
+            password: 'password',
+            list: [1],
+            [key]: 1,
+          });
+          expect(response.status).toBe(400);
+          expect(response.data).toEqual(tooManyPositions(key));
+          const users = await send('GET', '/users', undefined, masterKey);
+          expect(users.data.results.length).toBe(0);
+        }
+      );
+
+      it_only_db('postgres')(
+        'accepts an index that skips 10,000 positions of an array that the request writes',
+        async () => {
+          const response = await send('POST', '/classes/Item', {
+            list: [1],
+            'list.10001': 2,
+            marker: 1,
+          });
+          expect(response.status).toBe(201);
+          expect(await lengths()).toEqual([10002]);
+        }
+      );
+
+      it_only_db('postgres')(
+        'rejects indexes that skip more than 10,000 positions of the arrays that the request writes',
+        async () => {
+          const response = await send('POST', '/classes/Item', {
+            list: [1],
+            'list.5001': 2,
+            f: { list: [] },
+            'f.list.5001': 2,
+            marker: 1,
+          });
+          expect(response.status).toBe(400);
+          expect(response.data).toEqual(tooManyPositions('f.list.5001'));
+          expect(await lengths()).toEqual([]);
+        }
+      );
+    });
+
+    describe('save response', () => {
+      let original;
+
+      beforeEach(() => {
+        original = Parse.CoreManager.getObjectStateController();
+      });
+
+      afterEach(() => {
+        Parse.Object.disableSingleInstance();
+        Parse.CoreManager.setObjectStateController(original);
+        Parse.Object.unregisterSubclass('Other');
+      });
+
+      // Creates an object with the object state controller in use and returns what an
+      // afterSave trigger got
+      const createWith = async controller => {
+        const seen = await setups['an afterSave trigger']();
+        Parse.CoreManager.setObjectStateController(controller);
+        const response = await send('POST', '/classes/Item', { 'f.a': increment, g: 1 });
+        expect(response.status).toBe(201);
+        expect(Parse.CoreManager.getObjectStateController()).toBe(controller);
+        expect(seen.length).toBe(1);
+        return seen[0];
+      };
+
+      // Runs the code whenever the SDK builds an object of the class of the pointer, and
+      // updates an object so that the save response holds the pointer
+      const updateWithPointerBuilt = async run => {
+        class Other extends Parse.Object {
+          constructor() {
+            super('Other');
+            run();
+          }
+        }
+        Parse.Object.registerSubclass('Other', Other);
+        Parse.Cloud.afterSave('Item', () => {});
+        const objectId = await create({ list: [] });
+        return update(objectId, { list: { __op: 'Add', objects: [pointer] } });
+      };
+
+      it('runs the methods of a custom object state controller on the controller itself', async () => {
+        class Controller {
+          #calls = 0;
+          get calls() {
+            return this.#calls;
+          }
+          count() {
+            this.#calls++;
+          }
+        }
+        for (const name of Object.keys(original)) {
+          Controller.prototype[name] = function (...args) {
+            this.count();
+            return original[name](...args);
+          };
+        }
+        const controller = new Controller();
+        const object = await createWith(controller);
+        expect(object.g).toBe(1);
+        expect(controller.calls).toBeGreaterThan(0);
+      });
+
+      it('handles the save response with an object state controller that cannot be changed', async () => {
+        const object = await createWith(Object.freeze({ ...original }));
+        expect(object.g).toBe(1);
+      });
+
+      it('leaves an object that is built while the save response is handled to the SDK', async () => {
+        const lengths = [];
+        const response = await updateWithPointerBuilt(() => {
+          const object = Parse.Object.fromJSON({ className: 'Another', list: [], 'list.20000': 1 });
+          lengths.push(object.get('list').length);
+        });
+        expect(response.status).toBe(200);
+        expect(lengths.length).toBeGreaterThan(1);
+        expect(lengths.every(length => length === 20001)).toBe(true);
+      });
+
+      it('counts the positions that a key skips in the save response when single instance mode is enabled', async () => {
+        Parse.Cloud.beforeSave('Item', () => {});
+        Parse.Cloud.afterSave('Item', () => {});
+        const objectId = await create({ list: [1, 2, 3] });
+        const before = await stored(objectId);
+        const key = `list.${largestIndex}`;
+        Parse.Object.enableSingleInstance();
+        try {
+          const response = await update(objectId, {
+            [key]: { __op: 'AddRelation', objects: [pointer] },
+          });
+          expect(response.status).toBe(400);
+          expect(response.data).toEqual(tooManyPositions(key));
+          expect(response.elapsed).toBeLessThan(2000);
+        } finally {
+          Parse.Object._clearAllState();
+          Parse.Object.disableSingleInstance();
+        }
+        expect(await stored(objectId)).toEqual(before);
+      });
+
+      it('keeps an object state controller that is set while the save response is handled', async () => {
+        const controllers = [];
+        const response = await updateWithPointerBuilt(() => {
+          controllers.push({ ...original });
+          Parse.CoreManager.setObjectStateController(controllers[controllers.length - 1]);
+        });
+        expect(response.status).toBe(200);
+        expect(controllers.length).toBeGreaterThan(1);
+        expect(Parse.CoreManager.getObjectStateController()).toBe(
+          controllers[controllers.length - 1]
+        );
+      });
+    });
+
+    describe('pointer with a dot notation key', () => {
+      const key = `a.${largestIndex}`;
+
+      // Without a beforeSave trigger, PostgreSQL rejects the key before the write
+      for (const [setup, run] of [
+        ['a beforeSave trigger', it],
+        ['an afterSave trigger', it_only_db('mongo')],
+      ]) {
+        run(
+          `creates an object with such a pointer in time when the class has ${setup}`,
+          async () => {
+            const seen = await setups[setup]();
+            await create({ ptr: pointer });
+            seen.length = 0;
+            const response = await send('POST', '/classes/Item', {
+              ptr: { ...pointer, [key]: null },
+            });
+            expect(response.status).toBe(201);
+            expect(response.elapsed).toBeLessThan(2000);
+            expect(seen.length).toBe(1);
+            expect(seen[0].ptr).toEqual(pointer);
+          }
+        );
+      }
+
+      for (const [name, body] of Object.entries({
+        'in an array operation': { list: { __op: 'Add', objects: [{ ...pointer, [key]: null }] } },
+        'in an array operation that is also a file': {
+          list: {
+            __type: 'File',
+            name: 'file.txt',
+            __op: 'Add',
+            objects: [{ ...pointer, [key]: null }],
+          },
+        },
+        'in an object': { box: { inner: { ...pointer, [key]: null } } },
+        'at a dot notation key': { 'f.p': { ...pointer, [key]: null } },
+        'given as an object': { obj: { ...pointer, __type: 'Object', [key]: null } },
+        'that sets the length of its array': {
+          ptr: { ...pointer, list: [], 'list.length': largestIndex + 1 },
+        },
+        'that has the key in a class name given as an object': {
+          ptr: { ...pointer, className: { className: 'Other', [key]: null } },
+        },
+      })) {
+        it(`creates an object with such a pointer ${name} in time when the class has a beforeSave trigger`, async () => {
+          await create({ list: [], box: {}, f: {}, obj: pointer, ptr: pointer });
+          const longest = [];
+          Parse.Cloud.beforeSave('Item', ({ object }) => {
+            longest.push(longestArray(object));
+          });
+          const response = await send('POST', '/classes/Item', body);
+          expect(response.status).toBe(201);
+          expect(response.elapsed).toBeLessThan(2000);
+          expect(longest.length).toBe(1);
+          expect(longest[0]).toBeLessThan(2);
+        });
+      }
+
+      it('does not set the dot notation key of such a pointer on the object that a beforeSave trigger gets', async () => {
+        const fields = [];
+        Parse.Cloud.beforeSave('Item', ({ object }) => {
+          fields.push(Object.keys(object.get('ptr').attributes));
+        });
+        await send('POST', '/classes/Item', { ptr: { ...pointer, 'a.5': null, 'b.c': 1 } });
+        expect(fields).toEqual([[]]);
+      });
+
+      it('signs up a user with such a pointer as session token in time when the user class has a beforeSave trigger', async () => {
+        await send('POST', '/users', { username: 'other', password: 'password' });
+        const fields = [];
+        Parse.Cloud.beforeSave(Parse.User, ({ object }) => {
+          fields.push(Object.keys(object.get('sessionToken').attributes));
+        });
+        for (const type of ['Pointer', 'Object']) {
+          const response = await send('POST', '/users', {
+            username: `user${type}`,
+            password: 'password',
+            sessionToken: { ...pointer, __type: type, [key]: null },
+          });
+          expect(response.status).toBe(201);
+          expect(response.elapsed).toBeLessThan(2000);
+        }
+        expect(fields).toEqual([[], []]);
+      });
+
+      it('shows the dot notation key of a value that has the type of a pointer and no class name to a beforeSave trigger', async () => {
+        const seen = await setups['a beforeSave trigger']();
+        await send('POST', '/classes/Item', { f: { __type: 'Pointer', 'a.b': 1 } });
+        expect(seen.length).toBe(1);
+        expect(seen[0].f).toEqual({ __type: 'Pointer', 'a.b': 1 });
+      });
+
+      it('shows the other fields of an object that has a dot notation key to a beforeSave trigger', async () => {
+        let name;
+        Parse.Cloud.beforeSave('Item', ({ object }) => {
+          name = object.get('obj').get('name');
+        });
+        await send('POST', '/classes/Item', {
+          obj: { ...pointer, __type: 'Object', name: 'x', [key]: null },
+        });
+        expect(name).toBe('x');
+      });
+    });
+  });
+
+  describe('(GHSA-fh4x-c57g-c79v) GraphQL error response processing', () => {
+    const send = async (body, contentType, headers) => {
+      const start = Date.now();
+      const response = await fetch('http://localhost:8378/graphql', {
+        method: 'POST',
+        headers: {
+          'Content-Type': contentType,
+          'X-Parse-Application-Id': 'test',
+          'X-Parse-Javascript-Key': 'test',
+          ...headers,
+        },
+        body,
+      });
+      const data = await response.json();
+      return { status: response.status, data, elapsed: Date.now() - start };
+    };
+    const sendJson = (query, variables, headers) =>
+      send(JSON.stringify({ query, variables }), 'application/json', headers);
+    // A multipart request accepts a larger operation than a JSON request
+    const sendMultipart = query => {
+      const boundary = 'boundary';
+      const body = [
+        `--${boundary}`,
+        'Content-Disposition: form-data; name="operations"',
+        '',
+        JSON.stringify({ query }),
+        `--${boundary}`,
+        'Content-Disposition: form-data; name="map"',
+        '',
+        '{}',
+        `--${boundary}--`,
+        '',
+      ].join('\r\n');
+      return send(body, `multipart/form-data; boundary=${boundary}`);
+    };
+
+    beforeEach(async () => {
+      await reconfigureServer({ mountGraphQL: true });
+    });
+
+    it('processes a syntax error that repeats the words of a schema suggestion', async () => {
+      const text = 'Did you mean'.repeat(75000);
+      const response = await sendMultipart(`{ "${text}" }`);
+      expect(response.status).toBe(400);
+      const message = response.data.errors[0].message;
+      expect(message.startsWith('Syntax Error: Expected Name, found String "Did you mean')).toBe(true);
+      expect(message.length).toBe(text.length + 45);
+      expect(response.elapsed).toBeLessThan(2000);
+    });
+
+    it('processes many errors of a long operation', async () => {
+      const fields = Array.from({ length: 500 }, (_, i) => `f${i}:node(id:""){id}`).join(' ');
+      const response = await sendMultipart(`{ ${fields} }\n# ${'a '.repeat(450000)}`);
+      expect(response.data.errors.length).toBe(500);
+      expect(response.elapsed).toBeLessThan(2000);
+    });
+
+    it('removes a schema suggestion from an error that contains the words of a suggestion in a variable value', async () => {
+      const query = 'query Find($where: UserWhereInput) { users(where: $where) { count } }';
+      const variables = { where: { 'Did you mean x': {}, usernme: { equalTo: 'x' } } };
+      const unredacted = await sendJson(query, variables, { 'X-Parse-Master-Key': 'test' });
+      expect(unredacted.data.errors.some(error => error.message.includes('"username"'))).toBe(true);
+      const response = await sendJson(query, variables);
+      const messages = response.data.errors.map(error => error.message);
+      expect(messages.length).toBeGreaterThan(0);
+      for (const message of messages) {
+        expect(message).not.toContain('"username"');
+      }
+    });
+  });
+
+  describe('(GHSA-gfrj-3qp2-hw3g) Query formatting variable in a dot notation key', () => {
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+    };
+    const serverURL = 'http://localhost:8378/1';
+    const className = 'GHSAgfrj';
+    const classURL = `${serverURL}/classes/${className}`;
+    // Every form of a formatting variable; $1 is the class name in each query, $9 is out of range
+    const variables = [
+      '$1',
+      '$1^',
+      '$1:raw',
+      '$1~',
+      '$1:name',
+      '$1:alias',
+      '$1#',
+      '$1:value',
+      '$1:json',
+      '$1:csv',
+      '$1:list',
+      '$9',
+    ];
+
+    const getStored = async id => {
+      const response = await request({
+        url: `${classURL}/${id}`,
+        headers: { ...headers, 'X-Parse-Master-Key': 'test' },
+      });
+      return response.data;
+    };
+
+    const signUp = async body => {
+      const response = await request({
+        method: 'POST',
+        url: `${serverURL}/users`,
+        headers,
+        body: JSON.stringify(body),
+      });
+      return response.data;
+    };
+
+    it_only_db('postgres')(
+      'does not execute a stacked statement through a raw variable in a sort key',
+      async () => {
+        const obj = new Parse.Object(className);
+        await obj.save({ name: 'original', data: { key: 'value' } });
+
+        // $3 is the value of the name constraint
+        const payload = `x' ASC; UPDATE "${className}" SET "name" = 'changed' WHERE true; --`;
+        const response = await request({
+          url: classURL,
+          headers,
+          qs: { where: JSON.stringify({ name: payload }), order: 'data.$3:raw' },
+        });
+
+        expect(response.data.results).toEqual([]);
+        expect((await getStored(obj.id)).name).toBe('original');
+      }
+    );
+
+    it_only_db('postgres')(
+      'does not execute a stacked statement through a plain variable in a sort key',
+      async () => {
+        const obj = new Parse.Object(className);
+        await obj.save({ name: 'original', data: { key: 'value' } });
+
+        // A plain variable is written with quotes of its own, which end the surrounding literal
+        const payload = ` IS NULL; UPDATE "${className}" SET "name" = $q$changed$q$ WHERE true; --`;
+        const response = await request({
+          url: classURL,
+          headers,
+          qs: { where: JSON.stringify({ name: payload }), order: 'data.$3' },
+        });
+
+        expect(response.data.results).toEqual([]);
+        expect((await getStored(obj.id)).name).toBe('original');
+      }
+    );
+
+    it_only_db('postgres')(
+      'does not execute a stacked statement through a sort key on a user field added at sign-up',
+      async () => {
+        await signUp({ username: 'victim', password: 'victim-pass-1' });
+        const attacker = await signUp({ username: 'mallory', password: 'mallory-pass-1', zz: {} });
+
+        const payload = `x' ASC; UPDATE "_User" SET "zz" = jsonb_build_object('hashes', (SELECT string_agg("_hashed_password", ' ') FROM "_User")) WHERE "username" = 'mallory'; --`;
+        const response = await request({
+          url: `${serverURL}/users`,
+          headers,
+          qs: { where: JSON.stringify({ username: payload }), order: 'zz.$3:raw' },
+        }).catch(e => e);
+        expect(response.data.results).toEqual([]);
+
+        const me = await request({
+          url: `${serverURL}/users/me`,
+          headers: { ...headers, 'X-Parse-Session-Token': attacker.sessionToken },
+        });
+        expect(me.data.zz).toEqual({});
+      }
+    );
+
+    it_only_db('postgres')(
+      'does not execute a stacked statement through a sort key on the session field createdWith',
+      async () => {
+        const attacker = await signUp({ username: 'mallory', password: 'mallory-pass-1' });
+        const sessionHeaders = { ...headers, 'X-Parse-Session-Token': attacker.sessionToken };
+
+        const payload = `x' ASC; UPDATE "_Session" SET "installationId" = 'changed' WHERE true; --`;
+        const response = await request({
+          url: `${serverURL}/sessions`,
+          headers: sessionHeaders,
+          qs: { where: JSON.stringify({ installationId: payload }), order: 'createdWith.$3:raw' },
+        }).catch(e => e);
+        expect(response.data.results).toEqual([]);
+
+        const me = await request({ url: `${serverURL}/sessions/me`, headers: sessionHeaders });
+        expect(me.data.installationId).toBeUndefined();
+      }
+    );
+
+    it_only_db('postgres')('treats a variable in a sort key as a literal key', async () => {
+      // Without the fix, $1 is replaced by the class name, plain or in double quotes
+      await Parse.Object.saveAll([
+        new Parse.Object(className, { name: 'a', data: { [className]: 1, [`"${className}"`]: 1 } }),
+        new Parse.Object(className, { name: 'b', data: { [className]: 2, [`"${className}"`]: 2 } }),
+      ]);
+
+      for (const variable of variables) {
+        const response = await request({
+          url: classURL,
+          headers,
+          qs: { order: `-data.${variable},name` },
+        }).catch(e => e);
+        expect(response.status).withContext(variable).toBe(200);
+        expect(response.data.results?.map(result => result.name))
+          .withContext(variable)
+          .toEqual(['a', 'b']);
+      }
+    });
+
+    it('orders by a dot notation key', async () => {
+      await Parse.Object.saveAll([
+        new Parse.Object(className, { name: 'a', data: { inner: { rank: 2 } } }),
+        new Parse.Object(className, { name: 'b', data: { inner: { rank: 3 } } }),
+        new Parse.Object(className, { name: 'c', data: { inner: { rank: 1 } } }),
+      ]);
+      const names = async order =>
+        (await request({ url: classURL, headers, qs: { order } })).data.results.map(
+          result => result.name
+        );
+
+      expect(await names('data.inner.rank')).toEqual(['c', 'a', 'b']);
+      expect(await names('-data.inner.rank')).toEqual(['b', 'a', 'c']);
+    });
+
+    it('orders by a dot notation key with selected keys, limit and skip', async () => {
+      await Parse.Object.saveAll([
+        new Parse.Object(className, { name: 'a', data: { rank: 2 } }),
+        new Parse.Object(className, { name: 'b', data: { rank: 3 } }),
+        new Parse.Object(className, { name: 'c', data: { rank: 1 } }),
+      ]);
+
+      const response = await request({
+        url: classURL,
+        headers,
+        qs: { order: '-data.rank,name', keys: 'name', limit: 1, skip: 1 },
+      });
+
+      expect(response.data.results.length).toBe(1);
+      expect(response.data.results[0].name).toBe('a');
+      expect(response.data.results[0].data).toBeUndefined();
+    });
+
+    it_only_db('postgres')(
+      'finds objects near a location with a dot notation sort key and selected keys',
+      async () => {
+        await Parse.Object.saveAll([
+          new Parse.Object(className, {
+            name: 'a',
+            data: { rank: 2 },
+            location: new Parse.GeoPoint(10, 10),
+          }),
+          new Parse.Object(className, {
+            name: 'b',
+            data: { rank: 1 },
+            location: new Parse.GeoPoint(40, 40),
+          }),
+        ]);
+
+        const where = {
+          location: { $nearSphere: { __type: 'GeoPoint', latitude: 10, longitude: 10 } },
+        };
+        const response = await request({
+          url: classURL,
+          headers,
+          qs: { where: JSON.stringify(where), order: 'data.rank', keys: 'name' },
+        });
+
+        expect(response.data.results.map(result => result.name).sort()).toEqual(['a', 'b']);
+        expect(response.data.results[0].data).toBeUndefined();
+      }
+    );
+
+    it_only_db('postgres')(
+      'does not execute a stacked statement through a raw variable in an Increment key',
+      async () => {
+        const obj = new Parse.Object(className);
+        await obj.save({ name: 'original', data: { key: 'value' }, s: '' });
+
+        // $3 is the value of the field s
+        const payload = `a":1}')::jsonb) WHERE false; UPDATE "${className}" SET "name" = 'changed' WHERE true; --`;
+        const response = await request({
+          method: 'PUT',
+          url: `${classURL}/${obj.id}`,
+          headers,
+          body: JSON.stringify({ s: payload, 'data.$3:raw': { __op: 'Increment', amount: 1 } }),
+        }).catch(e => e);
+
+        expect(response.status).toBe(200);
+        expect((await getStored(obj.id)).name).toBe('original');
+      }
+    );
+
+    it_only_db('postgres')(
+      'does not execute a stacked statement through an Increment key on a user field added at sign-up',
+      async () => {
+        await signUp({ username: 'victim', password: 'victim-pass-1' });
+        const attacker = await signUp({
+          username: 'mallory',
+          password: 'mallory-pass-1',
+          zz: {},
+          s: '',
+        });
+        const sessionHeaders = { ...headers, 'X-Parse-Session-Token': attacker.sessionToken };
+
+        // $3 is the value of the field s
+        const payload = `a":1}')::jsonb) WHERE false; UPDATE "_User" SET "s" = (SELECT string_agg("_hashed_password", ' ') FROM "_User") WHERE "username" = 'mallory'; --`;
+        const response = await request({
+          method: 'PUT',
+          url: `${serverURL}/users/${attacker.objectId}`,
+          headers: sessionHeaders,
+          body: JSON.stringify({ s: payload, 'zz.$3:raw': { __op: 'Increment', amount: 1 } }),
+        }).catch(e => e);
+        expect(response.status).toBe(200);
+
+        const me = await request({ url: `${serverURL}/users/me`, headers: sessionHeaders });
+        expect(me.data.s).toBe(payload);
+      }
+    );
+
+    it_only_db('postgres')('treats a variable in an Increment key as a literal key', async () => {
+      for (const variable of variables) {
+        const obj = new Parse.Object(className);
+        await obj.save({ data: { key: 'value' } });
+
+        const response = await request({
+          method: 'PUT',
+          url: `${classURL}/${obj.id}`,
+          headers,
+          body: JSON.stringify({ [`data.${variable}`]: { __op: 'Increment', amount: 1 } }),
+        }).catch(e => e);
+
+        expect(response.status).withContext(variable).toBe(200);
+        expect((await getStored(obj.id)).data)
+          .withContext(variable)
+          .toEqual({ key: 'value', [variable]: 1 });
+      }
+    });
+
+    it('applies several Increment operations, a Delete and a plain value beneath one object field', async () => {
+      const obj = new Parse.Object(className);
+      await obj.save({ data: { a: 1, b: 10, c: 'x', d: 'y' } });
+
+      const response = await request({
+        method: 'PUT',
+        url: `${classURL}/${obj.id}`,
+        headers,
+        body: JSON.stringify({
+          'data.a': { __op: 'Increment', amount: 2 },
+          'data.b': { __op: 'Increment', amount: -3 },
+          'data.c': { __op: 'Delete' },
+          'data.e': 'z',
+        }),
+      });
+
+      expect(response.status).toBe(200);
+      expect((await getStored(obj.id)).data).toEqual({ a: 3, b: 7, d: 'y', e: 'z' });
+    });
+
+    it_only_db('postgres')(
+      'treats a variable in a dot notation constraint key as a literal key',
+      async () => {
+        const obj = new Parse.Object(className);
+        await obj.save({ data: { a: 'b', k: 'k', x: 'x', 5: 5, 6: 6 } });
+        const { database } = Config.get('test');
+        const schema = await (await database.loadSchema()).getOneSchema(className);
+
+        // $2 and $3 are the constraint values; without the fix they replace the variable in the key
+        const cases = [
+          [{ 'data.$2:raw': { $eq: 'k' } }, 0],
+          [{ 'data.$2:raw': { $eq: 5 } }, 0],
+          [{ 'data.$2:raw': { $gt: 'a' } }, 0],
+          [{ 'data.$2:raw': { $gte: 5 } }, 0],
+          [{ 'data.$3:raw': { $ne: 'x' } }, 1],
+          [{ 'data.$3:raw': { $ne: 6 } }, 1],
+        ];
+        for (const [where, count] of cases) {
+          const results = await database.adapter.find(className, schema, where, {});
+          expect(results.length).withContext(JSON.stringify(where)).toBe(count);
+        }
+      }
+    );
+
+    it('matches dot notation constraints with comparison operators', async () => {
+      await Parse.Object.saveAll([
+        new Parse.Object(className, { name: 'a', data: { n: 1, s: 'x', b: true } }),
+        new Parse.Object(className, { name: 'b', data: { n: 2, s: 'y', b: false } }),
+      ]);
+      const names = async where =>
+        (
+          await request({
+            url: classURL,
+            headers,
+            qs: { where: JSON.stringify(where), order: 'name' },
+          })
+        ).data.results.map(result => result.name);
+
+      expect(await names({ 'data.n': { $eq: 2 } })).toEqual(['b']);
+      expect(await names({ 'data.s': { $eq: 'x' } })).toEqual(['a']);
+      expect(await names({ 'data.b': { $eq: true } })).toEqual(['a']);
+      expect(await names({ 'data.n': { $ne: 2 } })).toEqual(['a']);
+      expect(await names({ 'data.s': { $ne: 'x' } })).toEqual(['b']);
+      expect(await names({ 'data.n': { $gt: 1 } })).toEqual(['b']);
+      expect(await names({ 'data.n': { $lte: 1 } })).toEqual(['a']);
+      expect(await names({ 'data.s': { $gte: 'y' } })).toEqual(['b']);
+      expect(await names({ 'data.n': { $gt: 0, $lt: 2 } })).toEqual(['a']);
+    });
+  });
+
+  describe('(GHSA-c9c4-wv4p-p5c4) Text search score in a query without a text search constraint', () => {
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+    };
+    const serverURL = 'http://localhost:8378/1';
+    const className = 'GHSAc9c4';
+    const classURL = `${serverURL}/classes/${className}`;
+    const text = { $text: { $search: { $term: 'coffee' } } };
+    // Score of a field with one and with two matches of the term
+    const oneMatch = 1 / 11;
+    const twoMatches = 1 / 6;
+    // Query values in the order: english, <column>, english, <term>
+    const leadingValues = (column, term) => ({
+      $and: [{ english: { $ne: column } }, { english: { $ne: term } }],
+    });
+
+    const find = ({ where, ...options }, extraHeaders = {}) =>
+      request({
+        url: classURL,
+        headers: { ...headers, ...extraHeaders },
+        qs: { ...options, ...(where && { where: JSON.stringify(where) }) },
+      }).catch(e => e);
+
+    const scoresByTitle = response =>
+      Object.fromEntries(response.data.results.map(result => [result.title, result.score]));
+
+    let objects;
+
+    beforeEach(async () => {
+      const schema = new Parse.Schema(className);
+      schema.addString('title');
+      schema.addString('english');
+      schema.addString('secret');
+      schema.setCLP({
+        find: { '*': true },
+        get: { '*': true },
+        create: { '*': true },
+        update: { '*': true },
+        delete: { '*': true },
+        addField: {},
+        protectedFields: { '*': ['secret'] },
+      });
+      await schema.save();
+      objects = await Parse.Object.saveAll(
+        [
+          new Parse.Object(className, {
+            title: 'coffee shop',
+            english: 'x',
+            secret: 'topsecret value',
+          }),
+          new Parse.Object(className, {
+            title: 'coffee and cream coffee',
+            english: 'x',
+            secret: 'nothing here',
+          }),
+        ],
+        { useMasterKey: true }
+      );
+    });
+
+    it_only_db('postgres')(
+      'does not answer whether a protected field matches a search term',
+      async () => {
+        const matching = await find({
+          where: leadingValues('secret', 'tops:*'),
+          keys: '$score,title',
+        });
+        const notMatching = await find({
+          where: leadingValues('secret', 'zzz:*'),
+          keys: '$score,title',
+        });
+
+        expect(matching.data.results).toBeUndefined();
+        expect(matching.data).toEqual(notMatching.data);
+      }
+    );
+
+    it_only_db('postgres')(
+      'rejects the score without a text search constraint for every auth level',
+      async () => {
+        const user = await request({
+          method: 'POST',
+          url: `${serverURL}/users`,
+          headers,
+          body: JSON.stringify({ username: 'user', password: 'user-pass-1' }),
+        });
+        const levels = {
+          'no session': {},
+          'user session': { 'X-Parse-Session-Token': user.data.sessionToken },
+          'master key': { 'X-Parse-Master-Key': 'test' },
+          'maintenance key': { 'X-Parse-Maintenance-Key': 'testing' },
+        };
+        for (const [level, extraHeaders] of Object.entries(levels)) {
+          const response = await find(
+            { where: leadingValues('secret', 'tops:*'), keys: '$score,title' },
+            extraHeaders
+          );
+          expect(response.status).withContext(level).toBe(400);
+          expect(response.data.code).withContext(level).toBe(Parse.Error.INVALID_QUERY);
+        }
+      }
+    );
+
+    it_only_db('postgres')('rejects the score in a query without constraints', async () => {
+      for (const extraHeaders of [{}, { 'X-Parse-Master-Key': 'test' }]) {
+        const response = await find({ keys: '$score,title' }, extraHeaders);
+        expect(response.status).toBe(400);
+        expect(response.data.code).toBe(Parse.Error.INVALID_QUERY);
+      }
+    });
+
+    it_only_db('postgres')('rejects the score in a get request', async () => {
+      const response = await request({
+        url: `${classURL}/${objects[0].id}`,
+        headers,
+        qs: { keys: '$score,title' },
+      }).catch(e => e);
+      expect(response.status).toBe(400);
+      expect(response.data.code).toBe(Parse.Error.INVALID_QUERY);
+    });
+
+    it_only_db('postgres')(
+      'computes the score from the text search constraint when other values precede it',
+      async () => {
+        const response = await find({
+          where: { ...leadingValues('secret', 'noth:*'), title: text },
+          keys: '$score,title',
+        });
+        const scores = scoresByTitle(response);
+        expect(scores['coffee shop']).toBeCloseTo(oneMatch, 5);
+        expect(scores['coffee and cream coffee']).toBeCloseTo(twoMatches, 5);
+      }
+    );
+
+    it_only_db('postgres')(
+      'computes the score from a text search constraint inside a logical operator',
+      async () => {
+        const response = await find({
+          where: { english: 'x', $or: [{ title: text }, { english: 'none' }] },
+          keys: '$score,title',
+        });
+        const scores = scoresByTitle(response);
+        expect(scores['coffee shop']).toBeCloseTo(oneMatch, 5);
+        expect(scores['coffee and cream coffee']).toBeCloseTo(twoMatches, 5);
+      }
+    );
+
+    it_only_db('postgres')(
+      'computes the score from the first of two text search constraints',
+      async () => {
+        const first = { $text: { $search: { $term: 'x' } } };
+        const cases = [
+          { english: first, title: text },
+          { $and: [{ english: first }, { title: text }] },
+        ];
+        for (const where of cases) {
+          const context = JSON.stringify(where);
+          const scores = scoresByTitle(await find({ where, keys: '$score,title' }));
+          expect(scores['coffee shop']).withContext(context).toBeCloseTo(oneMatch, 5);
+          expect(scores['coffee and cream coffee']).withContext(context).toBeCloseTo(oneMatch, 5);
+        }
+      }
+    );
+
+    it('returns the score when another constraint precedes the text search constraint', async () => {
+      const response = await find({
+        where: { english: 'x', title: text },
+        keys: '$score,title',
+        order: '$score',
+      });
+      const results = response.data.results;
+      expect(results.map(result => result.title)).toEqual([
+        'coffee and cream coffee',
+        'coffee shop',
+      ]);
+      expect(results[0].score).toBeGreaterThan(results[1].score);
+      expect(results[1].score).toBeGreaterThan(0);
+    });
+  });
+
+  describe('(GHSA-cv64-vhp5-qhhv) Text search on a class whose text index covers a protected field', () => {
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+    };
+    const masterKey = { 'X-Parse-Master-Key': 'test' };
+    const className = 'TextSearchNote';
+    const text = term => ({ $text: { $search: { $term: term } } });
+
+    const find = (where, extraHeaders = {}) =>
+      request({
+        url: `http://localhost:8378/1/classes/${className}`,
+        headers: { ...headers, ...extraHeaders },
+        qs: { where: JSON.stringify(where) },
+      }).catch(e => e);
+
+    const titles = response => response.data.results.map(result => result.title).sort();
+
+    beforeEach(async () => {
+      await reconfigureServer({ requestComplexity: { allowTextSearch: false } });
+      const schema = new Parse.Schema(className);
+      schema.addString('title');
+      schema.addString('secret');
+      schema.setCLP({
+        find: { '*': true },
+        get: { '*': true },
+        count: { '*': true },
+        create: { '*': true },
+        update: { '*': true },
+        delete: { '*': true },
+        addField: {},
+        protectedFields: { '*': ['secret'] },
+      });
+      await schema.save();
+      await Parse.Object.saveAll(
+        [
+          new Parse.Object(className, { title: 'coffee shop', secret: 'topsecret value' }),
+          new Parse.Object(className, { title: 'tea house', secret: 'nothing here' }),
+        ],
+        { useMasterKey: true }
+      );
+    });
+
+    afterEach(async () => {
+      // Indexes remain after the data cleanup between specs
+      if (process.env.PARSE_SERVER_TEST_DB !== 'postgres') {
+        await databaseAdapter.dropAllIndexes(className);
+      }
+    });
+
+    it('rejects a text search without the master key when text search is disabled', async () => {
+      // On MongoDB, the first text search on a class creates its text index on the named field
+      const master = await find({ secret: text('topsecret') }, masterKey);
+      expect(titles(master)).toEqual(['coffee shop']);
+      const response = await find({ title: text('topsecret') });
+      expect(response.status).toBe(400);
+      expect(response.data).toEqual({
+        code: Parse.Error.INVALID_QUERY,
+        error: '$text operator is not allowed',
+      });
+    });
+
+    it('rejects a text search through the GraphQL API without the master key when text search is disabled', async () => {
+      await reconfigureServer({
+        mountGraphQL: true,
+        requestComplexity: { allowTextSearch: false },
+      });
+      const response = await fetch('http://localhost:8378/graphql', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Parse-Application-Id': 'test',
+          'X-Parse-Javascript-Key': 'test',
+        },
+        body: JSON.stringify({
+          query:
+            '{ textSearchNotes(where: { title: { text: { search: { term: "topsecret" } } } }) { edges { node { title } } } }',
+        }),
+      });
+      const body = await response.json();
+      expect(body.errors?.[0]?.extensions?.code).toBe(Parse.Error.INVALID_QUERY);
+      expect(body.errors?.[0]?.message).toBe('$text operator is not allowed');
+    });
+
+    it('allows a text search with the master key when text search is disabled', async () => {
+      const response = await find({ secret: text('topsecret') }, masterKey);
+      expect(titles(response)).toEqual(['coffee shop']);
+    });
+  });
+
+  describe('(GHSA-hrfm-2v4w-m3p6) LiveQuery subscription with the session of another user than its connection', () => {
+    const { sleep } = require('../lib/TestUtils');
+    const { ParseLiveQueryServer } = require('../lib/LiveQuery/ParseLiveQueryServer');
+    const restHeaders = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+      'Content-Type': 'application/json',
+    };
+    const masterHeaders = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-Master-Key': 'test',
+      'Content-Type': 'application/json',
+    };
+    const pointer = objectId => ({ __type: 'Pointer', className: '_User', objectId });
+    let clients;
+    let sockets;
+
+    beforeEach(async () => {
+      clients = [];
+      sockets = [];
+      Parse.CoreManager.getLiveQueryController().setDefaultLiveQueryClient(null);
+      await reconfigureServer({
+        liveQuery: { classNames: ['SharedDocument', 'Account', 'Assignment'] },
+        startLiveQueryServer: true,
+        verbose: false,
+        silent: true,
+      });
+    });
+
+    afterEach(async () => {
+      await Promise.all(clients.map(client => client.close()));
+      for (const socket of sockets) {
+        if (socket.readyState !== ws.CLOSED) {
+          await new Promise(resolve => {
+            socket.once('close', resolve);
+            socket.close();
+          });
+        }
+      }
+    });
+
+    const until = async condition => {
+      for (let i = 0; !condition(); i++) {
+        if (i === 500) {
+          throw new Error('Timed out');
+        }
+        await sleep(10);
+      }
+    };
+
+    // Waits for an event of the subscription, then for events that the server sends late
+    const sent = async events => {
+      await until(() => events.length > 0);
+      await sleep(500);
+    };
+
+    async function signUp(username) {
+      const response = await request({
+        method: 'POST',
+        url: `${Parse.serverURL}/users`,
+        headers: restHeaders,
+        body: { username, password: 'password' },
+      });
+      return { id: response.data.objectId, sessionToken: response.data.sessionToken };
+    }
+
+    async function createClass(className, fields, classLevelPermissions) {
+      await request({
+        method: 'POST',
+        url: `${Parse.serverURL}/schemas/${className}`,
+        headers: masterHeaders,
+        body: { className, fields, classLevelPermissions },
+      });
+    }
+
+    async function save(className, objectId, body) {
+      const response = await request({
+        method: objectId ? 'PUT' : 'POST',
+        url: `${Parse.serverURL}/classes/${className}${objectId ? `/${objectId}` : ''}`,
+        headers: masterHeaders,
+        body,
+      });
+      return objectId || response.data.objectId;
+    }
+
+    async function getError(className, objectId, sessionToken) {
+      const response = await request({
+        url: `${Parse.serverURL}/classes/${className}/${objectId}`,
+        headers: { ...restHeaders, 'X-Parse-Session-Token': sessionToken },
+      }).catch(error => error);
+      return response.data.code;
+    }
+
+    // Connects with `connectToken` and subscribes with `subscribeToken`; resolves with
+    // the events of the subscription
+    async function subscribe(className, { connectToken, subscribeToken, where = {} } = {}) {
+      const client = new Parse.LiveQueryClient({
+        applicationId: Parse.applicationId,
+        serverURL: 'ws://localhost:8378',
+        javascriptKey: 'test',
+        sessionToken: connectToken,
+      });
+      clients.push(client);
+      client.open();
+      const query = new Parse.Query(className);
+      query.withJSON({ where });
+      const subscription = client.subscribe(query, subscribeToken);
+      const events = [];
+      for (const event of ['create', 'enter', 'update', 'leave', 'delete']) {
+        // The second argument is the original object if the event has one
+        subscription.on(event, (object, original) =>
+          events.push({
+            event,
+            object: object.toJSON(),
+            original: original instanceof Parse.Object ? original.toJSON() : undefined,
+          })
+        );
+      }
+      await subscription.subscribePromise;
+      return events;
+    }
+
+    // Opens a socket that sends each frame as given and connects with `connectToken`
+    async function openSocket(connectToken) {
+      const socket = new ws('ws://localhost:8378/1');
+      sockets.push(socket);
+      const messages = [];
+      socket.on('message', data => messages.push(JSON.parse(data.toString())));
+      await new Promise((resolve, reject) => {
+        socket.on('open', resolve);
+        socket.on('error', reject);
+      });
+      const send = frame => socket.send(JSON.stringify(frame));
+      send({ op: 'connect', applicationId: Parse.applicationId, sessionToken: connectToken });
+      await until(() => messages.some(({ op }) => op === 'connected'));
+      // The answers of the server to the subscriptions with the request ID
+      const responses = requestId =>
+        messages.filter(
+          message => message.requestId === requestId && ['subscribed', 'error'].includes(message.op)
+        );
+      const events = () =>
+        messages.filter(({ op }) => ['create', 'enter', 'update', 'leave', 'delete'].includes(op));
+      return { socket, messages, send, responses, events };
+    }
+
+    // Alice may read the document by its ACL but not by the class-level permissions, Bob
+    // by the class-level permissions but not by its ACL, Carol by both
+    async function setupDocument() {
+      const alice = await signUp('alice');
+      const bob = await signUp('bob');
+      const carol = await signUp('carol');
+      const readers = { [bob.id]: true, [carol.id]: true };
+      await createClass(
+        'SharedDocument',
+        { title: { type: 'String' } },
+        {
+          find: readers,
+          get: readers,
+          count: {},
+          create: {},
+          update: {},
+          delete: {},
+          addField: {},
+          protectedFields: { '*': [] },
+        }
+      );
+      const objectId = await save('SharedDocument', null, {
+        title: 'draft',
+        ACL: { [alice.id]: { read: true }, [carol.id]: { read: true } },
+      });
+      return { alice, bob, carol, objectId };
+    }
+
+    // The owner may read the account but not its balance, the auditor may read the balance
+    // of an account but not this account
+    async function setupAccount() {
+      const owner = await signUp('owner');
+      const auditor = await signUp('auditor');
+      await createClass(
+        'Account',
+        { balance: { type: 'Number' }, note: { type: 'String' } },
+        {
+          find: { '*': true },
+          get: { '*': true },
+          count: { '*': true },
+          create: {},
+          update: {},
+          delete: {},
+          addField: {},
+          protectedFields: { '*': ['balance'], [auditor.id]: [] },
+        }
+      );
+      const objectId = await save('Account', null, {
+        balance: 5000,
+        note: 'a',
+        ACL: { [owner.id]: { read: true } },
+      });
+      return { owner, auditor, objectId };
+    }
+
+    it('does not combine the ACL access of the connection user with the class-level access of the subscription user', async () => {
+      const { alice, bob, carol, objectId } = await setupDocument();
+      expect(await getError('SharedDocument', objectId, alice.sessionToken)).toBe(
+        Parse.Error.OPERATION_FORBIDDEN
+      );
+      expect(await getError('SharedDocument', objectId, bob.sessionToken)).toBe(
+        Parse.Error.OBJECT_NOT_FOUND
+      );
+      const mixed = await subscribe('SharedDocument', {
+        connectToken: alice.sessionToken,
+        subscribeToken: bob.sessionToken,
+      });
+      const control = await subscribe('SharedDocument', {
+        connectToken: carol.sessionToken,
+        subscribeToken: carol.sessionToken,
+      });
+      await save('SharedDocument', objectId, { title: 'final' });
+      await sent(control);
+      expect(control.map(({ event }) => event)).toEqual(['update']);
+      expect(mixed).toEqual([]);
+    });
+
+    it('does not send a delete by combining the ACL access of the connection user with the class-level access of the subscription user', async () => {
+      const { alice, bob, carol, objectId } = await setupDocument();
+      const mixed = await subscribe('SharedDocument', {
+        connectToken: alice.sessionToken,
+        subscribeToken: bob.sessionToken,
+      });
+      const control = await subscribe('SharedDocument', {
+        connectToken: carol.sessionToken,
+        subscribeToken: carol.sessionToken,
+      });
+      await request({
+        method: 'DELETE',
+        url: `${Parse.serverURL}/classes/SharedDocument/${objectId}`,
+        headers: masterHeaders,
+      });
+      await sent(control);
+      expect(control.map(({ event }) => event)).toEqual(['delete']);
+      expect(mixed).toEqual([]);
+    });
+
+    it('does not combine the ACL access of the connection user with the pointer permission of the subscription user', async () => {
+      const alice = await signUp('alice');
+      const bob = await signUp('bob');
+      const carol = await signUp('carol');
+      await createClass(
+        'Assignment',
+        { title: { type: 'String' }, assignees: { type: 'Array' } },
+        {
+          find: {},
+          get: {},
+          count: {},
+          create: {},
+          update: {},
+          delete: {},
+          addField: {},
+          readUserFields: ['assignees'],
+          protectedFields: { '*': [] },
+        }
+      );
+      const objectId = await save('Assignment', null, {
+        title: 'draft',
+        assignees: [pointer(bob.id), pointer(carol.id)],
+        ACL: { [alice.id]: { read: true }, [carol.id]: { read: true } },
+      });
+      const mixed = await subscribe('Assignment', {
+        connectToken: alice.sessionToken,
+        subscribeToken: bob.sessionToken,
+      });
+      const control = await subscribe('Assignment', {
+        connectToken: carol.sessionToken,
+        subscribeToken: carol.sessionToken,
+      });
+      await save('Assignment', objectId, { title: 'final' });
+      await sent(control);
+      expect(control.map(({ event }) => event)).toEqual(['update']);
+      expect(mixed).toEqual([]);
+    });
+
+    it('does not send a protected field by combining the ACL access of the connection user with the field access of the subscription user', async () => {
+      const { owner, auditor, objectId } = await setupAccount();
+      const mixed = await subscribe('Account', {
+        connectToken: owner.sessionToken,
+        subscribeToken: auditor.sessionToken,
+      });
+      const control = await subscribe('Account', {
+        connectToken: owner.sessionToken,
+        subscribeToken: owner.sessionToken,
+      });
+      await save('Account', objectId, { note: 'b' });
+      await sent(control);
+      expect(control.map(({ event, object }) => [event, object.note, object.balance])).toEqual([
+        ['update', 'b', undefined],
+      ]);
+      expect(mixed).toEqual([]);
+    });
+
+    it('does not match a constraint on a protected field by combining the ACL access of the connection user with the field access of the subscription user', async () => {
+      const { owner, auditor, objectId } = await setupAccount();
+      const mixed = await subscribe('Account', {
+        connectToken: owner.sessionToken,
+        subscribeToken: auditor.sessionToken,
+        where: { balance: { $gt: 1000 } },
+      });
+      const control = await subscribe('Account', {
+        connectToken: owner.sessionToken,
+        subscribeToken: owner.sessionToken,
+      });
+      await save('Account', objectId, { note: 'b' });
+      await sent(control);
+      expect(mixed).toEqual([]);
+    });
+
+    // On a connection of the owner, replaces a subscription with the auditor's session by one
+    // without a session token that constrains the balance; resolves with the server's answer
+    async function replaceSubscription(owner, auditor) {
+      const { send, responses } = await openSocket(owner.sessionToken);
+      send({
+        op: 'subscribe',
+        requestId: 1,
+        query: { className: 'Account', where: {} },
+        sessionToken: auditor.sessionToken,
+      });
+      await until(() => responses(1).length === 1);
+      expect(responses(1)[0].op).toBe('subscribed');
+      send({
+        op: 'subscribe',
+        requestId: 1,
+        query: { className: 'Account', where: { balance: { $gt: 1000 } } },
+      });
+      await until(() => responses(1).length === 2);
+      return responses(1)[1];
+    }
+
+    const permissionDenied = jasmine.objectContaining({
+      op: 'error',
+      code: Parse.Error.OPERATION_FORBIDDEN,
+      error: 'Permission denied',
+    });
+
+    it('validates a subscription that replaces another one and carries no session token with the session of the connection', async () => {
+      const { owner, auditor } = await setupAccount();
+      expect(await replaceSubscription(owner, auditor)).toEqual(permissionDenied);
+    });
+
+    it('validates a subscription that replaces another one and carries no session token with the session of the connection when the class has a beforeSubscribe trigger', async () => {
+      const { owner, auditor } = await setupAccount();
+      const users = [];
+      Parse.Cloud.beforeSubscribe('Account', ({ user }) => {
+        users.push(user?.id);
+      });
+      expect(await replaceSubscription(owner, auditor)).toEqual(permissionDenied);
+      expect(users).toEqual([auditor.id, owner.id]);
+    });
+
+    it('does not send an object that only the connection user may read to a subscription with an invalid session token', async () => {
+      const { owner, objectId } = await setupAccount();
+      const invalid = await subscribe('Account', {
+        connectToken: owner.sessionToken,
+        subscribeToken: 'r:invalid',
+      });
+      const control = await subscribe('Account', {
+        connectToken: owner.sessionToken,
+        subscribeToken: owner.sessionToken,
+      });
+      await save('Account', objectId, { note: 'b' });
+      await sent(control);
+      expect(invalid).toEqual([]);
+    });
+
+    it('sends an object that the subscription user may read to a subscription on a connection of another user', async () => {
+      const { alice, bob } = await setupDocument();
+      const objectId = await save('SharedDocument', null, {
+        title: 'draft',
+        ACL: { [bob.id]: { read: true } },
+      });
+      const mixed = await subscribe('SharedDocument', {
+        connectToken: alice.sessionToken,
+        subscribeToken: bob.sessionToken,
+      });
+      await save('SharedDocument', objectId, { title: 'final' });
+      await sent(mixed);
+      expect(mixed.map(({ event, object }) => [event, object.title])).toEqual([
+        ['update', 'final'],
+      ]);
+    });
+
+    it('sends an object that the connection user may read to a subscription without a session token', async () => {
+      const { carol, objectId } = await setupDocument();
+      const events = await subscribe('SharedDocument', { connectToken: carol.sessionToken });
+      await save('SharedDocument', objectId, { title: 'final' });
+      await sent(events);
+      expect(events.map(({ event, object }) => [event, object.title])).toEqual([
+        ['update', 'final'],
+      ]);
+    });
+
+    it('passes the session that a subscription is checked with to an afterLiveQueryEvent trigger', async () => {
+      const { alice, bob } = await setupDocument();
+      const objectId = await save('SharedDocument', null, {
+        title: 'draft',
+        ACL: { [bob.id]: { read: true } },
+      });
+      const triggered = [];
+      Parse.Cloud.afterLiveQueryEvent('SharedDocument', ({ event, sessionToken, user }) => {
+        triggered.push({ event, sessionToken, user: user?.id });
+      });
+      const mixed = await subscribe('SharedDocument', {
+        connectToken: alice.sessionToken,
+        subscribeToken: bob.sessionToken,
+      });
+      const withoutToken = await subscribe('SharedDocument', { connectToken: bob.sessionToken });
+      await save('SharedDocument', objectId, { title: 'final' });
+      await until(() => mixed.length === 1 && withoutToken.length === 1);
+      await request({
+        method: 'DELETE',
+        url: `${Parse.serverURL}/classes/SharedDocument/${objectId}`,
+        headers: masterHeaders,
+      });
+      await until(() => mixed.length === 2 && withoutToken.length === 2);
+      await sleep(500);
+      const bobSession = { sessionToken: bob.sessionToken, user: bob.id };
+      expect(triggered).toEqual([
+        { event: 'update', ...bobSession },
+        { event: 'update', ...bobSession },
+        { event: 'delete', ...bobSession },
+        { event: 'delete', ...bobSession },
+      ]);
+    });
+
+    it('does not send the state that only the connection user may read in a leave or an enter event', async () => {
+      const { alice, bob } = await setupDocument();
+      const leaving = await save('SharedDocument', null, {
+        title: 'draft',
+        ACL: { [bob.id]: { read: true } },
+      });
+      const entering = await save('SharedDocument', null, {
+        title: 'draft',
+        ACL: { [alice.id]: { read: true } },
+      });
+      const leave = await subscribe('SharedDocument', {
+        connectToken: alice.sessionToken,
+        subscribeToken: bob.sessionToken,
+        where: { objectId: leaving, title: 'draft' },
+      });
+      const enter = await subscribe('SharedDocument', {
+        connectToken: alice.sessionToken,
+        subscribeToken: bob.sessionToken,
+        where: { objectId: entering, title: 'final' },
+      });
+      await save('SharedDocument', leaving, {
+        title: 'final',
+        ACL: { [alice.id]: { read: true } },
+      });
+      await save('SharedDocument', entering, { title: 'final', ACL: { [bob.id]: { read: true } } });
+      await sent(leave);
+      await sent(enter);
+      expect(leave.map(({ event, object }) => [event, object.title])).toEqual([['leave', 'draft']]);
+      expect(enter.map(({ event, object, original }) => [event, object.title, original])).toEqual([
+        ['enter', 'final', undefined],
+      ]);
+    });
+
+    const update = objectId => save('Account', objectId, { note: 'b' });
+    const destroy = objectId =>
+      request({
+        method: 'DELETE',
+        url: `${Parse.serverURL}/classes/Account/${objectId}`,
+        headers: masterHeaders,
+      });
+
+    // Holds the event of `action` in the afterLiveQueryEvent trigger or after its ACL check,
+    // replaces the owner's subscription by one with the auditor's session meanwhile, and
+    // resolves with what the socket and the trigger received
+    async function replaceSubscriptionDuringEvent(action, { hold, triggerError } = {}) {
+      const { owner, auditor, objectId } = await setupAccount();
+      let release;
+      const released = new Promise(resolve => (release = resolve));
+      let held = false;
+      const triggered = [];
+      Parse.Cloud.afterLiveQueryEvent('Account', async ({ user, sessionToken }) => {
+        triggered.push({ user: user?.id, sessionToken });
+        if (hold === 'trigger') {
+          held = true;
+          await released;
+        }
+        if (triggerError) {
+          throw new Parse.Error(Parse.Error.SCRIPT_FAILED, triggerError);
+        }
+      });
+      if (hold === 'acl') {
+        const matchesACL = ParseLiveQueryServer.prototype._matchesACL;
+        spyOn(ParseLiveQueryServer.prototype, '_matchesACL').and.callFake(async function (...args) {
+          const matches = await matchesACL.apply(this, args);
+          held = true;
+          await released;
+          return matches;
+        });
+      }
+      const { messages, send, responses, events } = await openSocket(owner.sessionToken);
+      const query = { className: 'Account', where: { objectId } };
+      send({ op: 'subscribe', requestId: 1, query, sessionToken: owner.sessionToken });
+      await until(() => responses(1).length === 1);
+      await action(objectId);
+      await until(() => held);
+      send({ op: 'subscribe', requestId: 1, query, sessionToken: auditor.sessionToken });
+      await until(() => responses(1).length === 2);
+      expect(responses(1).map(({ op }) => op)).toEqual(['subscribed', 'subscribed']);
+      release();
+      await sleep(500);
+      const errors = messages.filter(({ op }) => op === 'error');
+      return { owner, events: events(), errors, triggered };
+    }
+
+    for (const [event, action] of [
+      ['update', update],
+      ['delete', destroy],
+    ]) {
+      it(`does not send ${event === 'update' ? 'an update' : 'a delete'} that was checked with a subscription that the client replaced in the meantime`, async () => {
+        const { owner, events, errors, triggered } = await replaceSubscriptionDuringEvent(action, {
+          hold: 'trigger',
+        });
+        expect(events).toEqual([]);
+        expect(errors).toEqual([]);
+        expect(triggered).toEqual([{ user: owner.id, sessionToken: owner.sessionToken }]);
+      });
+
+      it(`does not run the afterLiveQueryEvent trigger for ${event === 'update' ? 'an update' : 'a delete'} whose subscription the client replaced after it was checked`, async () => {
+        const { events, errors, triggered } = await replaceSubscriptionDuringEvent(action, {
+          hold: 'acl',
+        });
+        expect(triggered).toEqual([]);
+        expect(events).toEqual([]);
+        expect(errors).toEqual([]);
+      });
+
+      it(`does not send the error of ${event === 'update' ? 'an update' : 'a delete'} whose subscription the client replaced in the meantime`, async () => {
+        const { events, errors } = await replaceSubscriptionDuringEvent(action, {
+          hold: 'trigger',
+          triggerError: 'trigger failed',
+        });
+        expect(events).toEqual([]);
+        expect(errors).toEqual([]);
+      });
+
+      it(`sends the error of ${event === 'update' ? 'an update' : 'a delete'} to a subscription that the client did not replace`, async () => {
+        const { owner, objectId } = await setupAccount();
+        Parse.Cloud.afterLiveQueryEvent('Account', () => {
+          throw new Parse.Error(Parse.Error.SCRIPT_FAILED, 'trigger failed');
+        });
+        const { messages, send, responses } = await openSocket(owner.sessionToken);
+        const query = { className: 'Account', where: { objectId } };
+        send({ op: 'subscribe', requestId: 1, query, sessionToken: owner.sessionToken });
+        await until(() => responses(1).length === 1);
+        await action(objectId);
+        await until(() => messages.some(({ op }) => op === 'error'));
+        expect(messages.filter(({ op }) => op === 'error')).toEqual([
+          jasmine.objectContaining({
+            code: Parse.Error.SCRIPT_FAILED,
+            error: 'trigger failed',
+            requestId: 1,
+          }),
+        ]);
+      });
+    }
+
+    it('keeps a subscription with the client it was validated for when the socket connects again before the subscription is registered', async () => {
+      const { owner, auditor, objectId } = await setupAccount();
+      const auditorObjectId = await save('Account', null, {
+        balance: 5000,
+        note: 'a',
+        ACL: { [auditor.id]: { read: true } },
+      });
+      const { socket, messages, send, responses, events } = await openSocket(auditor.sessionToken);
+      // One write, so that the server reads the second connect frame before it registers the
+      // first subscription (ws dispatches the frames of one read synchronously)
+      socket._socket.cork();
+      send({
+        op: 'subscribe',
+        requestId: 1,
+        query: { className: 'Account', where: { balance: { $gt: 1000 } } },
+        sessionToken: auditor.sessionToken,
+      });
+      send({ op: 'connect', applicationId: Parse.applicationId, sessionToken: owner.sessionToken });
+      send({
+        op: 'subscribe',
+        requestId: 1,
+        query: { className: 'Account', where: { objectId: 'none' } },
+        sessionToken: owner.sessionToken,
+      });
+      process.nextTick(() => socket._socket.uncork());
+      await until(
+        () =>
+          responses(1).length === 2 && messages.filter(({ op }) => op === 'connected').length === 2
+      );
+      // The connect frame was handled before the first subscription was registered
+      expect(messages.map(({ op }) => op)).toEqual([
+        'connected',
+        'connected',
+        'subscribed',
+        'subscribed',
+      ]);
+      const ownerControl = await subscribe('Account', {
+        connectToken: owner.sessionToken,
+        subscribeToken: owner.sessionToken,
+        where: { objectId },
+      });
+      const auditorControl = await subscribe('Account', {
+        connectToken: auditor.sessionToken,
+        subscribeToken: auditor.sessionToken,
+        where: { objectId: auditorObjectId },
+      });
+      await save('Account', objectId, { note: 'b' });
+      await save('Account', auditorObjectId, { note: 'b' });
+      await sent(ownerControl);
+      await sent(auditorControl);
+      expect(
+        events().map(({ op, requestId, object }) => [
+          op,
+          requestId,
+          object.objectId,
+          object.balance,
+        ])
+      ).toEqual([['update', 1, auditorObjectId, 5000]]);
+    });
+
+    it('removes a replaced subscription from the client it was validated for when the socket connects again before the replacement is registered', async () => {
+      const { owner, auditor, objectId } = await setupAccount();
+      const { socket, messages, send, responses, events } = await openSocket(auditor.sessionToken);
+      send({
+        op: 'subscribe',
+        requestId: 1,
+        query: { className: 'Account', where: { balance: { $gt: 1000 } } },
+        sessionToken: auditor.sessionToken,
+      });
+      await until(() => responses(1).length === 1);
+      // One write, so that the server reads the connect frame before it replaces the subscription
+      // (ws dispatches the frames of one read synchronously)
+      socket._socket.cork();
+      send({
+        op: 'subscribe',
+        requestId: 1,
+        query: { className: 'Account', where: { objectId: 'none' } },
+        sessionToken: owner.sessionToken,
+      });
+      send({ op: 'connect', applicationId: Parse.applicationId, sessionToken: owner.sessionToken });
+      process.nextTick(() => socket._socket.uncork());
+      await until(
+        () =>
+          responses(1).length === 2 && messages.filter(({ op }) => op === 'connected').length === 2
+      );
+      // The connect frame was handled before the replacement was registered
+      expect(messages.map(({ op }) => op)).toEqual([
+        'connected',
+        'subscribed',
+        'connected',
+        'subscribed',
+      ]);
+      const control = await subscribe('Account', {
+        connectToken: owner.sessionToken,
+        subscribeToken: owner.sessionToken,
+        where: { objectId },
+      });
+      await save('Account', objectId, { note: 'b' });
+      await sent(control);
+      expect(events()).toEqual([]);
+    });
+  });
+
+  describe('(GHSA-4wfc-c375-r84h) Query with long lists of keys and excluded keys', () => {
+    const headers = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+      'Content-Type': 'application/json',
+    };
+    // Comma-separated list of the given number of field names with a prefix
+    const names = (prefix, count) =>
+      Array.from({ length: count }, (_, i) => `${prefix}${i}`).join(',');
+    const keys = `a,b,${names('k', 60000)}`;
+    // Excludes the selected names again, so that the database query selects only a few fields
+    const excludeKeys = `b,${names('x', 60000)},${names('k', 60000)}`;
+    const query = async (path, options) => {
+      const start = Date.now();
+      const response = await request({
+        method: 'POST',
+        url: `${Parse.serverURL}${path}`,
+        headers,
+        body: JSON.stringify({ _method: 'GET', ...options }),
+      }).catch(e => e);
+      return { status: response.status, data: response.data, elapsed: Date.now() - start };
+    };
+    let objectId;
+
+    // Creates the class, so that the time of its creation does not count
+    beforeEach(async () => {
+      objectId = (await new Parse.Object('Item', { a: 1, b: 2, c: 3 }).save()).id;
+    });
+
+    it('finds objects with long lists of keys and excluded keys in time', async () => {
+      const response = await query('/classes/Item', { keys, excludeKeys });
+      expect(response.status).toBe(200);
+      expect(response.elapsed).toBeLessThan(2000);
+      expect(response.data.results.length).toBe(1);
+      const [result] = response.data.results;
+      expect(result.a).toBe(1);
+      expect(result.b).toBeUndefined();
+      expect(result.c).toBeUndefined();
+    });
+
+    it('gets an object with long lists of keys and excluded keys in time', async () => {
+      const response = await query(`/classes/Item/${objectId}`, { keys, excludeKeys });
+      expect(response.status).toBe(200);
+      expect(response.elapsed).toBeLessThan(2000);
+      expect(response.data.a).toBe(1);
+      expect(response.data.b).toBeUndefined();
+      expect(response.data.c).toBeUndefined();
+    });
+
+    it('rejects a find with long lists of keys and excluded keys in time when clients cannot query the class', async () => {
+      const schema = new Parse.Schema('Locked');
+      schema.setCLP({ find: {} });
+      await schema.save();
+      const response = await query('/classes/Locked', { keys, excludeKeys });
+      expect(response.data.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
+      expect(response.elapsed).toBeLessThan(2000);
+    });
+
+    it('excludes keys from the fields of the class when no keys are selected', async () => {
+      const response = await query('/classes/Item', { excludeKeys });
+      expect(response.status).toBe(200);
+      const [result] = response.data.results;
+      expect(result.a).toBe(1);
+      expect(result.b).toBeUndefined();
+      expect(result.c).toBe(3);
+    });
+  });
+
+  describe('(GHSA-fv98-rggw-35qc) LiveQuery subscription with a typed value in a query condition', () => {
+    const { matchesQuery } = require('../lib/LiveQuery/QueryTools');
+    // Adds the given number of keys to an object
+    const withKeys = (object, count) => {
+      for (let i = 0; i < count; i++) {
+        object[`k${i}`] = i;
+      }
+      return object;
+    };
+    const timedMatch = (object, query) => {
+      const start = Date.now();
+      const matches = matchesQuery(object, query);
+      return { matches, elapsed: Date.now() - start };
+    };
+
+    it('matches a typed constraint with many keys against a large array field in time', () => {
+      const constraint = withKeys({ __type: 'Custom' }, 10000);
+      const values = Array.from({ length: 10000 }, () => ({}));
+      const other = timedMatch({ list: values }, { list: constraint });
+      const matching = timedMatch(
+        { list: [...values, withKeys({ __type: 'Custom' }, 10000)] },
+        { list: constraint }
+      );
+      expect(other.matches).toBe(false);
+      expect(matching.matches).toBe(true);
+      expect(other.elapsed + matching.elapsed).toBeLessThan(1000);
+    });
+
+    it('matches a typed constraint with a large nested object against a large array field in time', () => {
+      const constraint = { __type: 'Custom', nested: withKeys({}, 10000) };
+      const values = Array.from({ length: 10000 }, () => ({ nested: {}, other: 1 }));
+      const other = timedMatch({ list: values }, { list: constraint });
+      const matching = timedMatch(
+        { list: [...values, { __type: 'Custom', nested: withKeys({}, 10000) }] },
+        { list: constraint }
+      );
+      expect(other.matches).toBe(false);
+      expect(matching.matches).toBe(true);
+      expect(other.elapsed + matching.elapsed).toBeLessThan(1000);
+    });
+
+    it('matches a typed constraint with a large object in an array against a large array field in time', () => {
+      const constraint = { __type: 'Custom', items: [withKeys({}, 10000)] };
+      const values = Array.from({ length: 10000 }, () => ({ __type: 'Custom', items: [{}] }));
+      const other = timedMatch({ list: values }, { list: constraint });
+      const matching = timedMatch(
+        { list: [...values, { __type: 'Custom', items: [withKeys({}, 10000)] }] },
+        { list: constraint }
+      );
+      expect(other.matches).toBe(false);
+      expect(matching.matches).toBe(true);
+      expect(other.elapsed + matching.elapsed).toBeLessThan(1000);
+    });
+
+    it('matches a typed object constraint with many fields against a large array field in time', () => {
+      const constraint = withKeys({ __type: 'Object', className: 'Item', objectId: 'a' }, 8000);
+      const values = Array.from({ length: 8000 }, () => ({
+        attributes: {},
+        className: 'Item',
+        id: 'a',
+      }));
+      const result = timedMatch({ list: values }, { list: constraint });
+      expect(result.matches).toBe(false);
+      expect(result.elapsed).toBeLessThan(1000);
+    });
+
+    describe('LiveQuery', () => {
+      const { sleep } = require('../lib/TestUtils');
+      const operationError = jasmine.objectContaining({
+        code: Parse.Error.INVALID_QUERY,
+        message: 'Invalid query condition: __op is not allowed',
+      });
+      let clients;
+      let sockets;
+
+      beforeEach(async () => {
+        clients = [];
+        sockets = [];
+        Parse.CoreManager.getLiveQueryController().setDefaultLiveQueryClient(null);
+        await reconfigureServer({
+          liveQuery: { classNames: ['Item'] },
+          startLiveQueryServer: true,
+          verbose: false,
+          silent: true,
+        });
+      });
+
+      afterEach(async () => {
+        await Promise.all(clients.map(client => client.close()));
+        for (const socket of sockets) {
+          if (socket.readyState !== ws.CLOSED) {
+            await new Promise(resolve => {
+              socket.once('close', resolve);
+              socket.close();
+            });
+          }
+        }
+      });
+
+      // Subscribes with the query condition as given
+      function subscribe(where, options = {}) {
+        const client = new Parse.LiveQueryClient({
+          applicationId: Parse.applicationId,
+          serverURL: 'ws://localhost:8378',
+          javascriptKey: 'test',
+          ...options,
+        });
+        clients.push(client);
+        client.open();
+        const query = new Parse.Query('Item');
+        query.withJSON({ where });
+        return client.subscribe(query);
+      }
+
+      it('rejects an operation in a typed constraint', async () => {
+        const subscription = subscribe({
+          tags: { __type: 'Custom', __op: 'AddUnique', objects: ['a'] },
+        });
+        await expectAsync(subscription.subscribePromise).toBeRejectedWith(operationError);
+      });
+
+      it('rejects an operation nested in a typed operator value', async () => {
+        const subscription = subscribe({
+          tags: {
+            $eq: {
+              __type: 'Object',
+              className: 'Item',
+              objectId: 'a',
+              list: { __op: 'Remove', objects: ['a'] },
+            },
+          },
+        });
+        await expectAsync(subscription.subscribePromise).toBeRejectedWith(operationError);
+      });
+
+      for (const operator of ['$or', '$and', '$nor']) {
+        it(`rejects an operation in an array of a ${operator} subquery`, async () => {
+          const subscription = subscribe({
+            [operator]: [
+              { tags: { __type: 'Bytes', base64: 'YQ==', list: [{ __op: 'Batch', ops: [] }] } },
+            ],
+          });
+          await expectAsync(subscription.subscribePromise).toBeRejectedWith(operationError);
+        });
+      }
+
+      it('rejects an operation in a typed constraint with the master key', async () => {
+        const subscription = subscribe(
+          { tags: { __type: 'Custom', __op: 'AddUnique', objects: ['a'] } },
+          { masterKey: 'test' }
+        );
+        await expectAsync(subscription.subscribePromise).toBeRejectedWith(operationError);
+      });
+
+      it('rejects an operation in a typed constraint of an updated subscription', async () => {
+        const socket = new ws('ws://localhost:8378/1');
+        sockets.push(socket);
+        const messages = [];
+        socket.on('message', data => messages.push(JSON.parse(data.toString())));
+        await new Promise((resolve, reject) => {
+          socket.on('open', resolve);
+          socket.on('error', reject);
+        });
+        const waitForMessage = async predicate => {
+          for (let i = 0; i < 200 && !messages.some(predicate); i++) {
+            await sleep(20);
+          }
+          return messages.find(predicate);
+        };
+        socket.send(JSON.stringify({ op: 'connect', applicationId: Parse.applicationId }));
+        await waitForMessage(message => message.op === 'connected');
+        socket.send(
+          JSON.stringify({ op: 'subscribe', requestId: 1, query: { className: 'Item', where: {} } })
+        );
+        expect(await waitForMessage(message => message.op === 'subscribed')).toBeDefined();
+        socket.send(
+          JSON.stringify({
+            op: 'update',
+            requestId: 1,
+            query: {
+              className: 'Item',
+              where: { tags: { __type: 'Custom', __op: 'AddUnique', objects: ['a'] } },
+            },
+          })
+        );
+        const error = await waitForMessage(message => message.op === 'error');
+        expect(error).toEqual(
+          jasmine.objectContaining({
+            code: Parse.Error.INVALID_QUERY,
+            error: 'Invalid query condition: __op is not allowed',
+            requestId: 1,
+          })
+        );
+      });
+
+      it('delivers an event for a typed constraint against a large array field in time', async () => {
+        const subscription = subscribe({ tags: withKeys({ __type: 'Custom' }, 12000) });
+        await subscription.subscribePromise;
+        const created = new Promise(resolve => subscription.on('create', resolve));
+        const start = Date.now();
+        await new Parse.Object('Item').save({
+          tags: [
+            ...Array.from({ length: 12000 }, () => ({})),
+            withKeys({ __type: 'Custom' }, 12000),
+          ],
+        });
+        const object = await created;
+        expect(Date.now() - start).toBeLessThan(2000);
+        expect(object.get('tags').length).toBe(12001);
+      });
     });
   });
 });
