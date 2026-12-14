@@ -1,3 +1,10 @@
+## [9.12.1-alpha.10](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.9...9.12.1-alpha.10) (2026-12-14)
+
+
+### Bug Fixes
+
+* File without an extension can be served as active content when file names are preserved ([GHSA-6pj4-rp6r-fj7w](https://github.com/parse-community/parse-server/security/advisories/GHSA-6pj4-rp6r-fj7w)) ([#10988](https://github.com/parse-community/parse-server/issues/10988)) ([dc3c641](https://github.com/parse-community/parse-server/commit/dc3c641554f6dec1c3bc0099f1d01d4bc071f31c))
+
 ## [9.12.1-alpha.9](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.8...9.12.1-alpha.9) (2026-12-13)
 
 
