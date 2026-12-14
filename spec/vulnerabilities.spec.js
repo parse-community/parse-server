@@ -1917,6 +1917,110 @@ describe('Vulnerabilities', () => {
     });
   });
 
+  describe('(GHSA-6pj4-rp6r-fj7w) Stored XSS via file name without extension when file names are preserved', () => {
+    const headers = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+    };
+    const storedNames = ['html', 'svg', 'xhtml', 'image.png', 'page.html'];
+
+    const upload = (name, contentType, extraHeaders = headers) =>
+      request({
+        method: 'POST',
+        headers: { ...extraHeaders, 'Content-Type': contentType },
+        url: `http://localhost:8378/1/files/${name}`,
+        body: '<html><body><script>alert(1)</script></body></html>',
+      });
+
+    const download = (url, range) => request({ url, headers: range ? { Range: range } : {} });
+
+    beforeEach(async () => {
+      await reconfigureServer({
+        fileUpload: {
+          enableForPublic: true,
+        },
+        preserveFileName: true,
+      });
+    });
+
+    afterEach(async () => {
+      const adapter = Config.get('test').filesController.adapter;
+      for (const name of storedNames) {
+        await adapter.deleteFile(name).catch(() => {});
+      }
+    });
+
+    it('does not serve a file name without extension with the content type of that name', async () => {
+      for (const name of ['html', 'svg', 'xhtml']) {
+        const { data } = await upload(name, 'foo/bar');
+        expect(data.name).toBe(name);
+        for (const range of [undefined, 'bytes=0-']) {
+          const response = await download(data.url, range);
+          expect(response.headers['content-type']).not.toMatch(/html|svg|xml/i);
+        }
+      }
+    });
+
+    it('does not serve a file name without extension with the content type of that name if an allowlist is set', async () => {
+      await reconfigureServer({
+        fileUpload: {
+          enableForPublic: true,
+          fileExtensions: ['jpg', 'png'],
+        },
+        preserveFileName: true,
+      });
+      const { data } = await upload('html', 'image/jpg');
+      expect(data.name).toBe('html');
+      const response = await download(data.url);
+      expect(response.headers['content-type']).not.toMatch(/html/i);
+    });
+
+    it('does not serve a file name without extension named by beforeFind with the content type of that name', async () => {
+      await upload('html', 'foo/bar');
+      const { data } = await upload('image.png', 'image/png');
+      Parse.Cloud.beforeFind(Parse.File, () => ({ file: new Parse.File('html') }));
+      for (const range of [undefined, 'bytes=0-']) {
+        const response = await download(data.url, range);
+        expect(response.text).toContain('<script>');
+        expect(response.headers['content-type']).not.toMatch(/html/i);
+      }
+    });
+
+    it('does not serve a file name without extension with the content type of that name if beforeFind returns no file', async () => {
+      const { data } = await upload('html', 'foo/bar');
+      Parse.Cloud.beforeFind(Parse.File, () => ({}));
+      for (const range of [undefined, 'bytes=0-']) {
+        const response = await download(data.url, range);
+        expect(response.text).toContain('<script>');
+        expect(response.headers['content-type']).not.toMatch(/html/i);
+      }
+    });
+
+    it('does not serve a file name without extension returned by afterFind with the content type of that name', async () => {
+      const { data } = await upload('image.png', 'image/png');
+      Parse.Cloud.afterFind(Parse.File, () => ({
+        file: new Parse.File('html', Buffer.from('<script>alert(1)</script>')),
+      }));
+      const response = await download(data.url);
+      expect(response.text).toBe('<script>alert(1)</script>');
+      expect(response.headers['content-type']).not.toMatch(/html/i);
+    });
+
+    it('serves a file name with extension with the content type of the extension', async () => {
+      const png = await upload('image.png', 'image/png');
+      const html = await upload('page.html', 'text/html', {
+        'X-Parse-Application-Id': 'test',
+        'X-Parse-Master-Key': 'test',
+      });
+      for (const range of [undefined, 'bytes=0-']) {
+        const pngResponse = await download(png.data.url, range);
+        const htmlResponse = await download(html.data.url, range);
+        expect(pngResponse.headers['content-type']).toMatch(/^image\/png/);
+        expect(htmlResponse.headers['content-type']).toMatch(/^text\/html/);
+      }
+    });
+  });
+
   describe('(GHSA-q3vj-96h2-gwvg) SQL Injection via Increment amount on nested Object field', () => {
     const headers = {
       'Content-Type': 'application/json',
