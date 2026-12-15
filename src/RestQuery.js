@@ -1079,8 +1079,10 @@ _UnsafeRestQuery.prototype.handleExcludeKeys = function () {
   if (!this.excludeKeys) {
     return;
   }
+  // Set lookup keeps the time linear in the number of keys
+  const excludeKeys = new Set(this.excludeKeys);
   if (this.keys) {
-    this.keys = this.keys.filter(k => !this.excludeKeys.includes(k));
+    this.keys = this.keys.filter(k => !excludeKeys.has(k));
     return;
   }
   return this.config.database
@@ -1088,7 +1090,7 @@ _UnsafeRestQuery.prototype.handleExcludeKeys = function () {
     .then(schemaController => schemaController.getOneSchema(this.className))
     .then(schema => {
       const fields = Object.keys(schema.fields);
-      this.keys = fields.filter(k => !this.excludeKeys.includes(k));
+      this.keys = fields.filter(k => !excludeKeys.has(k));
     });
 };
 
