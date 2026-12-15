@@ -229,7 +229,9 @@ export class FilesRouter {
     try {
       const filesController = config.filesController;
       const mime = (await import('mime')).default;
-      let contentType = mime.getType(filename);
+      // A file name without extension has no content type
+      const getContentType = name => (Utils.getFileExtension(name) ? mime.getType(name) : null);
+      let contentType = getContentType(filename);
       const { readStoredData, readStoredBase64 } = createStoredDataReaders(config);
       let file = createStoredFile(filename, contentType, readStoredBase64);
       const fileAuth = req.auth;
@@ -241,7 +243,7 @@ export class FilesRouter {
       );
       if (triggerResult?.file?._name) {
         filename = triggerResult?.file?._name;
-        contentType = mime.getType(filename);
+        contentType = getContentType(filename);
         file = createStoredFile(filename, contentType, readStoredBase64);
       }
 
@@ -311,7 +313,7 @@ export class FilesRouter {
 
       const data = getServedData(afterFind.file);
       res.status(200);
-      res.set('Content-Type', mime.getType(afterFind.file._name));
+      res.set('Content-Type', getContentType(afterFind.file._name));
       res.set('Content-Length', data.length);
       setResponseHeaders(afterFind);
       res.end(data);

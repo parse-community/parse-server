@@ -736,6 +736,12 @@ module.exports.RequestComplexityOptions = {
     action: parsers.booleanParser,
     default: true,
   },
+  allowTextSearch: {
+    env: 'PARSE_SERVER_REQUEST_COMPLEXITY_ALLOW_TEXT_SEARCH',
+    help: 'Whether to allow the `$text` query operator. Set to `false` to reject `$text` anywhere in a query for non-master-key users, including when nested in `$or`, `$and` or `$nor`. Default is `true`.',
+    action: parsers.booleanParser,
+    default: true,
+  },
   batchRequestLimit: {
     env: 'PARSE_SERVER_REQUEST_COMPLEXITY_BATCH_REQUEST_LIMIT',
     help: 'Maximum number of sub-requests in a single batch request. Set to `-1` to disable. Default is `-1`.',
