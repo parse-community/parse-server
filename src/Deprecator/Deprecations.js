@@ -82,6 +82,11 @@ module.exports = [
     solution: "Set 'requestComplexity.batchRequestLimit' to a positive integer appropriate for your app to limit the number of sub-requests per batch request, or to '-1' to disable.",
   },
   {
+    optionKey: 'requestComplexity.allowTextSearch',
+    changeNewDefault: 'false',
+    solution: "Set 'requestComplexity.allowTextSearch' to 'false' to reject the '$text' query operator for requests without the master key, or to 'true' to keep allowing it.",
+  },
+  {
     optionKey: 'enableProductPurchaseLegacyApi',
     changeNewKey: '',
     resolvedValue: false,

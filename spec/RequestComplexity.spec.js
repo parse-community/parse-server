@@ -123,6 +123,14 @@ describe('request complexity', () => {
       );
     });
 
+    it('should reject non-boolean value for allowTextSearch', async () => {
+      await expectAsync(
+        reconfigureServer({
+          requestComplexity: { allowTextSearch: 'yes' },
+        })
+      ).toBeRejectedWith(new Error('requestComplexity.allowTextSearch must be a boolean.'));
+    });
+
     it('should reject unknown properties', async () => {
       await expectAsync(
         reconfigureServer({
@@ -159,6 +167,7 @@ describe('request complexity', () => {
       const config = Config.get('test');
       expect(config.requestComplexity).toEqual({
         allowRegex: true,
+        allowTextSearch: true,
         batchRequestLimit: -1,
         includeDepth: -1,
         includeCount: -1,
@@ -1116,6 +1125,97 @@ describe('request complexity', () => {
         expect(subscription).toBeDefined();
         subscription.unsubscribe();
       });
+    });
+  });
+
+  describe('allowTextSearch', () => {
+    const className = 'TextSearchItem';
+    const text = { $text: { $search: { $term: 'coffee' } } };
+    let config;
+
+    const expectRejected = (where, authLevel, options = {}, context = '') =>
+      expectAsync(rest.find(config, authLevel, className, where, options))
+        .withContext(context)
+        .toBeRejectedWith(
+          jasmine.objectContaining({
+            code: Parse.Error.INVALID_QUERY,
+            message: '$text operator is not allowed',
+          })
+        );
+
+    const findSubjects = async authLevel => {
+      const response = await rest.find(config, authLevel, className, { subject: text });
+      return response.results.map(result => result.subject);
+    };
+
+    beforeEach(async () => {
+      await reconfigureServer({
+        requestComplexity: { allowTextSearch: false },
+      });
+      config = Config.get('test');
+      await new Parse.Object(className, { subject: 'coffee shop' }).save(null, {
+        useMasterKey: true,
+      });
+    });
+
+    afterEach(async () => {
+      // Indexes remain after the data cleanup between specs
+      if (process.env.PARSE_SERVER_TEST_DB !== 'postgres') {
+        await databaseAdapter.dropAllIndexes(className);
+      }
+    });
+
+    it('should reject $text query when allowTextSearch is false (unauthenticated)', async () => {
+      await expectRejected({ subject: text }, auth.nobody(config));
+    });
+
+    it('should reject $text query when allowTextSearch is false (authenticated user)', async () => {
+      const user = new Parse.User();
+      user.setUsername('testuser');
+      user.setPassword('testpass');
+      await user.signUp();
+      const userAuth = new auth.Auth({ config, isMaster: false, user });
+      await expectRejected({ subject: text }, userAuth);
+    });
+
+    it('should reject $text inside $or, $and and $nor when allowTextSearch is false', async () => {
+      for (const op of ['$or', '$and', '$nor']) {
+        const where = { [op]: [{ subject: text }, { subject: 'exact' }] };
+        await expectRejected(where, auth.nobody(config), {}, op);
+      }
+    });
+
+    it('should reject a count with $text when allowTextSearch is false', async () => {
+      await expectRejected({ subject: text }, auth.nobody(config), { count: 1, limit: 0 });
+    });
+
+    it('should reject $text in a $inQuery subquery when allowTextSearch is false', async () => {
+      const child = new Parse.Object(className, { subject: 'coffee' });
+      await new Parse.Object(className, { child }).save(null, { useMasterKey: true });
+      const where = { child: { $inQuery: { className, where: { subject: text } } } };
+      await expectRejected(where, auth.nobody(config));
+    });
+
+    it('should allow $text query when allowTextSearch is false with master key', async () => {
+      expect(await findSubjects(auth.master(config))).toEqual(['coffee shop']);
+    });
+
+    it('should allow $text query when allowTextSearch is false with maintenance key', async () => {
+      expect(await findSubjects(auth.maintenance(config))).toEqual(['coffee shop']);
+    });
+
+    it('should allow $text query when allowTextSearch is true', async () => {
+      await reconfigureServer({
+        requestComplexity: { allowTextSearch: true },
+      });
+      config = Config.get('test');
+      expect(await findSubjects(auth.nobody(config))).toEqual(['coffee shop']);
+    });
+
+    it('should allow $text by default when allowTextSearch is not configured', async () => {
+      await reconfigureServer({});
+      config = Config.get('test');
+      expect(await findSubjects(auth.nobody(config))).toEqual(['coffee shop']);
     });
   });
 

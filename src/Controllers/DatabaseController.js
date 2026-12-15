@@ -203,6 +203,15 @@ const validateQuery = (
   }
 
   Object.keys(query).forEach(key => {
+    if (
+      !isMaster &&
+      rc &&
+      rc.allowTextSearch === false &&
+      query[key] &&
+      query[key].$text !== undefined
+    ) {
+      throw new Parse.Error(Parse.Error.INVALID_QUERY, '$text operator is not allowed');
+    }
     if (query && query[key] && query[key].$regex !== undefined) {
       if (!isMaster && rc && rc.allowRegex === false) {
         throw new Parse.Error(Parse.Error.INVALID_QUERY, '$regex operator is not allowed');
