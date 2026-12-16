@@ -19861,6 +19861,37 @@ describe('Vulnerabilities', () => {
         expect((await find())[0].data).toEqual({ a: 1 });
       });
 
+      it('rejects a dot notation key with the operation key as a segment', async () => {
+        const objectId = await create({ data: { a: 1 } });
+        const cases = [
+          { 'data.__op': 'AddUnique', 'data.objects': [1] },
+          { 'data.__op': { __op: 'AddUnique', objects: [1, 1] } },
+          { 'data.x.__op': 'Delete' },
+          { 'data.__op.x': 1 },
+        ];
+        for (const fields of cases) {
+          const update = await send('PUT', `/classes/Item/${objectId}`, fields, masterKey);
+          expect(update.status).withContext(JSON.stringify(fields)).toBe(400);
+          expect(update.data).withContext(JSON.stringify(fields)).toEqual(nestedKeyError);
+          const created = await send('POST', '/classes/Item', fields);
+          expect(created.status).withContext(JSON.stringify(fields)).toBe(400);
+          expect(created.data).withContext(JSON.stringify(fields)).toEqual(nestedKeyError);
+        }
+        const objects = await find();
+        expect(objects.length).toBe(1);
+        expect(objects[0].data).toEqual({ a: 1 });
+      });
+
+      it('accepts a dot notation key with a segment that starts with the operation key', async () => {
+        const objectId = await create({ data: { a: 1 } });
+        const response = await send('PUT', `/classes/Item/${objectId}`, {
+          'data.__operation': 1,
+          'data.b.__op2': 2,
+        });
+        expect(response.status).toBe(200);
+        expect((await find())[0].data).toEqual({ a: 1, __operation: 1, b: { __op2: 2 } });
+      });
+
       it('rejects an operation in a value on sign-up', async () => {
         const response = await send('POST', '/users', {
           username: 'user',

@@ -383,6 +383,9 @@ function joinTableName(className, key) {
   return `_Join:${key}:${className}`;
 }
 
+const nestedOperationKeyError = () =>
+  new Parse.Error(Parse.Error.INVALID_NESTED_KEY, "Nested keys should not be named '__op'");
+
 // Validates a value of a write in one pass: the URLs of files, and that no value in it has
 // an `__op` key
 const validateValue = (value, options, nested) => {
@@ -399,10 +402,7 @@ const validateValue = (value, options, nested) => {
   }
   for (const key of Object.keys(value)) {
     if (nested && key === '__op') {
-      throw new Parse.Error(
-        Parse.Error.INVALID_NESTED_KEY,
-        "Nested keys should not be named '__op'"
-      );
+      throw nestedOperationKeyError();
     }
     const child = value[key];
     if (child && typeof child === 'object') {
@@ -431,6 +431,10 @@ const validateFields = (object, options) => {
     return;
   }
   for (const key of Object.keys(object)) {
+    // A dot notation key writes its segments as nested keys
+    if (key.includes('.__op') && key.split('.').includes('__op', 1)) {
+      throw nestedOperationKeyError();
+    }
     validateField(object[key], options);
   }
 };
