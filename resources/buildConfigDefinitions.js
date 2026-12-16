@@ -226,7 +226,7 @@ function parseDefaultValue(elt, value, t) {
       })
     );
   } else if (t.isAnyTypeAnnotation(elt)) {
-    literalValue = t.arrayExpression([]);
+    literalValue = t.valueToNode(parsers.objectParser(value));
   } else if (t.isBooleanTypeAnnotation(elt)) {
     literalValue = t.booleanLiteral(parsers.booleanParser(value));
   } else if (t.isGenericTypeAnnotation(elt)) {

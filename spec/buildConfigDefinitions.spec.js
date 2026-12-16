@@ -217,4 +217,11 @@ describe('buildConfigDefinitions', () => {
       expect(result.property.name).toBe('objectParser');
     });
   });
+
+  describe('generated definitions', () => {
+    it('should use the declared default for an option of type any', () => {
+      const { ParseServerOptions } = require('../src/Options/Definitions');
+      expect(ParseServerOptions.trustProxy.default).toBe(false);
+    });
+  });
 });
