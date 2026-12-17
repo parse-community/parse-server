@@ -20389,4 +20389,254 @@ describe('Vulnerabilities', () => {
       expect(summary(events)).toEqual([['update', 'after', 'before']]);
     });
   });
+
+  describe('(GHSA-g567-wqph-3jpg) Object delete on a class that is not in the schema', () => {
+    const SchemaCache = require('../lib/Adapters/Cache/SchemaCache').default;
+    const headers = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+      'Content-Type': 'application/json',
+    };
+    const masterHeaders = { 'X-Parse-Master-Key': 'test' };
+    const publicCLP = {
+      find: { '*': true },
+      count: { '*': true },
+      get: { '*': true },
+      create: { '*': true },
+      update: { '*': true },
+      delete: { '*': true },
+      addField: { '*': true },
+      protectedFields: { '*': [] },
+    };
+    const lockedDeleteCLP = { ...publicCLP, delete: {} };
+    const inheritedProperties = [
+      'constructor',
+      'hasOwnProperty',
+      'isPrototypeOf',
+      'propertyIsEnumerable',
+      'toLocaleString',
+      'toString',
+      'valueOf',
+    ];
+    const send = (method, path, extraHeaders = {}, body) =>
+      request({
+        method,
+        url: `http://localhost:8378/1${path}`,
+        headers: { ...headers, ...extraHeaders },
+        body,
+      }).catch(e => e);
+    const signUp = async () => {
+      const user = await Parse.User.signUp('user', 'password');
+      return { 'X-Parse-Session-Token': user.getSessionToken() };
+    };
+    const createClass = async (className, classLevelPermissions, count = 1, body = {}) => {
+      await send('POST', `/schemas/${className}`, masterHeaders, {
+        className,
+        classLevelPermissions,
+      });
+      const objectIds = [];
+      for (let i = 0; i < count; i++) {
+        const response = await send('POST', `/classes/${className}`, masterHeaders, body);
+        expect(response.status).toBe(201);
+        objectIds.push(response.data.objectId);
+      }
+      return objectIds;
+    };
+    // The class is in the database, but not in the schema cache of this server
+    const createUncachedClass = async (className, classLevelPermissions, count, body) => {
+      const objectIds = await createClass(className, classLevelPermissions, count, body);
+      SchemaCache.del(className);
+      // An empty schema cache is loaded from the database again
+      expect(SchemaCache.all().length).toBeGreaterThan(0);
+      return objectIds;
+    };
+    const isCached = className => SchemaCache.get(className) !== undefined;
+    const exists = async (className, objectId) => {
+      const response = await send('GET', `/classes/${className}/${objectId}`, masterHeaders);
+      return response.status === 200;
+    };
+
+    describe('with client class creation disabled', () => {
+      beforeEach(async () => {
+        await reconfigureServer({ allowClientClassCreation: false });
+      });
+
+      it('rejects delete on a class that does not exist', async () => {
+        const response = await send('DELETE', '/classes/NoSuchClass/abc');
+        expect(response.data.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
+        expect(response.data.error).toBe('Permission denied');
+      });
+
+      it('rejects delete on a class that does not exist with a user session', async () => {
+        const response = await send('DELETE', '/classes/NoSuchClass/abc', await signUp());
+        expect(response.data.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
+      });
+
+      it('rejects delete on a class that does not exist with the method override', async () => {
+        const response = await send('POST', '/classes/NoSuchClass/abc', {}, { _method: 'DELETE' });
+        expect(response.data.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
+      });
+
+      it('rejects delete on a class name that is an inherited object property', async () => {
+        for (const className of inheritedProperties) {
+          const response = await send('DELETE', `/classes/${className}/abc`);
+          expect(response.data.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
+        }
+      });
+
+      it('rejects delete of an object of a class that is not in the schema cache', async () => {
+        const [objectId] = await createUncachedClass('Uncached', lockedDeleteCLP);
+        const response = await send('DELETE', `/classes/Uncached/${objectId}`);
+        expect(response.data.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
+        expect(isCached('Uncached')).toBe(false);
+        expect(await exists('Uncached', objectId)).toBe(true);
+      });
+
+      it('rejects delete of an object of a class that is not in the schema cache with a user session', async () => {
+        const sessionHeaders = await signUp();
+        const [objectId] = await createUncachedClass('Uncached', lockedDeleteCLP);
+        const response = await send('DELETE', `/classes/Uncached/${objectId}`, sessionHeaders);
+        expect(response.data.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
+        expect(isCached('Uncached')).toBe(false);
+        expect(await exists('Uncached', objectId)).toBe(true);
+      });
+
+      it('rejects delete of objects of a class that is not in the schema cache in a batch request', async () => {
+        const objectIds = await createUncachedClass('Uncached', lockedDeleteCLP, 2);
+        const response = await send(
+          'POST',
+          '/batch',
+          {},
+          {
+            requests: objectIds.map(objectId => ({
+              method: 'DELETE',
+              path: `/1/classes/Uncached/${objectId}`,
+            })),
+          }
+        );
+        expect(response.data.map(result => result.error?.code)).toEqual([
+          Parse.Error.OPERATION_FORBIDDEN,
+          Parse.Error.OPERATION_FORBIDDEN,
+        ]);
+        expect(isCached('Uncached')).toBe(false);
+        for (const objectId of objectIds) {
+          expect(await exists('Uncached', objectId)).toBe(true);
+        }
+      });
+
+      it('deletes an object of a class that is not in the schema cache with the master key', async () => {
+        const [objectId] = await createUncachedClass('Uncached', lockedDeleteCLP);
+        const response = await send('DELETE', `/classes/Uncached/${objectId}`, masterHeaders);
+        expect(response.status).toBe(200);
+        expect(await exists('Uncached', objectId)).toBe(false);
+      });
+
+      it('deletes an object of a class that is not in the schema cache with the maintenance key', async () => {
+        const [objectId] = await createUncachedClass('Uncached', lockedDeleteCLP);
+        const response = await send('DELETE', `/classes/Uncached/${objectId}`, {
+          'X-Parse-Maintenance-Key': 'testing',
+        });
+        expect(response.status).toBe(200);
+        expect(await exists('Uncached', objectId)).toBe(false);
+      });
+
+      it('deletes an object of a class that is in the schema', async () => {
+        const [objectId] = await createClass('Existing', publicCLP);
+        const response = await send('DELETE', `/classes/Existing/${objectId}`);
+        expect(response.status).toBe(200);
+        expect(await exists('Existing', objectId)).toBe(false);
+      });
+
+      it('rejects delete of an object of a system class that is not in the schema cache', async () => {
+        const [objectId] = await createUncachedClass('_Product', lockedDeleteCLP, 1, {
+          productIdentifier: 'identifier',
+          icon: { __type: 'File', name: 'icon.png' },
+          order: 1,
+          title: 'title',
+          subtitle: 'subtitle',
+        });
+        const response = await send('DELETE', `/classes/_Product/${objectId}`);
+        expect(response.data.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
+        expect(isCached('_Product')).toBe(false);
+        expect(await exists('_Product', objectId)).toBe(true);
+      });
+
+      it('deletes an object of a system class that is in the schema', async () => {
+        const user = await Parse.User.signUp('user', 'password');
+        const response = await send('DELETE', `/classes/_User/${user.id}`, {
+          'X-Parse-Session-Token': user.getSessionToken(),
+        });
+        expect(response.status).toBe(200);
+        expect(await exists('_User', user.id)).toBe(false);
+      });
+
+      describe_only_db('mongo')('collection without a schema entry', () => {
+        const collection = name => Config.get('test').database.adapter.database.collection(name);
+
+        afterEach(async () => {
+          for (const name of ['test_NotAClass', 'test_other__SCHEMA', 'test_constructor']) {
+            await collection(name)
+              .drop()
+              .catch(() => {});
+          }
+        });
+
+        it('does not delete a document', async () => {
+          await collection('test_NotAClass').insertOne({ _id: 'abc' });
+          const response = await send('DELETE', '/classes/NotAClass/abc');
+          expect(response.data.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
+          expect(await collection('test_NotAClass').countDocuments()).toBe(1);
+        });
+
+        it('does not delete a document with a user session', async () => {
+          await collection('test_NotAClass').insertOne({ _id: 'abc' });
+          const response = await send('DELETE', '/classes/NotAClass/abc', await signUp());
+          expect(response.data.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
+          expect(await collection('test_NotAClass').countDocuments()).toBe(1);
+        });
+
+        it('does not delete a document of a collection named like an inherited object property', async () => {
+          await collection('test_constructor').insertOne({ _id: 'abc' });
+          const response = await send('DELETE', '/classes/constructor/abc');
+          expect(response.data.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
+          expect(await collection('test_constructor').countDocuments()).toBe(1);
+        });
+
+        it('does not delete a document of a schema collection with a longer collection prefix', async () => {
+          await collection('test_other__SCHEMA').insertOne({ _id: 'SomeClass' });
+          const response = await send('DELETE', '/classes/other__SCHEMA/SomeClass');
+          expect(response.data.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
+          expect(await collection('test_other__SCHEMA').countDocuments()).toBe(1);
+        });
+      });
+
+      describe_only_db('postgres')('table without a schema entry', () => {
+        const client = () => Config.get('test').database.adapter._client;
+
+        afterEach(async () => {
+          await client().none('DROP TABLE IF EXISTS "NotAClass"');
+        });
+
+        it('does not delete a row', async () => {
+          await client().none(
+            'CREATE TABLE "NotAClass" ("objectId" text PRIMARY KEY, "_rperm" text[], "_wperm" text[])'
+          );
+          await client().none(`INSERT INTO "NotAClass" ("objectId") VALUES ('abc')`);
+          const response = await send('DELETE', '/classes/NotAClass/abc');
+          expect(response.data.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
+          const { count } = await client().one('SELECT count(*)::int AS count FROM "NotAClass"');
+          expect(count).toBe(1);
+        });
+      });
+    });
+
+    it('does not check the schema when client class creation is enabled', async () => {
+      await reconfigureServer({ allowClientClassCreation: true });
+      const [objectId] = await createUncachedClass('Uncached', publicCLP);
+      expect(isCached('Uncached')).toBe(false);
+      const response = await send('DELETE', `/classes/Uncached/${objectId}`);
+      expect(response.status).toBe(200);
+      expect(await exists('Uncached', objectId)).toBe(false);
+    });
+  });
 });
