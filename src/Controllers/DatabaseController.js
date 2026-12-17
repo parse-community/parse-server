@@ -19,6 +19,7 @@ import type { LoadSchemaOptions } from './types';
 import type { ParseServerOptions } from '../Options';
 import type { QueryOptions, FullQueryOptions } from '../Adapters/Storage/StorageAdapter';
 import { createSanitizedError } from '../Error';
+import { validateFileUrl } from '../FileUrlValidator';
 
 // Query operators that always pass validation regardless of auth level.
 const queryOperators = ['$and', '$or', '$nor'];
@@ -382,6 +383,62 @@ function joinTableName(className, key) {
   return `_Join:${key}:${className}`;
 }
 
+const nestedOperationKeyError = () =>
+  new Parse.Error(Parse.Error.INVALID_NESTED_KEY, "Nested keys should not be named '__op'");
+
+// Validates a value of a write in one pass: the URLs of files, and that no value in it has
+// an `__op` key
+const validateValue = (value, options, nested) => {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (item && typeof item === 'object') {
+        validateValue(item, options, true);
+      }
+    }
+    return;
+  }
+  if (value.__type === 'File' && value.url) {
+    validateFileUrl(value.url, options);
+  }
+  for (const key of Object.keys(value)) {
+    if (nested && key === '__op') {
+      throw nestedOperationKeyError();
+    }
+    const child = value[key];
+    if (child && typeof child === 'object') {
+      validateValue(child, options, true);
+    }
+  }
+};
+
+// Validates a field of a write or an operation of a batch, which can be an operation
+const validateField = (field, options) => {
+  if (!field || typeof field !== 'object') {
+    return;
+  }
+  if (field.__op === 'Batch' && Array.isArray(field.ops)) {
+    for (const operation of field.ops) {
+      validateField(operation, options);
+    }
+  } else {
+    validateValue(field, options, false);
+  }
+};
+
+// Validates the values of the fields of a write
+const validateFields = (object, options) => {
+  if (!object || typeof object !== 'object') {
+    return;
+  }
+  for (const key of Object.keys(object)) {
+    // A dot notation key writes its segments as nested keys
+    if (key.includes('.__op') && key.split('.').includes('__op', 1)) {
+      throw nestedOperationKeyError();
+    }
+    validateField(object[key], options);
+  }
+};
+
 const flattenUpdateOperatorsForCreate = object => {
   for (const key in object) {
     if (object[key] && object[key].__op) {
@@ -622,8 +679,7 @@ class DatabaseController {
       return Promise.reject(new Parse.Error(Parse.Error.INVALID_KEY_NAME, `${error}`));
     }
     try {
-      const { validateFileUrlsInObject } = require('../FileUrlValidator');
-      validateFileUrlsInObject(update, this.options);
+      validateFields(update, this.options);
     } catch (error) {
       return Promise.reject(error instanceof Parse.Error ? error : new Parse.Error(Parse.Error.FILE_SAVE_ERROR, error.message || error));
     }
@@ -975,8 +1031,7 @@ class DatabaseController {
       return Promise.reject(new Parse.Error(Parse.Error.INVALID_KEY_NAME, `${error}`));
     }
     try {
-      const { validateFileUrlsInObject } = require('../FileUrlValidator');
-      validateFileUrlsInObject(object, this.options);
+      validateFields(object, this.options);
     } catch (error) {
       return Promise.reject(error instanceof Parse.Error ? error : new Parse.Error(Parse.Error.FILE_SAVE_ERROR, error.message || error));
     }
