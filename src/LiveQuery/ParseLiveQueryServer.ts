@@ -321,6 +321,24 @@ class ParseLiveQueryServer {
     }
     // One auth data read per user and event
     const authDataReads = new Map();
+    // A value that is nested too deeply to compare counts as changed
+    const changed = (field: string) => {
+      try {
+        return !isDeepStrictEqual(currentParseObject[field], originalParseObject[field]);
+      } catch {
+        return true;
+      }
+    };
+    // Whether the save changed a field that a pointer permission for reading names
+    const pointerPermissionChanged =
+      !!originalParseObject &&
+      [
+        classLevelPermissions?.readUserFields,
+        classLevelPermissions?.find?.pointerFields,
+        classLevelPermissions?.get?.pointerFields,
+      ]
+        .flatMap(fields => (Array.isArray(fields) ? fields : []))
+        .some(changed);
     for (const subscription of classSubscriptions.values()) {
       let isOriginalSubscriptionMatched;
       let isCurrentSubscriptionMatched;
@@ -383,15 +401,19 @@ class ParseLiveQueryServer {
               message.currentParseObject,
               client,
               requestId,
-              op
+              op,
+              pointerPermissionChanged ? message.originalParseObject : undefined
             );
             if (matchesCLP === false) {
               return;
             }
-            const [isOriginalMatched, isCurrentMatched] = await Promise.all([
+            const [isOriginalACLMatched, isCurrentMatched] = await Promise.all([
               originalACLCheckingPromise,
               currentACLCheckingPromise,
             ]);
+            // A pointer permission can deny the original object and grant the current one
+            const originalMatchesCLP = matchesCLP?.original !== false;
+            const isOriginalMatched = isOriginalACLMatched && originalMatchesCLP;
             logger.verbose(
               'Original %j | Current %j | Match: %s, %s, %s, %s | Query: %s',
               localOriginalParseObject,
@@ -423,11 +445,12 @@ class ParseLiveQueryServer {
             }
             // A `leave` or `enter` transition can be caused either by the object's
             // query match changing (the subscriber keeps read access) or by the
-            // subscriber's ACL read access being revoked or granted in the same save.
+            // subscriber's read access being revoked or granted in the same save,
+            // through the ACL or a pointer permission.
             // In the access-change case the subscriber is not authorized to read the
             // object state that triggered the transition, so that state must not be
-            // sent over the channel. (CLP read denial is handled earlier by
-            // `_matchesCLP`, which skips the event entirely.)
+            // sent over the channel. (CLP read denial of the current object is handled
+            // earlier by `_matchesCLP`, which skips the event entirely.)
             if (type === 'leave') {
               // The post-update object is readable on a query-mismatch leave but not
               // on an ACL-loss leave. Only send the post-update body when the
@@ -441,11 +464,12 @@ class ParseLiveQueryServer {
               }
             } else if (type === 'enter') {
               // The pre-update object was readable on a query-match-gain enter but not
-              // on an ACL-grant enter. Only send the pre-update body as `original`
+              // on an access-grant enter. Only send the pre-update body as `original`
               // when the subscriber could read the original object.
               const originalReadable = isOriginalSubscriptionMatched
                 ? false
-                : await this._matchesACL(message.originalParseObject.getACL(), client, requestId);
+                : originalMatchesCLP &&
+                  (await this._matchesACL(message.originalParseObject.getACL(), client, requestId));
               if (!originalReadable) {
                 localOriginalParseObject = null;
               }
@@ -737,12 +761,15 @@ class ParseLiveQueryServer {
     return authPromise;
   }
 
+  // Resolves with false if the pointer permissions deny the object, and with
+  // `{ original: false }` if they grant it but deny the original object
   async _matchesCLP(
     classLevelPermissions?: any,
     object?: any,
     client?: any,
     requestId?: number,
-    op?: string
+    op?: string,
+    original?: any
   ): Promise<any> {
     const subscriptionInfo = client.getSubscriptionInfo(requestId);
     const aclGroup = ['*'];
@@ -781,13 +808,16 @@ class ParseLiveQueryServer {
     // Enforce pointer permissions that validatePermission defers.
     // Returns false to silently skip the event (like ACL), rather than
     // throwing which would push errors to the client and log noise.
-    if (
-      !client.hasMasterKey &&
-      !SchemaController.testPointerPermissions(classLevelPermissions, aclGroup, op, userId, field =>
-        typeof object.get === 'function' ? object.get(field) : object[field]
-      )
-    ) {
+    const matchesPointerPermissions = (parseObject: any) =>
+      client.hasMasterKey ||
+      SchemaController.testPointerPermissions(classLevelPermissions, aclGroup, op, userId, field =>
+        typeof parseObject.get === 'function' ? parseObject.get(field) : parseObject[field]
+      );
+    if (!matchesPointerPermissions(object)) {
       return false;
+    }
+    if (original && !matchesPointerPermissions(original)) {
+      return { original: false };
     }
   }
 
