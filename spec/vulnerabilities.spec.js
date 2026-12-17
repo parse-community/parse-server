@@ -11376,6 +11376,17 @@ describe('Vulnerabilities', () => {
       return res.data.objectId;
     }
 
+    // Creates an object and sets its fields in the database, like values that were stored
+    // before a write rejected them
+    async function seedStored(className, fields) {
+      const keys = Object.keys(fields);
+      const objectId = await seed(className, Object.fromEntries(keys.map(key => [key, {}])));
+      const { database } = Config.get(Parse.applicationId);
+      const schema = await (await database.loadSchema()).getOneSchema(className);
+      await database.adapter.findOneAndUpdate(className, schema, { objectId }, fields);
+      return objectId;
+    }
+
     it('rejects an update whose dot notation key uses an inherited member as a non-leaf segment when the class has an afterSave trigger', async () => {
       Parse.Cloud.afterSave('GHSA95hpUpdate', () => {});
       const id = await seed('GHSA95hpUpdate', { data: { x: 1 } });
@@ -11725,7 +11736,7 @@ describe('Vulnerabilities', () => {
     // A stored operation object decodes to an instance whose prototype a further segment walks
     it('rejects a dot notation key that descends into a stored operation object', async () => {
       Parse.Cloud.afterSave('GHSA95hpStoredOp', () => {});
-      const id = await seed('GHSA95hpStoredOp', { data: { inner: { __op: 'Delete' } } });
+      const id = await seedStored('GHSA95hpStoredOp', { data: { inner: { __op: 'Delete' } } });
       const result = await within(
         request({
           method: 'PUT',
@@ -11742,7 +11753,9 @@ describe('Vulnerabilities', () => {
 
     it('rejects a dot notation key that descends into a stored operation object through an operation method', async () => {
       Parse.Cloud.afterSave('GHSA95hpStoredOpMethod', () => {});
-      const id = await seed('GHSA95hpStoredOpMethod', { data: { inner: { __op: 'Delete' } } });
+      const id = await seedStored('GHSA95hpStoredOpMethod', {
+        data: { inner: { __op: 'Delete' } },
+      });
       const result = await within(
         request({
           method: 'PUT',
@@ -11797,7 +11810,7 @@ describe('Vulnerabilities', () => {
 
     it('rejects a dot notation key that descends into a stored object with a non-string operation key', async () => {
       Parse.Cloud.afterSave('GHSA95hpStoredOpKey', () => {});
-      const id = await seed('GHSA95hpStoredOpKey', { data: { inner: { __op: 1 } } });
+      const id = await seedStored('GHSA95hpStoredOpKey', { data: { inner: { __op: 1 } } });
       const result = await within(
         request({
           method: 'PUT',
@@ -19572,6 +19585,438 @@ describe('Vulnerabilities', () => {
         const object = await created;
         expect(Date.now() - start).toBeLessThan(2000);
         expect(object.get('tags').length).toBe(12001);
+      });
+    });
+  });
+
+  describe('(GHSA-xgxm-q2xm-q6f6) Object field with a nested operation value', () => {
+    const headers = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+      'Content-Type': 'application/json',
+    };
+    const masterKey = { 'X-Parse-Master-Key': 'test' };
+    const nestedKeyError = {
+      code: Parse.Error.INVALID_NESTED_KEY,
+      error: "Nested keys should not be named '__op'",
+    };
+    const send = async (method, path, body, extraHeaders) => {
+      const start = Date.now();
+      const response = await request({
+        method,
+        url: `${Parse.serverURL}${path}`,
+        headers: { ...headers, ...extraHeaders },
+        body: JSON.stringify(body),
+      }).catch(e => e);
+      return { status: response.status, data: response.data, elapsed: Date.now() - start };
+    };
+    const create = async fields => (await send('POST', '/classes/Item', fields)).data.objectId;
+    const find = async (className = 'Item') =>
+      (await send('GET', `/classes/${className}`, undefined, masterKey)).data.results;
+    // An operation that the SDK builds in time that grows with the square of its list length
+    const longOperation = () => ({
+      __op: 'AddUnique',
+      objects: Array.from({ length: 100000 }, (_, i) => `value${i}`),
+    });
+    // The object as JSON
+    const plain = object => JSON.parse(JSON.stringify(object.toJSON()));
+
+    describe('stored value', () => {
+      const failing = { __op: 'Increment', amount: 'x' };
+      // Values of the field `data`
+      const values = {
+        'an Increment without a number': { x: failing },
+        'a Batch without operations': { x: { __op: 'Batch' } },
+        'an AddRelation of null': { x: { __op: 'AddRelation', objects: [null] } },
+        'an unknown operation': { x: { __op: 'Unknown', value: 1 } },
+        'an AddUnique with a repeated value': { x: { __op: 'AddUnique', objects: [1, 1] } },
+        'an operation in an array': { x: [failing] },
+        'an operation in an embedded object': {
+          x: { __type: 'Object', className: 'Other', objectId: 'abc', count: failing },
+        },
+      };
+      // Sets a field in the database, like a value that was stored before a write rejected it
+      const store = async (className, objectId, field, value) => {
+        const { database } = Config.get(Parse.applicationId);
+        const schema = await (await database.loadSchema()).getOneSchema(className);
+        await database.adapter.findOneAndUpdate(
+          className,
+          schema,
+          { objectId },
+          { [field]: value }
+        );
+      };
+
+      for (const [name, value] of Object.entries(values)) {
+        it(`reads, updates and deletes an object with ${name} on a class with triggers`, async () => {
+          const seen = [];
+          Parse.Cloud.afterFind('Item', ({ objects }) => {
+            seen.push(...objects.map(object => plain(object).data));
+          });
+          Parse.Cloud.beforeSave('Item', ({ original }) => {
+            if (original) {
+              seen.push(plain(original).data);
+            }
+          });
+          Parse.Cloud.beforeDelete('Item', ({ object }) => {
+            seen.push(plain(object).data);
+          });
+          const objectId = await create({ data: {}, count: 0 });
+          await store('Item', objectId, 'data', value);
+
+          const read = await send('GET', `/classes/Item/${objectId}`);
+          expect(read.status).toBe(200);
+          expect(read.data.data).toEqual(value);
+          const updated = await send('PUT', `/classes/Item/${objectId}`, { count: 1 });
+          expect(updated.status).toBe(200);
+          const deleted = await send('DELETE', `/classes/Item/${objectId}`, undefined, masterKey);
+          expect(deleted.status).toBe(200);
+          // The delete finds the object as well
+          expect(seen).toEqual([value, value, value, value]);
+        });
+      }
+
+      it('holds the value as plain data in the objects of triggers', async () => {
+        const value = {
+          x: { __op: 'Remove', objects: [1] },
+          list: [{ __op: 'Add', objects: [1] }],
+        };
+        const seen = [];
+        Parse.Cloud.afterFind('Item', ({ objects }) => {
+          seen.push(objects[0].get('data'));
+        });
+        Parse.Cloud.beforeSave('Item', ({ object, original }) => {
+          if (original) {
+            seen.push(object.get('data'), original.get('data'));
+          }
+        });
+        const objectId = await create({ data: {}, count: 0 });
+        await store('Item', objectId, 'data', value);
+
+        expect((await send('GET', `/classes/Item/${objectId}`)).status).toBe(200);
+        expect((await send('PUT', `/classes/Item/${objectId}`, { count: 1 })).status).toBe(200);
+        expect(seen).toEqual([value, value, value]);
+      });
+
+      it('builds the object of an afterFind trigger in time', async () => {
+        Parse.Cloud.afterFind('Item', () => {});
+        const objectId = await create({ data: {} });
+        await store('Item', objectId, 'data', { x: longOperation() });
+
+        const response = await send('GET', `/classes/Item/${objectId}`);
+        expect(response.status).toBe(200);
+        expect(response.data.data.x.objects.length).toBe(100000);
+        expect(response.elapsed).toBeLessThan(2000);
+      });
+
+      it('builds the user of a session in time', async () => {
+        let profile;
+        Parse.Cloud.define('profile', ({ user }) => {
+          profile = user.get('profile');
+        });
+        const user = { username: 'user', password: 'password', profile: {} };
+        const { objectId, sessionToken } = (await send('POST', '/users', user)).data;
+        await store('_User', objectId, 'profile', { x: longOperation() });
+        const session = { 'X-Parse-Session-Token': sessionToken };
+
+        // The second request takes the user from the cache
+        for (let i = 0; i < 2; i++) {
+          const response = await send('GET', '/users/me', undefined, session);
+          expect(response.status).toBe(200);
+          expect(response.elapsed).toBeLessThan(2000);
+        }
+        const response = await send('POST', '/functions/profile', {}, session);
+        expect(response.status).toBe(200);
+        expect(response.elapsed).toBeLessThan(2000);
+        expect(Object.getPrototypeOf(profile.x)).toBe(Object.prototype);
+        expect(profile.x.__op).toBe('AddUnique');
+        expect(profile.x.objects.length).toBe(100000);
+      });
+
+      it('builds the user of each request with its own copy of the value', async () => {
+        Parse.Cloud.define('add', ({ user }) => user.get('profile').x.objects.push(2));
+        const user = { username: 'user', password: 'password', profile: {} };
+        const { objectId, sessionToken } = (await send('POST', '/users', user)).data;
+        await store('_User', objectId, 'profile', { x: { __op: 'Remove', objects: [1] } });
+        const session = { 'X-Parse-Session-Token': sessionToken };
+
+        // The requests after the first take the user from the cache
+        const lengths = [];
+        for (let i = 0; i < 3; i++) {
+          lengths.push((await send('POST', '/functions/add', {}, session)).data.result);
+        }
+        expect(lengths).toEqual([2, 2, 2]);
+      });
+
+      it('runs a Cloud Code query for the object in time', async () => {
+        Parse.Cloud.define('count', async () => {
+          const [object] = await new Parse.Query('Item').find({ useMasterKey: true });
+          return object.get('data').x.objects.length;
+        });
+        const objectId = await create({ data: {} });
+        await store('Item', objectId, 'data', { x: longOperation() });
+
+        const response = await send('POST', '/functions/count', {});
+        expect(response.status).toBe(200);
+        expect(response.data.result).toBe(100000);
+        expect(response.elapsed).toBeLessThan(2000);
+      });
+
+      describe('LiveQuery', () => {
+        let client;
+
+        beforeEach(async () => {
+          Parse.CoreManager.getLiveQueryController().setDefaultLiveQueryClient(null);
+          await reconfigureServer({
+            liveQuery: { classNames: ['Item'] },
+            startLiveQueryServer: true,
+            verbose: false,
+            silent: true,
+          });
+          client = new Parse.LiveQueryClient({
+            applicationId: Parse.applicationId,
+            serverURL: 'ws://localhost:8378',
+            javascriptKey: 'test',
+          });
+          client.open();
+        });
+
+        afterEach(async () => {
+          await client.close();
+        });
+
+        it('publishes the update of an object with the value', async () => {
+          const value = { x: failing };
+          const objectId = await create({ data: {}, count: 0 });
+          await store('Item', objectId, 'data', value);
+          const subscription = client.subscribe(new Parse.Query('Item'));
+          await subscription.subscribePromise;
+          const published = new Promise(resolve => subscription.on('update', resolve));
+
+          const response = await send('PUT', `/classes/Item/${objectId}`, { count: 1 });
+          expect(response.status).toBe(200);
+          const object = await published;
+          expect(object.get('count')).toBe(1);
+          expect(object.get('data')).toEqual(value);
+        });
+      });
+    });
+
+    describe('write', () => {
+      const operation = { __op: 'Increment', amount: 1 };
+      const pointer = { __type: 'Pointer', className: 'Other', objectId: 'abc' };
+      const file = {
+        __type: 'File',
+        name: 'file.txt',
+        url: 'http://localhost:8378/1/files/test/file.txt',
+      };
+      const cases = {
+        'in an object': { data: { x: operation } },
+        'in an array': { list: [operation] },
+        'in an object of an array in an object': { data: { a: [{ b: operation }] } },
+        'in the objects of an Add operation': { list: { __op: 'Add', objects: [operation] } },
+        'in the objects of an AddUnique operation': {
+          list: { __op: 'AddUnique', objects: [{ x: operation }] },
+        },
+        'in the objects of a Remove operation': { list: { __op: 'Remove', objects: [operation] } },
+        'in the objects of an operation of a Batch': {
+          others: {
+            __op: 'Batch',
+            ops: [{ __op: 'AddRelation', objects: [{ ...pointer, count: operation }] }],
+          },
+        },
+        'in a pointer': { data: { x: { ...pointer, count: operation } } },
+        'in an embedded object': {
+          data: { x: { ...pointer, __type: 'Object', count: operation } },
+        },
+        'beside the keys of a file': { data: { x: { ...file, __op: 'Delete' } } },
+        'whose name is not a string': { data: { x: { __op: 1 } } },
+      };
+
+      for (const [name, fields] of Object.entries(cases)) {
+        it(`rejects an operation ${name} on create`, async () => {
+          const response = await send('POST', '/classes/Item', fields);
+          expect(response.status).toBe(400);
+          expect(response.data).toEqual(nestedKeyError);
+          expect(await find()).toEqual([]);
+        });
+
+        it(`rejects an operation ${name} on update with the master key`, async () => {
+          const objectId = await create({ count: 0 });
+          const response = await send('PUT', `/classes/Item/${objectId}`, fields, masterKey);
+          expect(response.status).toBe(400);
+          expect(response.data).toEqual(nestedKeyError);
+          const [object] = await find();
+          expect(object.updatedAt).toBe(object.createdAt);
+        });
+      }
+
+      it('rejects an operation in a value of a dot notation key', async () => {
+        const objectId = await create({ data: { a: 1 } });
+        const response = await send('PUT', `/classes/Item/${objectId}`, {
+          'data.b': { x: operation },
+        });
+        expect(response.status).toBe(400);
+        expect(response.data).toEqual(nestedKeyError);
+        expect((await find())[0].data).toEqual({ a: 1 });
+      });
+
+      it('rejects a dot notation key with the operation key as a segment', async () => {
+        const objectId = await create({ data: { a: 1 } });
+        const cases = [
+          { 'data.__op': 'AddUnique', 'data.objects': [1] },
+          { 'data.__op': { __op: 'AddUnique', objects: [1, 1] } },
+          { 'data.x.__op': 'Delete' },
+          { 'data.__op.x': 1 },
+        ];
+        for (const fields of cases) {
+          const update = await send('PUT', `/classes/Item/${objectId}`, fields, masterKey);
+          expect(update.status).withContext(JSON.stringify(fields)).toBe(400);
+          expect(update.data).withContext(JSON.stringify(fields)).toEqual(nestedKeyError);
+          const created = await send('POST', '/classes/Item', fields);
+          expect(created.status).withContext(JSON.stringify(fields)).toBe(400);
+          expect(created.data).withContext(JSON.stringify(fields)).toEqual(nestedKeyError);
+        }
+        const objects = await find();
+        expect(objects.length).toBe(1);
+        expect(objects[0].data).toEqual({ a: 1 });
+      });
+
+      it('accepts a dot notation key with a segment that starts with the operation key', async () => {
+        const objectId = await create({ data: { a: 1 } });
+        const response = await send('PUT', `/classes/Item/${objectId}`, {
+          'data.__operation': 1,
+          'data.b.__op2': 2,
+        });
+        expect(response.status).toBe(200);
+        expect((await find())[0].data).toEqual({ a: 1, __operation: 1, b: { __op2: 2 } });
+      });
+
+      it('rejects an operation in a value on sign-up', async () => {
+        const response = await send('POST', '/users', {
+          username: 'user',
+          password: 'password',
+          profile: { x: operation },
+        });
+        expect(response.status).toBe(400);
+        expect(response.data).toEqual(nestedKeyError);
+        expect(await find('_User')).toEqual([]);
+      });
+
+      it('rejects an operation in the auth data of a user', async () => {
+        const response = await send('POST', '/users', {
+          authData: { anonymous: { id: '00000000-0000-4000-8000-000000000000', x: operation } },
+        });
+        expect(response.status).toBe(400);
+        expect(response.data).toEqual(nestedKeyError);
+        expect(await find('_User')).toEqual([]);
+      });
+
+      it('rejects an operation that a beforeSave trigger sets in a value', async () => {
+        Parse.Cloud.beforeSave('Item', ({ object }) => {
+          object.set('data', { x: { __op: 'Increment', amount: 1 } });
+        });
+        const response = await send('POST', '/classes/Item', { count: 0 });
+        expect(response.status).toBe(400);
+        expect(response.data).toEqual(nestedKeyError);
+        expect(await find()).toEqual([]);
+      });
+
+      it('rejects a long operation in a value in time', async () => {
+        Parse.Cloud.beforeSave('Item', () => {});
+        const fields = { data: { x: longOperation() } };
+        const user = { username: 'user', password: 'password', ...fields };
+        for (const path of ['/classes/Item', '/users']) {
+          const response = await send('POST', path, path === '/users' ? user : fields);
+          expect(response.status).toBe(400);
+          expect(response.data).toEqual(nestedKeyError);
+          expect(response.elapsed).toBeLessThan(2000);
+        }
+      });
+
+      for (const trigger of ['no trigger', 'a beforeSave trigger', 'an afterSave trigger']) {
+        it(`applies the operations of fields with ${trigger}`, async () => {
+          const operations = [];
+          if (trigger !== 'no trigger') {
+            const type = trigger === 'a beforeSave trigger' ? 'beforeSave' : 'afterSave';
+            Parse.Cloud[type]('Item', ({ object }) => {
+              operations.push(object.op('count')?.constructor, object.op('list')?.constructor);
+            });
+          }
+          const objectId = await create({
+            count: { __op: 'Increment', amount: 2 },
+            list: { __op: 'Add', objects: [1, pointer] },
+            tags: { __op: 'AddUnique', objects: ['a'] },
+            none: { __op: 'Remove', objects: [1] },
+            gone: { __op: 'Delete' },
+            data: { n: 1 },
+          });
+          expect((await find())[0]).toEqual(
+            jasmine.objectContaining({
+              count: 2,
+              list: [1, pointer],
+              tags: ['a'],
+              none: [],
+              data: { n: 1 },
+            })
+          );
+          const response = await send('PUT', `/classes/Item/${objectId}`, {
+            count: { __op: 'Increment', amount: 1 },
+            list: { __op: 'Remove', objects: [1] },
+            tags: { __op: 'AddUnique', objects: ['a', 'b'] },
+            none: { __op: 'Delete' },
+            'data.n': { __op: 'Increment', amount: 1 },
+            'data.gone': { __op: 'Delete' },
+          });
+          expect(response.status).toBe(200);
+          const [object] = await find();
+          expect(object).toEqual(
+            jasmine.objectContaining({
+              count: 3,
+              list: [pointer],
+              tags: ['a', 'b'],
+              data: { n: 2 },
+            })
+          );
+          expect(object.none).toBeUndefined();
+          if (trigger === 'a beforeSave trigger') {
+            // The operations of the request, as the object of the trigger holds them
+            expect(operations).toEqual([
+              Parse.Op.Increment,
+              Parse.Op.Add,
+              Parse.Op.Increment,
+              Parse.Op.Remove,
+            ]);
+          }
+        });
+      }
+
+      it('holds null for a field with an unknown operation in the object of a beforeSave trigger', async () => {
+        const seen = [];
+        Parse.Cloud.beforeSave('Item', ({ object }) => {
+          seen.push(object.get('field'));
+        });
+        const objectId = await create({ count: 0 });
+        await send('PUT', `/classes/Item/${objectId}`, { field: { __op: 'Unknown' } });
+        expect(seen).toEqual([undefined, null]);
+      });
+
+      it('applies the relation operations of a Batch with a beforeSave trigger', async () => {
+        Parse.Cloud.beforeSave('Item', () => {});
+        const [first, second] = await Parse.Object.saveAll([
+          new Parse.Object('Other'),
+          new Parse.Object('Other'),
+        ]);
+        const item = new Parse.Object('Item');
+        item.relation('others').add(first);
+        await item.save();
+        item.relation('others').add(second);
+        item.relation('others').remove(first);
+        expect(item.op('others').toJSON().__op).toBe('Batch');
+        await item.save();
+
+        const others = await item.relation('others').query().find();
+        expect(others.map(other => other.id)).toEqual([second.id]);
       });
     });
   });
