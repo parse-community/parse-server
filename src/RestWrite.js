@@ -18,6 +18,7 @@ import { requiredColumns } from './Controllers/SchemaController';
 import { createSanitizedError } from './Error';
 import { applyAuthDataOptimisticLock } from './AuthDataLock';
 import * as InstallationDedup from './InstallationDedup';
+import { operationFromJSON } from './FieldOperations';
 
 // Operations whose result the database computes from the stored value
 const computedOperations = ['Increment', 'Add', 'AddUnique', 'Remove'];
@@ -2086,14 +2087,30 @@ RestWrite.prototype.objectId = function () {
 
 // Returns a copy of the data and delete bad keys (_auth_data, _hashed_password...)
 RestWrite.prototype.sanitizedData = function () {
+  // The SDK decodes an operation as data, so the operations of the fields are built here
+  let operations;
   const data = Object.keys(this.data).reduce((data, key) => {
+    const value = data[key];
     // Regexp comes from Parse.Object.prototype.validate
     if (!/^[A-Za-z][0-9A-Za-z_]*$/.test(key)) {
       delete data[key];
+    } else if (value !== null && typeof value === 'object' && typeof value.__op === 'string') {
+      operations ||= {};
+      operations[key] = operationFromJSON(value);
+      data[key] = null;
     }
     return data;
   }, this.cloneWithFileUrls(this.data));
-  return Parse._decode(undefined, data);
+  const decoded = Parse._decode(undefined, data);
+  if (operations) {
+    for (const key of Object.keys(operations)) {
+      // The SDK leaves out the keys that it does not set
+      if (hasOwn(decoded, key)) {
+        decoded[key] = operations[key];
+      }
+    }
+  }
+  return decoded;
 };
 
 // A raw view of the object's fields (stored values overlaid with whole-field
@@ -2403,7 +2420,7 @@ RestWrite.prototype._setDotNotationKeys = function (
       // A subdocument includes the operations that precede one of its keys
       if (position < lastSubdocumentKey.get(field)) {
         const operation =
-          data[key] == null ? new Parse.Op.Set(data[key]) : Parse._decode(undefined, data[key]);
+          data[key] == null ? new Parse.Op.Set(data[key]) : operationFromJSON(data[key]);
         if (operation) {
           applyToEstimate(subdocuments, key, operation, copies, {
             growth,
