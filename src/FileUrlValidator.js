@@ -37,32 +37,4 @@ function validateFileUrl(fileUrl, config) {
   throw new Parse.Error(Parse.Error.FILE_SAVE_ERROR, `File URL domain '${parsedUrl.hostname}' is not allowed.`);
 }
 
-/**
- * Recursively scans an object for File type fields and validates their URLs.
- * @param {any} obj - The object to scan.
- * @param {Object} config - The Parse Server config object.
- * @throws {Parse.Error} If any File URL is not allowed.
- */
-function validateFileUrlsInObject(obj, config) {
-  if (obj == null || typeof obj !== 'object') {
-    return;
-  }
-  if (Array.isArray(obj)) {
-    for (const item of obj) {
-      validateFileUrlsInObject(item, config);
-    }
-    return;
-  }
-  if (obj.__type === 'File' && obj.url) {
-    validateFileUrl(obj.url, config);
-    return;
-  }
-  for (const key of Object.keys(obj)) {
-    const value = obj[key];
-    if (value && typeof value === 'object') {
-      validateFileUrlsInObject(value, config);
-    }
-  }
-}
-
-module.exports = { validateFileUrl, validateFileUrlsInObject };
+module.exports = { validateFileUrl };

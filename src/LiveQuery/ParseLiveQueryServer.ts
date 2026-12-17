@@ -27,6 +27,8 @@ import DatabaseController from '../Controllers/DatabaseController';
 import { enforceRoleSecurity } from '../SharedRest';
 import RestQuery from '../RestQuery';
 import { isDeepStrictEqual } from 'util';
+// Keeps the SDK from building an operation out of the data of an object
+import '../FieldOperations';
 
 
 class ParseLiveQueryServer {
