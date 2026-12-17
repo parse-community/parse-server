@@ -20020,4 +20020,316 @@ describe('Vulnerabilities', () => {
       });
     });
   });
+
+  describe('(GHSA-ghfx-wcrf-mr56) LiveQuery event for a save that changes a pointer permission field', () => {
+    const { sleep } = require('../lib/TestUtils');
+    const restHeaders = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+      'Content-Type': 'application/json',
+    };
+    const masterHeaders = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-Master-Key': 'test',
+      'Content-Type': 'application/json',
+    };
+    const owner = { owner: { type: 'Pointer', targetClass: '_User' } };
+    const pointer = objectId => ({ __type: 'Pointer', className: '_User', objectId });
+    // The event, the secret of its object and the secret of its original object, or false
+    // if the event has no original object
+    const summary = events =>
+      events.map(({ event, object, original }) => [
+        event,
+        object.secret,
+        original ? original.secret : false,
+      ]);
+    let clients;
+
+    beforeEach(async () => {
+      clients = [];
+      await configure();
+    });
+
+    afterEach(async () => {
+      await Promise.all(clients.map(client => client.close()));
+    });
+
+    async function configure(options) {
+      Parse.CoreManager.getLiveQueryController().setDefaultLiveQueryClient(null);
+      await reconfigureServer({
+        liveQuery: { classNames: ['Document'] },
+        liveQueryServerOptions: { keyPairs: { masterKey: 'test', javascriptKey: 'test' } },
+        startLiveQueryServer: true,
+        verbose: false,
+        silent: true,
+        ...options,
+      });
+    }
+
+    // Waits for an event of the subscription, then for events that the server sends late
+    const sent = async events => {
+      for (let i = 0; events.length === 0; i++) {
+        if (i === 500) {
+          throw new Error('Timed out');
+        }
+        await sleep(10);
+      }
+      await sleep(500);
+    };
+
+    async function signUp(username) {
+      const response = await request({
+        method: 'POST',
+        url: `${Parse.serverURL}/users`,
+        headers: restHeaders,
+        body: { username, password: 'password' },
+      });
+      return { id: response.data.objectId, sessionToken: response.data.sessionToken };
+    }
+
+    // A class that nobody reads without the master key, unless `permissions` grant it
+    async function createClass(fields, permissions) {
+      await request({
+        method: 'POST',
+        url: `${Parse.serverURL}/schemas/Document`,
+        headers: masterHeaders,
+        body: {
+          className: 'Document',
+          fields: { secret: { type: 'String' }, other: { type: 'String' }, ...fields },
+          classLevelPermissions: {
+            find: {},
+            get: {},
+            count: {},
+            create: {},
+            update: {},
+            delete: {},
+            addField: {},
+            protectedFields: { '*': [] },
+            ...permissions,
+          },
+        },
+      });
+    }
+
+    async function save(objectId, body) {
+      const response = await request({
+        method: objectId ? 'PUT' : 'POST',
+        url: `${Parse.serverURL}/classes/Document${objectId ? `/${objectId}` : ''}`,
+        headers: masterHeaders,
+        body,
+      });
+      return objectId || response.data.objectId;
+    }
+
+    // Resolves with the events of a subscription to the class
+    async function subscribe({ sessionToken, masterKey, where = {}, watch } = {}) {
+      const client = new Parse.LiveQueryClient({
+        applicationId: Parse.applicationId,
+        serverURL: 'ws://localhost:8378',
+        javascriptKey: 'test',
+        masterKey,
+        sessionToken,
+      });
+      clients.push(client);
+      client.open();
+      const query = new Parse.Query('Document');
+      query.withJSON({ where });
+      if (watch) {
+        query.watch(watch);
+      }
+      const subscription = client.subscribe(query, sessionToken);
+      const events = [];
+      for (const event of ['create', 'enter', 'update', 'leave', 'delete']) {
+        // The second argument is the original object if the event has one
+        subscription.on(event, (object, original) =>
+          events.push({
+            event,
+            object: object.toJSON(),
+            original: original instanceof Parse.Object ? original.toJSON() : undefined,
+          })
+        );
+      }
+      await subscription.subscribePromise;
+      return events;
+    }
+
+    it('sends an enter event without the original object to a user who gains read access through readUserFields', async () => {
+      const alice = await signUp('alice');
+      const bob = await signUp('bob');
+      const carol = await signUp('carol');
+      await createClass(owner, { readUserFields: ['owner'] });
+      const objectId = await save(null, { owner: pointer(alice.id), secret: 'before' });
+      const gaining = await subscribe({ sessionToken: bob.sessionToken });
+      const losing = await subscribe({ sessionToken: alice.sessionToken });
+      const other = await subscribe({ sessionToken: carol.sessionToken });
+      const anonymous = await subscribe();
+      const master = await subscribe({ masterKey: 'test' });
+      await save(objectId, { owner: pointer(bob.id), secret: 'after' });
+      await sent(master);
+      expect(summary(master)).toEqual([['update', 'after', 'before']]);
+      expect(summary(gaining)).toEqual([['enter', 'after', false]]);
+      expect(losing.map(({ object }) => object.secret)).not.toContain('after');
+      expect(other).toEqual([]);
+      expect(anonymous).toEqual([]);
+    });
+
+    it('sends an enter event without the original object to a user who gains read access through pointerFields of the find operation', async () => {
+      const alice = await signUp('alice');
+      const bob = await signUp('bob');
+      await createClass(owner, { find: { pointerFields: ['owner'] } });
+      const objectId = await save(null, { owner: pointer(alice.id), secret: 'before' });
+      const events = await subscribe({ sessionToken: bob.sessionToken });
+      const master = await subscribe({ masterKey: 'test' });
+      await save(objectId, { owner: pointer(bob.id), secret: 'after' });
+      await sent(master);
+      expect(summary(master)).toEqual([['update', 'after', 'before']]);
+      expect(summary(events)).toEqual([['enter', 'after', false]]);
+    });
+
+    it('sends an enter event without the original object to a user who gains read access through pointerFields of the get operation', async () => {
+      const alice = await signUp('alice');
+      const bob = await signUp('bob');
+      await createClass(owner, { find: { '*': true }, get: { pointerFields: ['owner'] } });
+      const objectId = await save(null, { owner: pointer(alice.id), secret: 'before' });
+      const events = await subscribe({ sessionToken: bob.sessionToken, where: { objectId } });
+      const master = await subscribe({ masterKey: 'test', where: { objectId } });
+      await save(objectId, { owner: pointer(bob.id), secret: 'after' });
+      await sent(master);
+      expect(summary(master)).toEqual([['update', 'after', 'before']]);
+      expect(summary(events)).toEqual([['enter', 'after', false]]);
+    });
+
+    it('sends an enter event without the original object to a user who is added to an array of pointers', async () => {
+      const alice = await signUp('alice');
+      const bob = await signUp('bob');
+      await createClass({ readers: { type: 'Array' } }, { readUserFields: ['readers'] });
+      const objectId = await save(null, { readers: [pointer(alice.id)], secret: 'before' });
+      const added = await subscribe({ sessionToken: bob.sessionToken });
+      const present = await subscribe({ sessionToken: alice.sessionToken });
+      await save(objectId, { readers: [pointer(alice.id), pointer(bob.id)], secret: 'after' });
+      await sent(present);
+      expect(summary(present)).toEqual([['update', 'after', 'before']]);
+      expect(summary(added)).toEqual([['enter', 'after', false]]);
+    });
+
+    it('does not match the object before the save against the subscription of a user who gains read access', async () => {
+      const alice = await signUp('alice');
+      const bob = await signUp('bob');
+      await createClass(owner, { readUserFields: ['owner'] });
+      const objectId = await save(null, { owner: pointer(alice.id), secret: 'before' });
+      const before = await subscribe({
+        sessionToken: bob.sessionToken,
+        where: { secret: 'before' },
+      });
+      const after = await subscribe({ sessionToken: bob.sessionToken, where: { secret: 'after' } });
+      const neither = await subscribe({
+        sessionToken: bob.sessionToken,
+        where: { secret: 'other' },
+      });
+      const master = await subscribe({ masterKey: 'test' });
+      await save(objectId, { owner: pointer(bob.id), secret: 'after' });
+      await sent(master);
+      expect(summary(before)).toEqual([]);
+      expect(summary(after)).toEqual([['enter', 'after', false]]);
+      expect(summary(neither)).toEqual([]);
+    });
+
+    it('sends an enter event to a user who gains read access whether or not a watched field changes', async () => {
+      const alice = await signUp('alice');
+      const bob = await signUp('bob');
+      await createClass(owner, { readUserFields: ['owner'] });
+      const objectId = await save(null, {
+        owner: pointer(alice.id),
+        secret: 'before',
+        other: 'same',
+      });
+      const changed = await subscribe({ sessionToken: bob.sessionToken, watch: ['secret'] });
+      const unchanged = await subscribe({ sessionToken: bob.sessionToken, watch: ['other'] });
+      const master = await subscribe({ masterKey: 'test' });
+      await save(objectId, { owner: pointer(bob.id), secret: 'after' });
+      await sent(master);
+      expect(summary(changed)).toEqual([['enter', 'after', false]]);
+      expect(summary(unchanged)).toEqual([['enter', 'after', false]]);
+    });
+
+    it('does not send the object before the save to a user who gains read access through the pointer field and loses it through the ACL', async () => {
+      const alice = await signUp('alice');
+      const bob = await signUp('bob');
+      await createClass(owner, { readUserFields: ['owner'] });
+      const objectId = await save(null, {
+        owner: pointer(alice.id),
+        secret: 'before',
+        ACL: { [alice.id]: { read: true }, [bob.id]: { read: true } },
+      });
+      const events = await subscribe({ sessionToken: bob.sessionToken });
+      const master = await subscribe({ masterKey: 'test' });
+      await save(objectId, {
+        owner: pointer(bob.id),
+        secret: 'after',
+        ACL: { [alice.id]: { read: true } },
+      });
+      await sent(master);
+      expect(summary(events)).toEqual([]);
+    });
+
+    it('runs the afterEvent trigger without the original object for a user who gains read access', async () => {
+      const seen = [];
+      Parse.Cloud.afterLiveQueryEvent('Document', ({ event, original }) => {
+        seen.push([event, original ? original.get('secret') : false]);
+      });
+      const alice = await signUp('alice');
+      const bob = await signUp('bob');
+      await createClass(owner, { readUserFields: ['owner'] });
+      const objectId = await save(null, { owner: pointer(alice.id), secret: 'before' });
+      const events = await subscribe({ sessionToken: bob.sessionToken });
+      await save(objectId, { owner: pointer(bob.id), secret: 'after' });
+      await sent(events);
+      expect(seen).toEqual([['enter', false]]);
+    });
+
+    it('sends the original object to the user of the pointer field for a save that leaves the field unchanged', async () => {
+      const alice = await signUp('alice');
+      await createClass(owner, { readUserFields: ['owner'] });
+      const objectId = await save(null, { owner: pointer(alice.id), secret: 'before' });
+      const events = await subscribe({ sessionToken: alice.sessionToken });
+      await save(objectId, { secret: 'after' });
+      await sent(events);
+      expect(summary(events)).toEqual([['update', 'after', 'before']]);
+    });
+
+    it('sends the original object to a user who reads the class through a user permission', async () => {
+      const alice = await signUp('alice');
+      const bob = await signUp('bob');
+      const dave = await signUp('dave');
+      await createClass(owner, { find: { [dave.id]: true }, readUserFields: ['owner'] });
+      const objectId = await save(null, { owner: pointer(alice.id), secret: 'before' });
+      const events = await subscribe({ sessionToken: dave.sessionToken });
+      await save(objectId, { owner: pointer(bob.id), secret: 'after' });
+      await sent(events);
+      expect(summary(events)).toEqual([['update', 'after', 'before']]);
+    });
+
+    it('sends the original object to a user who reads the class through a role permission', async () => {
+      await configure({ enableLiveQueryClassLevelPermissionRoles: true });
+      const alice = await signUp('alice');
+      const bob = await signUp('bob');
+      const dave = await signUp('dave');
+      await request({
+        method: 'POST',
+        url: `${Parse.serverURL}/roles`,
+        headers: masterHeaders,
+        body: {
+          name: 'reviewer',
+          ACL: { '*': { read: true } },
+          users: { __op: 'AddRelation', objects: [pointer(dave.id)] },
+        },
+      });
+      await createClass(owner, { find: { 'role:reviewer': true }, readUserFields: ['owner'] });
+      const objectId = await save(null, { owner: pointer(alice.id), secret: 'before' });
+      const events = await subscribe({ sessionToken: dave.sessionToken });
+      await save(objectId, { owner: pointer(bob.id), secret: 'after' });
+      await sent(events);
+      expect(summary(events)).toEqual([['update', 'after', 'before']]);
+    });
+  });
 });
