@@ -25,6 +25,22 @@ function checkTriggers(className, config, types) {
 function checkLiveQuery(className, config) {
   return config.liveQueryController && config.liveQueryController.hasLiveQuery(className);
 }
+
+// Validates the class against the allowClientClassCreation config.
+async function validateClientClassCreation(config, auth, className, schemaController) {
+  if (config.allowClientClassCreation !== false || auth.isMaster || auth.isMaintenance) {
+    return;
+  }
+  const hasClass = await schemaController.hasClass(className);
+  if (hasClass !== true) {
+    throw createSanitizedError(
+      Parse.Error.OPERATION_FORBIDDEN,
+      'This user is not allowed to access non-existent class: ' + className,
+      config
+    );
+  }
+}
+
 async function runFindTriggers(
   config,
   auth,
@@ -220,8 +236,9 @@ function del(config, auth, className, objectId, context) {
       }
     })
     .then(() => config.database.loadSchema())
-    .then(s => {
+    .then(async s => {
       schemaController = s;
+      await validateClientClassCreation(config, auth, className, schemaController);
       const options = {};
       if (!auth.isMaster && !auth.isMaintenance) {
         options.acl = ['*'];
