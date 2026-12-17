@@ -20409,6 +20409,15 @@ describe('Vulnerabilities', () => {
       protectedFields: { '*': [] },
     };
     const lockedDeleteCLP = { ...publicCLP, delete: {} };
+    const inheritedProperties = [
+      'constructor',
+      'hasOwnProperty',
+      'isPrototypeOf',
+      'propertyIsEnumerable',
+      'toLocaleString',
+      'toString',
+      'valueOf',
+    ];
     const send = (method, path, extraHeaders = {}, body) =>
       request({
         method,
@@ -20466,6 +20475,13 @@ describe('Vulnerabilities', () => {
       it('rejects delete on a class that does not exist with the method override', async () => {
         const response = await send('POST', '/classes/NoSuchClass/abc', {}, { _method: 'DELETE' });
         expect(response.data.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
+      });
+
+      it('rejects delete on a class name that is an inherited object property', async () => {
+        for (const className of inheritedProperties) {
+          const response = await send('DELETE', `/classes/${className}/abc`);
+          expect(response.data.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
+        }
       });
 
       it('rejects delete of an object of a class that is not in the schema cache', async () => {
@@ -20558,7 +20574,7 @@ describe('Vulnerabilities', () => {
         const collection = name => Config.get('test').database.adapter.database.collection(name);
 
         afterEach(async () => {
-          for (const name of ['test_NotAClass', 'test_other__SCHEMA']) {
+          for (const name of ['test_NotAClass', 'test_other__SCHEMA', 'test_constructor']) {
             await collection(name)
               .drop()
               .catch(() => {});
@@ -20577,6 +20593,13 @@ describe('Vulnerabilities', () => {
           const response = await send('DELETE', '/classes/NotAClass/abc', await signUp());
           expect(response.data.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
           expect(await collection('test_NotAClass').countDocuments()).toBe(1);
+        });
+
+        it('does not delete a document of a collection named like an inherited object property', async () => {
+          await collection('test_constructor').insertOne({ _id: 'abc' });
+          const response = await send('DELETE', '/classes/constructor/abc');
+          expect(response.data.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
+          expect(await collection('test_constructor').countDocuments()).toBe(1);
         });
 
         it('does not delete a document of a schema collection with a longer collection prefix', async () => {
