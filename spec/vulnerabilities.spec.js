@@ -20044,10 +20044,11 @@ describe('Vulnerabilities', () => {
         original ? original.secret : false,
       ]);
     let clients;
+    let liveQueryServer;
 
     beforeEach(async () => {
       clients = [];
-      await configure();
+      ({ liveQueryServer } = await configure());
     });
 
     afterEach(async () => {
@@ -20056,7 +20057,7 @@ describe('Vulnerabilities', () => {
 
     async function configure(options) {
       Parse.CoreManager.getLiveQueryController().setDefaultLiveQueryClient(null);
-      await reconfigureServer({
+      return reconfigureServer({
         liveQuery: { classNames: ['Document'] },
         liveQueryServerOptions: { keyPairs: { masterKey: 'test', javascriptKey: 'test' } },
         startLiveQueryServer: true,
@@ -20111,11 +20112,14 @@ describe('Vulnerabilities', () => {
       });
     }
 
-    async function save(objectId, body) {
+    // Saves with the master key, or as the user of the session
+    async function save(objectId, body, sessionToken) {
       const response = await request({
         method: objectId ? 'PUT' : 'POST',
         url: `${Parse.serverURL}/classes/Document${objectId ? `/${objectId}` : ''}`,
-        headers: masterHeaders,
+        headers: sessionToken
+          ? { ...restHeaders, 'X-Parse-Session-Token': sessionToken }
+          : masterHeaders,
         body,
       });
       return objectId || response.data.objectId;
@@ -20212,6 +20216,40 @@ describe('Vulnerabilities', () => {
       expect(summary(added)).toEqual([['enter', 'after', false]]);
     });
 
+    it('sends an enter event without the original object to a user who gains read access through one of several pointer fields', async () => {
+      const alice = await signUp('alice');
+      const bob = await signUp('bob');
+      await createClass(
+        { ...owner, reviewer: { type: 'Pointer', targetClass: '_User' } },
+        { find: { pointerFields: ['reviewer'] }, readUserFields: ['owner'] }
+      );
+      const objectId = await save(null, { owner: pointer(alice.id), secret: 'before' });
+      const gaining = await subscribe({ sessionToken: bob.sessionToken });
+      const present = await subscribe({ sessionToken: alice.sessionToken });
+      await save(objectId, { reviewer: pointer(bob.id), secret: 'after' });
+      await sent(present);
+      expect(summary(present)).toEqual([['update', 'after', 'before']]);
+      expect(summary(gaining)).toEqual([['enter', 'after', false]]);
+    });
+
+    it('sends an enter event without the original object to a user who gains read access through a pointer field that the saving user cannot read', async () => {
+      const alice = await signUp('alice');
+      const bob = await signUp('bob');
+      const carol = await signUp('carol');
+      await createClass(owner, {
+        update: { '*': true },
+        readUserFields: ['owner'],
+        protectedFields: { '*': ['owner'] },
+      });
+      const objectId = await save(null, { owner: pointer(alice.id), secret: 'before' });
+      const events = await subscribe({ sessionToken: bob.sessionToken });
+      const master = await subscribe({ masterKey: 'test' });
+      await save(objectId, { owner: pointer(bob.id), secret: 'after' }, carol.sessionToken);
+      await sent(master);
+      expect(summary(master)).toEqual([['update', 'after', 'before']]);
+      expect(summary(events)).toEqual([['enter', 'after', false]]);
+    });
+
     it('does not match the object before the save against the subscription of a user who gains read access', async () => {
       const alice = await signUp('alice');
       const bob = await signUp('bob');
@@ -20285,6 +20323,25 @@ describe('Vulnerabilities', () => {
       await save(objectId, { owner: pointer(bob.id), secret: 'after' });
       await sent(events);
       expect(seen).toEqual([['enter', false]]);
+    });
+
+    it('tests the pointer permission of the object before the save only if the save changes a pointer permission field', async () => {
+      const alice = await signUp('alice');
+      const bob = await signUp('bob');
+      await createClass(owner, { readUserFields: ['owner'] });
+      const objectId = await save(null, { owner: pointer(alice.id), secret: 'before' });
+      const present = await subscribe({ sessionToken: alice.sessionToken });
+      const matchesCLP = spyOn(liveQueryServer, '_matchesCLP').and.callThrough();
+      // The sixth argument is the object before the save
+      const tested = () => matchesCLP.calls.allArgs().map(args => args[5] !== undefined);
+      await save(objectId, { secret: 'after' });
+      await sent(present);
+      expect(tested()).toEqual([false]);
+      matchesCLP.calls.reset();
+      const gaining = await subscribe({ sessionToken: bob.sessionToken });
+      await save(objectId, { owner: pointer(bob.id) });
+      await sent(gaining);
+      expect(tested()).toEqual([true, true]);
     });
 
     it('sends the original object to the user of the pointer field for a save that leaves the field unchanged', async () => {
