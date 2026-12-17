@@ -1,3 +1,10 @@
+## [9.12.1-alpha.12](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.11...9.12.1-alpha.12) (2026-12-17)
+
+
+### Bug Fixes
+
+* LiveQuery discloses object data to a subscriber across a pointer permission read-access change ([GHSA-ghfx-wcrf-mr56](https://github.com/parse-community/parse-server/security/advisories/GHSA-ghfx-wcrf-mr56)) ([#10992](https://github.com/parse-community/parse-server/issues/10992)) ([c2f69b5](https://github.com/parse-community/parse-server/commit/c2f69b57896bf6d1684a35413ebe831f59881c44))
+
 ## [9.12.1-alpha.11](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.10...9.12.1-alpha.11) (2026-12-17)
 
 
