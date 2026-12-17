@@ -1,6 +1,6 @@
 'use strict';
 
-const { validateFileUrl, validateFileUrlsInObject } = require('../src/FileUrlValidator');
+const { validateFileUrl } = require('../src/FileUrlValidator');
 
 describe('FileUrlValidator', () => {
   describe('validateFileUrl', () => {
@@ -80,62 +80,6 @@ describe('FileUrlValidator', () => {
       expect(() => validateFileUrl('https://example.com.malicious.example.com/file.txt', config)).toThrowError(
         /not allowed/
       );
-    });
-  });
-
-  describe('validateFileUrlsInObject', () => {
-    const config = { fileUpload: { allowedFileUrlDomains: ['example.com'] } };
-
-    it('validates file URLs in flat objects', () => {
-      expect(() =>
-        validateFileUrlsInObject(
-          { file: { __type: 'File', name: 'test.txt', url: 'http://malicious.example.com/file' } },
-          config
-        )
-      ).toThrowError(/not allowed/);
-    });
-
-    it('validates file URLs in nested objects', () => {
-      expect(() =>
-        validateFileUrlsInObject(
-          { nested: { deep: { file: { __type: 'File', name: 'test.txt', url: 'http://malicious.example.com/file' } } } },
-          config
-        )
-      ).toThrowError(/not allowed/);
-    });
-
-    it('validates file URLs in arrays', () => {
-      expect(() =>
-        validateFileUrlsInObject(
-          [{ __type: 'File', name: 'test.txt', url: 'http://malicious.example.com/file' }],
-          config
-        )
-      ).toThrowError(/not allowed/);
-    });
-
-    it('allows files without URLs', () => {
-      expect(() =>
-        validateFileUrlsInObject(
-          { file: { __type: 'File', name: 'test.txt' } },
-          config
-        )
-      ).not.toThrow();
-    });
-
-    it('allows files with permitted URLs', () => {
-      expect(() =>
-        validateFileUrlsInObject(
-          { file: { __type: 'File', name: 'test.txt', url: 'http://example.com/file.txt' } },
-          config
-        )
-      ).not.toThrow();
-    });
-
-    it('handles null, undefined, and primitive values', () => {
-      expect(() => validateFileUrlsInObject(null, config)).not.toThrow();
-      expect(() => validateFileUrlsInObject(undefined, config)).not.toThrow();
-      expect(() => validateFileUrlsInObject('string', config)).not.toThrow();
-      expect(() => validateFileUrlsInObject(42, config)).not.toThrow();
     });
   });
 });

@@ -1,3 +1,10 @@
+## [9.12.1-alpha.11](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.10...9.12.1-alpha.11) (2026-12-17)
+
+
+### Bug Fixes
+
+* Object field with a nested operation value can block the event loop ([GHSA-xgxm-q2xm-q6f6](https://github.com/parse-community/parse-server/security/advisories/GHSA-xgxm-q2xm-q6f6)) ([#10990](https://github.com/parse-community/parse-server/issues/10990)) ([12f10dc](https://github.com/parse-community/parse-server/commit/12f10dc95477ee6f3e18cd7a45fa543ae9731383))
+
 ## [9.12.1-alpha.10](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.9...9.12.1-alpha.10) (2026-12-14)
 
 
