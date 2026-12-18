@@ -64,7 +64,7 @@ async function runFindTriggers(
   }
 
   // Run beforeFind trigger - may modify query or return objects directly
-  const result = await triggers.maybeRunQueryTrigger(
+  let result = await triggers.maybeRunQueryTrigger(
     triggers.Types.beforeFind,
     className,
     restWhere,
@@ -77,6 +77,23 @@ async function runFindTriggers(
 
   restWhere = result.restWhere || restWhere;
   restOptions = result.restOptions || restOptions;
+
+  // Run beforeFind trigger of the relation target class the query is redirected to
+  let objectsClassName = className;
+  if (!result.objects && restOptions?.redirectClassNameForKey) {
+    result = await RestQuery.runRedirectQueryTrigger({
+      config,
+      auth,
+      className,
+      restWhere,
+      restOptions,
+      context,
+      isGet,
+    });
+    restWhere = result.restWhere;
+    restOptions = result.restOptions;
+    objectsClassName = result.redirectClassName;
+  }
 
   // Short-circuit path: beforeFind returned objects directly
   // Security risk: These objects may have been fetched with master privileges
@@ -97,6 +114,12 @@ async function runFindTriggers(
       if (ids.length > 0) {
         const refilterWhere = isGet ? { objectId: ids[0] } : { objectId: { $in: ids } };
 
+        // Re-filter objects of the queried class against that class, not a relation target class
+        const refilterOptions = { ...restOptions };
+        if (objectsClassName === className) {
+          delete refilterOptions.redirectClassNameForKey;
+        }
+
         // Re-query with proper security: no triggers to avoid infinite loops
         const refilterQuery = await RestQuery({
           method: isGet ? RestQuery.Method.get : RestQuery.Method.find,
@@ -104,10 +127,11 @@ async function runFindTriggers(
           auth,
           className,
           restWhere: refilterWhere,
-          restOptions,
+          restOptions: refilterOptions,
           context,
           runBeforeFind: false,
           runAfterFind: false,
+          redirectClassName: result.redirectClassName,
         });
 
         const refiltered = await refilterQuery.execute();
@@ -119,10 +143,10 @@ async function runFindTriggers(
     const afterFindProcessedObjects = await triggers.maybeRunAfterFindTrigger(
       triggers.Types.afterFind,
       auth,
-      className,
+      objectsClassName,
       objectsForAfterFind,
       config,
-      new Parse.Query(className).withJSON({ where: restWhere, ...restOptions }),
+      new Parse.Query(objectsClassName).withJSON({ where: restWhere, ...restOptions }),
       context,
       isGet
     );
@@ -142,6 +166,7 @@ async function runFindTriggers(
     restOptions,
     context,
     runBeforeFind: false,
+    redirectClassName: result.redirectClassName,
   });
 
   return query.execute();

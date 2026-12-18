@@ -20639,4 +20639,299 @@ describe('Vulnerabilities', () => {
       expect(await exists('Uncached', objectId)).toBe(false);
     });
   });
+
+  describe('(GHSA-chrg-65rv-q3r7) Query redirected to the target class of a relation', () => {
+    const headers = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+      'Content-Type': 'application/json',
+    };
+    const masterHeaders = { 'X-Parse-Master-Key': 'test' };
+    const maintenanceHeaders = { 'X-Parse-Maintenance-Key': 'testing' };
+    const forbidden = { code: Parse.Error.OPERATION_FORBIDDEN, error: 'Secret is not readable' };
+    let parent;
+    let visible;
+    let hidden;
+
+    const find = (className, where, options = {}, extraHeaders = {}) =>
+      request({
+        method: 'GET',
+        url: `http://localhost:8378/1/classes/${className}`,
+        headers: { ...headers, ...extraHeaders },
+        qs: { where: JSON.stringify(where), ...options },
+      }).then(
+        response => response.data,
+        error => error.data
+      );
+    const relatedTo = (object, key) => ({
+      $relatedTo: {
+        object: { __type: 'Pointer', className: object.className, objectId: object.id },
+        key,
+      },
+    });
+    const findRedirected = (options = {}, extraHeaders = {}) =>
+      find(
+        'Parent',
+        relatedTo(parent, 'secrets'),
+        { redirectClassNameForKey: 'secrets', ...options },
+        extraHeaders
+      );
+    const denySecrets = () =>
+      Parse.Cloud.beforeFind('Secret', () => {
+        throw new Parse.Error(Parse.Error.OPERATION_FORBIDDEN, 'Secret is not readable');
+      });
+
+    beforeEach(async () => {
+      visible = new Parse.Object('Secret', { name: 'visible', visible: true });
+      hidden = new Parse.Object('Secret', { name: 'hidden', visible: false });
+      await Parse.Object.saveAll([visible, hidden]);
+      parent = new Parse.Object('Parent', { name: 'parent' });
+      parent.relation('secrets').add([visible, hidden]);
+      await parent.save();
+    });
+
+    it('runs the beforeFind trigger of the target class', async () => {
+      denySecrets();
+      expect(await find('Secret', relatedTo(parent, 'secrets'))).toEqual(forbidden);
+      expect(await findRedirected()).toEqual(forbidden);
+    });
+
+    it('runs the beforeFind validator of the target class that requires the master key', async () => {
+      Parse.Cloud.beforeFind('Secret', () => {}, { requireMaster: true });
+      expect(await findRedirected()).toEqual({
+        code: Parse.Error.VALIDATION_ERROR,
+        error: 'Validation failed. Master key is required to complete this request.',
+      });
+      const response = await findRedirected({}, masterHeaders);
+      expect(response.results.length).toBe(2);
+    });
+
+    it('runs the beforeFind validator of the target class that requires a user', async () => {
+      Parse.Cloud.beforeFind('Secret', () => {}, { requireUser: true });
+      expect(await findRedirected()).toEqual({
+        code: Parse.Error.VALIDATION_ERROR,
+        error: 'Validation failed. Please login to continue.',
+      });
+      const user = await Parse.User.signUp('user', 'password');
+      const response = await findRedirected(
+        {},
+        { 'X-Parse-Session-Token': user.getSessionToken() }
+      );
+      expect(response.results.length).toBe(2);
+    });
+
+    it('applies the constraints that the beforeFind trigger of the target class adds', async () => {
+      Parse.Cloud.beforeFind('Secret', req => {
+        req.query.equalTo('visible', true);
+      });
+      const response = await findRedirected();
+      expect(response.results.map(result => result.name)).toEqual(['visible']);
+    });
+
+    it('applies the options that the beforeFind trigger of the target class sets', async () => {
+      Parse.Cloud.beforeFind('Secret', req => {
+        req.query.select('name');
+        req.query.ascending('name');
+        req.query.limit(1);
+      });
+      const response = await findRedirected();
+      expect(response.results.length).toBe(1);
+      expect(response.results[0].name).toBe('hidden');
+      expect(response.results[0].visible).toBeUndefined();
+    });
+
+    it('runs the beforeFind trigger of the target class for a count', async () => {
+      const counts = [];
+      Parse.Cloud.beforeFind('Secret', req => {
+        counts.push(req.count);
+        req.query.equalTo('visible', true);
+      });
+      const response = await findRedirected({ count: '1', limit: '0' });
+      expect(response.count).toBe(1);
+      expect(counts).toEqual([true]);
+    });
+
+    it('runs the beforeFind trigger of the target class with the master key and the maintenance key', async () => {
+      const masters = [];
+      Parse.Cloud.beforeFind('Secret', req => {
+        masters.push(req.master);
+      });
+      expect((await findRedirected({}, masterHeaders)).results.length).toBe(2);
+      expect((await findRedirected({}, maintenanceHeaders)).results.length).toBe(2);
+      expect(masters).toEqual([true, false]);
+    });
+
+    it('runs the beforeFind trigger of the queried class before the trigger of the target class', async () => {
+      const classNames = [];
+      Parse.Cloud.beforeFind('Parent', req => {
+        classNames.push(req.query.className);
+      });
+      Parse.Cloud.beforeFind('Secret', req => {
+        classNames.push(req.query.className);
+      });
+      const response = await findRedirected();
+      expect(response.results.length).toBe(2);
+      expect(classNames).toEqual(['Parent', 'Secret']);
+    });
+
+    it('runs the beforeFind trigger once for a relation to the queried class', async () => {
+      const friend = new Parse.Object('Parent', { name: 'friend' });
+      await friend.save();
+      parent.relation('friends').add(friend);
+      await parent.save();
+      const classNames = [];
+      Parse.Cloud.beforeFind('Parent', req => {
+        classNames.push(req.query.className);
+      });
+      const response = await find('Parent', relatedTo(parent, 'friends'), {
+        redirectClassNameForKey: 'friends',
+      });
+      expect(response.results.map(result => result.objectId)).toEqual([friend.id]);
+      expect(classNames).toEqual(['Parent']);
+    });
+
+    it('uses the objects that the beforeFind trigger of the target class returns', async () => {
+      const user = await Parse.User.signUp('user', 'password');
+      const other = new Parse.Object('Secret', { name: 'other' });
+      const restricted = new Parse.Object('Secret', { name: 'restricted' });
+      const owned = new Parse.Object('Secret', { name: 'owned' });
+      restricted.setACL(new Parse.ACL());
+      owned.setACL(new Parse.ACL(user));
+      await Parse.Object.saveAll([other, restricted, owned]);
+      Parse.Cloud.beforeFind('Secret', () => [other, restricted, owned]);
+      Parse.Cloud.afterFind('Secret', req => {
+        for (const object of req.objects) {
+          object.set('afterFind', true);
+        }
+        return req.objects;
+      });
+      const summarize = response =>
+        response.results.map(result => [result.name, result.className, result.afterFind]).sort();
+      expect(summarize(await findRedirected())).toEqual([['other', 'Secret', true]]);
+      const session = { 'X-Parse-Session-Token': user.getSessionToken() };
+      expect(summarize(await findRedirected({}, session))).toEqual([
+        ['other', 'Secret', true],
+        ['owned', 'Secret', true],
+      ]);
+      for (const privileged of [masterHeaders, maintenanceHeaders]) {
+        expect(summarize(await findRedirected({}, privileged))).toEqual([
+          ['other', 'Secret', true],
+          ['owned', 'Secret', true],
+          ['restricted', 'Secret', true],
+        ]);
+      }
+    });
+
+    it('checks the objects that the beforeFind trigger of the queried class returns against the queried class', async () => {
+      await reconfigureServer({ allowCustomObjectId: true });
+      const create = (className, body) =>
+        request({
+          method: 'POST',
+          url: `http://localhost:8378/1/classes/${className}`,
+          headers: { ...headers, ...masterHeaders },
+          body,
+        });
+      await create('Secret', { objectId: 'sharedId01', name: 'secret' });
+      await create('Parent', { objectId: 'sharedId01', name: 'linker' });
+      denySecrets();
+      Parse.Cloud.beforeFind('Parent', () => [
+        Parse.Object.extend('Parent').createWithoutData('sharedId01'),
+      ]);
+      const response = await findRedirected();
+      expect(response.results.map(result => result.name)).toEqual(['linker']);
+    });
+
+    it('returns no objects when the beforeFind trigger of the target class returns an empty list', async () => {
+      Parse.Cloud.beforeFind('Secret', () => []);
+      const response = await findRedirected();
+      expect(response.results).toEqual([]);
+    });
+
+    it('runs the beforeFind trigger of the target class for a relation query of an object that was not fetched', async () => {
+      Parse.Cloud.beforeFind('Secret', req => {
+        req.query.equalTo('visible', true);
+      });
+      const unfetched = Parse.Object.extend('Parent').createWithoutData(parent.id);
+      const results = await unfetched.relation('secrets').query().find();
+      expect(results.map(result => [result.className, result.get('name')])).toEqual([
+        ['Secret', 'visible'],
+      ]);
+    });
+
+    it('runs the beforeFind trigger of the target class of a relation that a client adds', async () => {
+      denySecrets();
+      const linker = new Parse.Object('Linker');
+      linker.relation('linked').add(visible);
+      await linker.save();
+      const response = await find('Linker', relatedTo(linker, 'linked'), {
+        redirectClassNameForKey: 'linked',
+      });
+      expect(response).toEqual(forbidden);
+    });
+
+    describe('in a subquery', () => {
+      const subquery = () => ({
+        className: 'Parent',
+        where: relatedTo(parent, 'secrets'),
+        redirectClassNameForKey: 'secrets',
+      });
+      const wheres = () => ({
+        $inQuery: { secret: { $inQuery: subquery() } },
+        $notInQuery: { secret: { $notInQuery: subquery() } },
+        $select: { name: { $select: { query: subquery(), key: 'name' } } },
+        $dontSelect: { name: { $dontSelect: { query: subquery(), key: 'name' } } },
+      });
+
+      beforeEach(async () => {
+        await Parse.Object.saveAll([
+          new Parse.Object('Holder', { name: 'visible', secret: visible }),
+          new Parse.Object('Holder', { name: 'hidden', secret: hidden }),
+        ]);
+      });
+
+      it('runs the beforeFind trigger of the target class', async () => {
+        denySecrets();
+        for (const [operator, where] of Object.entries(wheres())) {
+          expect(await find('Holder', where))
+            .withContext(operator)
+            .toEqual(forbidden);
+        }
+      });
+
+      it('runs the beforeFind validator of the target class', async () => {
+        Parse.Cloud.beforeFind('Secret', () => {}, { requireUser: true });
+        const user = await Parse.User.signUp('user', 'password');
+        const session = { 'X-Parse-Session-Token': user.getSessionToken() };
+        const expected = { $inQuery: 2, $notInQuery: 0, $select: 2, $dontSelect: 0 };
+        for (const [operator, where] of Object.entries(wheres())) {
+          expect(await find('Holder', where))
+            .withContext(operator)
+            .toEqual({
+              code: Parse.Error.VALIDATION_ERROR,
+              error: 'Validation failed. Please login to continue.',
+            });
+          const response = await find('Holder', where, {}, session);
+          expect(response.results.length).withContext(operator).toBe(expected[operator]);
+        }
+      });
+
+      it('applies the constraints that the beforeFind trigger of the target class adds', async () => {
+        Parse.Cloud.beforeFind('Secret', req => {
+          req.query.equalTo('visible', true);
+        });
+        const expected = {
+          $inQuery: ['visible'],
+          $notInQuery: ['hidden'],
+          $select: ['visible'],
+          $dontSelect: ['hidden'],
+        };
+        for (const [operator, where] of Object.entries(wheres())) {
+          const response = await find('Holder', where);
+          expect(response.results.map(result => result.name))
+            .withContext(operator)
+            .toEqual(expected[operator]);
+        }
+      });
+    });
+  });
 });
