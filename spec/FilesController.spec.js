@@ -102,6 +102,138 @@ describe('FilesController', () => {
     expect(anObject.aFile.url).toEqual('mock-url');
   });
 
+  describe('expandFilesInObject', () => {
+    const createFilesController = getFileLocation => {
+      const gridFSAdapter = new GridFSBucketAdapter('mongodb://localhost:27017/parse');
+      gridFSAdapter.getFileLocation = jasmine
+        .createSpy('getFileLocation')
+        .and.callFake(getFileLocation);
+      return { adapter: gridFSAdapter, filesController: new FilesController(gridFSAdapter) };
+    };
+    const file = name => ({ __type: 'File', name });
+
+    it('expands files in arrays, nested objects and nested arrays', async () => {
+      const { adapter, filesController } = createFilesController(
+        async (config, filename) => `http://files.example/${filename}`
+      );
+      const results = [
+        {
+          objectId: 'a',
+          title: 'first',
+          count: 1,
+          tags: ['x', 'y'],
+          cover: file('cover-a.png'),
+          attachments: [file('one.pdf'), { nested: file('two.pdf') }],
+          meta: { deep: { deeper: [[file('three.txt')]] } },
+        },
+        {
+          objectId: 'b',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          location: { __type: 'GeoPoint', latitude: 1, longitude: 2 },
+          owner: { __type: 'Pointer', className: '_User', objectId: 'u' },
+          cover: file('cover-b.png'),
+        },
+      ];
+      await filesController.expandFilesInObject({}, results);
+
+      expect(results[0].cover.url).toBe('http://files.example/cover-a.png');
+      expect(results[0].attachments[0].url).toBe('http://files.example/one.pdf');
+      expect(results[0].attachments[1].nested.url).toBe('http://files.example/two.pdf');
+      expect(results[0].meta.deep.deeper[0][0].url).toBe('http://files.example/three.txt');
+      expect(results[1].cover.url).toBe('http://files.example/cover-b.png');
+      expect(adapter.getFileLocation).toHaveBeenCalledTimes(5);
+      expect(results[0].tags).toEqual(['x', 'y']);
+      expect(results[1].location).toEqual({ __type: 'GeoPoint', latitude: 1, longitude: 2 });
+      expect(results[1].owner).toEqual({ __type: 'Pointer', className: '_User', objectId: 'u' });
+    });
+
+    it('does not call the files adapter when there are no files', async () => {
+      const { adapter, filesController } = createFilesController(() => 'unused');
+      const values = [
+        undefined,
+        null,
+        0,
+        'text',
+        true,
+        () => {},
+        [],
+        {},
+        [{ a: 1, b: 'b', c: [1, 2, { d: null }], e: { __type: 'Pointer', className: 'C', objectId: 'x' } }],
+      ];
+      for (const value of values) {
+        await expectAsync(filesController.expandFilesInObject({}, value)).toBeResolvedTo(undefined);
+      }
+      expect(adapter.getFileLocation).not.toHaveBeenCalled();
+    });
+
+    it('keeps an existing url and skips a file without a valid name', async () => {
+      const { adapter, filesController } = createFilesController(() => 'new-url');
+      const object = {
+        withUrl: { __type: 'File', name: 'a.txt', url: 'http://existing/a.txt' },
+        withoutName: { __type: 'File' },
+        nameNotString: { __type: 'File', name: { nested: file('inner.txt') } },
+      };
+      await filesController.expandFilesInObject({}, [object]);
+
+      expect(object.withUrl.url).toBe('http://existing/a.txt');
+      expect(object.withoutName.url).toBeUndefined();
+      expect(object.nameNotString.url).toBeUndefined();
+      // The content of a file object is not searched for other files.
+      expect(object.nameNotString.name.nested.url).toBeUndefined();
+      expect(adapter.getFileLocation).not.toHaveBeenCalled();
+    });
+
+    it('expands legacy files of nested objects with config.fileKey', async () => {
+      const { adapter, filesController } = createFilesController(() => 'adapter-url');
+      const legacyName = '8b5ad2ee-1d0a-4a43-9f2b-2f3e0b8e4c1a-legacy.png';
+      const object = {
+        list: [{ hosted: file('tfss-hosted.png') }, { legacy: file(legacyName) }],
+        current: file('current.png'),
+      };
+      await filesController.expandFilesInObject({ fileKey: 'key' }, object);
+
+      expect(object.list[0].hosted.url).toBe('http://files.parsetfss.com/key/tfss-hosted.png');
+      expect(object.list[1].legacy.url).toBe(`http://files.parse.com/key/${legacyName}`);
+      expect(object.current.url).toBe('adapter-url');
+      expect(adapter.getFileLocation).toHaveBeenCalledOnceWith({ fileKey: 'key' }, 'current.png');
+    });
+
+    it('expands a file object referenced more than once only once', async () => {
+      const { adapter, filesController } = createFilesController(async () => 'url');
+      const shared = file('shared.png');
+      const results = [{ a: shared, b: [shared] }, { c: shared }];
+      await filesController.expandFilesInObject({}, results);
+
+      expect(shared.url).toBe('url');
+      expect(adapter.getFileLocation).toHaveBeenCalledTimes(1);
+    });
+
+    it('requests the locations of all files before awaiting them', async () => {
+      const pending = [];
+      const { filesController } = createFilesController(
+        (config, filename) =>
+          new Promise(resolve => pending.push(() => resolve(`http://files.example/${filename}`)))
+      );
+      const object = { a: file('a.png'), b: { c: file('c.png') } };
+      const expansion = filesController.expandFilesInObject({}, object);
+      await Promise.resolve();
+
+      expect(pending.length).toBe(2);
+      pending.forEach(resolve => resolve());
+      await expansion;
+      expect(object.a.url).toBe('http://files.example/a.png');
+      expect(object.b.c.url).toBe('http://files.example/c.png');
+    });
+
+    it('rejects when the files adapter fails to return a location', async () => {
+      const { filesController } = createFilesController(async () => {
+        throw new Error('location failed');
+      });
+      await expectAsync(
+        filesController.expandFilesInObject({}, [{ nested: { a: file('a.png') } }])
+      ).toBeRejectedWithError('location failed');
+    });
+  });
 
   it_only_db('mongo')('should pass databaseOptions to GridFSBucketAdapter', async () => {
     await reconfigureServer({
