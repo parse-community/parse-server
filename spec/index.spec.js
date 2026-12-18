@@ -628,6 +628,21 @@ describe('server', () => {
     expect(masterKeySpy).toHaveBeenCalledTimes(1);
   });
 
+  it('should keep masterKey loaded on start if the cached config is replaced during start', async () => {
+    const { AppCache } = require('../lib/cache');
+    const masterKeySpy = jasmine.createSpy().and.callFake(() => {
+      // Replace the cached config, as a request during start does when it loads the config keys
+      AppCache.put(Parse.applicationId, { ...AppCache.get(Parse.applicationId) });
+      return 'testMasterKey';
+    });
+    await reconfigureServer({ masterKey: masterKeySpy });
+    expect(masterKeySpy).toHaveBeenCalledTimes(1);
+
+    await new Parse.Object('TestObject').save();
+    expect(masterKeySpy).toHaveBeenCalledTimes(1);
+    expect(Config.get(Parse.applicationId).masterKeyCache.masterKey).toEqual('testMasterKey');
+  });
+
   it('should fail to start if masterKey function fails', async () => {
     spyOn(console, 'error').and.callFake(() => {});
     const server = new ParseServer.default({
