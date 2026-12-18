@@ -645,13 +645,45 @@ describe('server', () => {
 
   it('should fail to start if masterKey function fails', async () => {
     spyOn(console, 'error').and.callFake(() => {});
+    const { LiveQueryController } = require('../lib/Controllers/LiveQueryController');
+    const InMemoryCacheAdapter = require('../lib/Adapters/Cache/InMemoryCacheAdapter').default;
+    const liveQueryConnectSpy = spyOn(LiveQueryController.prototype, 'connect').and.callThrough();
+    const cacheAdapter = new InMemoryCacheAdapter({});
+    cacheAdapter.connect = jasmine.createSpy('connect').and.returnValue(Promise.resolve());
     const server = new ParseServer.default({
       ...defaultConfiguration,
+      cacheAdapter,
       masterKey: () => Promise.reject(new Error('secret store unavailable')),
     });
     const error = await server.start().catch(e => e);
     expect(error).toEqual(new Error('secret store unavailable'));
+    expect(cacheAdapter.connect).not.toHaveBeenCalled();
+    expect(liveQueryConnectSpy).not.toHaveBeenCalled();
     await reconfigureServer();
+  });
+
+  it('should load masterKey function on start before opening connections', async () => {
+    const { LiveQueryController } = require('../lib/Controllers/LiveQueryController');
+    const calls = [];
+    spyOn(LiveQueryController.prototype, 'connect').and.callFake(function () {
+      calls.push('connect');
+      return this.liveQueryPublisher.connect();
+    });
+    const masterKeySpy = jasmine.createSpy().and.callFake(
+      () =>
+        new Promise(resolve =>
+          setTimeout(() => {
+            calls.push('masterKey');
+            resolve('testMasterKey');
+          }, 100)
+        )
+    );
+    await reconfigureServer({ masterKey: masterKeySpy });
+    expect(calls).toEqual(['masterKey', 'connect']);
+
+    await new Parse.Object('TestObject').save();
+    expect(masterKeySpy).toHaveBeenCalledTimes(1);
+    expect(Config.get(Parse.applicationId).masterKeyCache.masterKey).toEqual('testMasterKey');
   });
 
   it('should not reload if ttl is not set', async () => {
