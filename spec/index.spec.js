@@ -647,7 +647,16 @@ describe('server', () => {
     spyOn(console, 'error').and.callFake(() => {});
     const { LiveQueryController } = require('../lib/Controllers/LiveQueryController');
     const InMemoryCacheAdapter = require('../lib/Adapters/Cache/InMemoryCacheAdapter').default;
+    const DatabaseController = require('../lib/Controllers/DatabaseController');
     const liveQueryConnectSpy = spyOn(LiveQueryController.prototype, 'connect').and.callThrough();
+    const databaseInitializationSpy = spyOn(
+      DatabaseController.prototype,
+      'performInitialization'
+    ).and.callThrough();
+    const pushControllerSpy = spyOn(
+      require('../lib/Controllers'),
+      'getPushController'
+    ).and.callThrough();
     const cacheAdapter = new InMemoryCacheAdapter({});
     cacheAdapter.connect = jasmine.createSpy('connect').and.returnValue(Promise.resolve());
     const server = new ParseServer.default({
@@ -659,12 +668,20 @@ describe('server', () => {
     expect(error).toEqual(new Error('secret store unavailable'));
     expect(cacheAdapter.connect).not.toHaveBeenCalled();
     expect(liveQueryConnectSpy).not.toHaveBeenCalled();
+    expect(databaseInitializationSpy).not.toHaveBeenCalled();
+    expect(pushControllerSpy).not.toHaveBeenCalled();
     await reconfigureServer();
   });
 
   it('should load masterKey function on start before opening connections', async () => {
     const { LiveQueryController } = require('../lib/Controllers/LiveQueryController');
+    const DatabaseController = require('../lib/Controllers/DatabaseController');
     const calls = [];
+    const performInitialization = DatabaseController.prototype.performInitialization;
+    spyOn(DatabaseController.prototype, 'performInitialization').and.callFake(function () {
+      calls.push('database');
+      return performInitialization.call(this);
+    });
     spyOn(LiveQueryController.prototype, 'connect').and.callFake(function () {
       calls.push('connect');
       return this.liveQueryPublisher.connect();
@@ -679,7 +696,7 @@ describe('server', () => {
         )
     );
     await reconfigureServer({ masterKey: masterKeySpy });
-    expect(calls).toEqual(['masterKey', 'connect']);
+    expect(calls).toEqual(['masterKey', 'database', 'connect']);
 
     await new Parse.Object('TestObject').save();
     expect(masterKeySpy).toHaveBeenCalledTimes(1);
