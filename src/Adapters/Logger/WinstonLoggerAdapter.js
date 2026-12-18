@@ -2,6 +2,8 @@ import { LoggerAdapter } from './LoggerAdapter';
 import { logger, addTransport, configureLogger } from './WinstonLogger';
 
 const MILLISECONDS_IN_A_DAY = 24 * 60 * 60 * 1000;
+// The same placeholders winston's splat formatter looks for
+const FORMAT_PLACEHOLDER = /%[scdjifoO%]/;
 
 export class WinstonLoggerAdapter extends LoggerAdapter {
   constructor(options) {
@@ -11,8 +13,19 @@ export class WinstonLoggerAdapter extends LoggerAdapter {
     }
   }
 
-  log() {
-    return logger.log.apply(logger, arguments);
+  log(...args) {
+    const [level, message, ...extras] = args;
+    // With no placeholder such as %s, winston treats extra strings as metadata objects
+    // and loses their text, so join them into the message instead.
+    const shouldJoin =
+      typeof message === 'string' &&
+      !FORMAT_PLACEHOLDER.test(message) &&
+      extras.length > 0 &&
+      extras.every(extra => typeof extra === 'string');
+    if (shouldJoin) {
+      return logger.log(level, [message, ...extras].join(' '));
+    }
+    return logger.log(...args);
   }
 
   addTransport(transport) {
