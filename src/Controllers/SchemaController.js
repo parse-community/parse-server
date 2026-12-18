@@ -615,6 +615,38 @@ class SchemaData {
   }
 }
 
+// SchemaData per schema snapshot; SchemaCache.put stores a new array on schema
+// changes, which invalidates the entry. The cached instance is shared by all
+// SchemaController instances, so the fields, class-level permissions and indexes
+// it returns must not be mutated.
+const schemaDataCache: WeakMap<Array<Schema>, { protectedFields: any, schemaData: SchemaData }> =
+  new WeakMap();
+
+const sameSchemas = (a: Array<Schema>, b: Array<Schema>) => {
+  if (a === b) {
+    return true;
+  }
+  if (a.length !== b.length) {
+    return false;
+  }
+  return a.every((schema, index) => schema === b[index]);
+};
+
+const getSchemaData = (allSchemas: Array<Schema>, protectedFields: any) => {
+  const cachedSchemas = SchemaCache.raw();
+  if (!cachedSchemas || !sameSchemas(cachedSchemas, allSchemas)) {
+    // Snapshot mismatch, e.g. a concurrent schema change; derive without caching
+    return new SchemaData(allSchemas, protectedFields);
+  }
+  const cached = schemaDataCache.get(cachedSchemas);
+  if (cached && cached.protectedFields === protectedFields) {
+    return cached.schemaData;
+  }
+  const schemaData = new SchemaData(allSchemas, protectedFields);
+  schemaDataCache.set(cachedSchemas, { protectedFields, schemaData });
+  return schemaData;
+};
+
 const injectDefaultSchema = ({ className, fields, classLevelPermissions, indexes }: Schema) => {
   const defaultSchema: Schema = {
     className,
@@ -720,8 +752,11 @@ export default class SchemaController {
   constructor(databaseAdapter: StorageAdapter) {
     this._dbAdapter = databaseAdapter;
     const config = Config.get(Parse.applicationId);
-    this.schemaData = new SchemaData(SchemaCache.all(), this.protectedFields);
     this.protectedFields = config.protectedFields;
+    const cachedSchemas = SchemaCache.raw();
+    this.schemaData = cachedSchemas
+      ? getSchemaData(cachedSchemas, this.protectedFields)
+      : new SchemaData();
 
     const customIds = config.allowCustomObjectId;
 
@@ -757,7 +792,7 @@ export default class SchemaController {
     this.reloadDataPromise = this.getAllClasses(options)
       .then(
         allSchemas => {
-          this.schemaData = new SchemaData(allSchemas, this.protectedFields);
+          this.schemaData = getSchemaData(allSchemas, this.protectedFields);
           delete this.reloadDataPromise;
         },
         err => {
@@ -804,7 +839,8 @@ export default class SchemaController {
       const data = this.schemaData[className];
       return Promise.resolve({
         className,
-        fields: data.fields,
+        // A copy, as storage adapters change the fields of the schema they get
+        fields: { ...data.fields },
         classLevelPermissions: data.classLevelPermissions,
         indexes: data.indexes,
       });
@@ -1102,6 +1138,8 @@ export default class SchemaController {
     const cached = SchemaCache.get(className);
     if (cached) {
       cached.classLevelPermissions = perms;
+      // Re-put under a new array identity so cached derived data is discarded.
+      SchemaCache.put(SchemaCache.all());
     }
   }
 
