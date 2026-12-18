@@ -888,6 +888,61 @@ describe('Parse.Query testing', () => {
       );
   });
 
+  it('containsAllStartingWith matches when every prefix matches at least one element', async () => {
+    const objects = [
+      new Parse.Object('ContainsAllStartingWithObject'),
+      new Parse.Object('ContainsAllStartingWithObject'),
+      new Parse.Object('ContainsAllStartingWithObject'),
+    ];
+    objects[0].set('strings', ['aaa', 'ab']);
+    objects[1].set('strings', ['aaa']);
+    objects[2].set('strings', ['aaa', 'abb']);
+    await Parse.Object.saveAll(objects);
+
+    const where = JSON.stringify({ strings: { $all: [{ $regex: '^\\Qa\\E' }] } });
+    const moreElementsThanPrefixes = await request({
+      url: Parse.serverURL + '/classes/ContainsAllStartingWithObject',
+      qs: { where },
+      headers: {
+        'X-Parse-Application-Id': Parse.applicationId,
+        'X-Parse-Javascript-Key': Parse.javaScriptKey,
+      },
+    });
+    expect(moreElementsThanPrefixes.data.results.length).toBe(3);
+
+    const whereOverlappingPrefixes = JSON.stringify({
+      strings: { $all: [{ $regex: '^\\Qa\\E' }, { $regex: '^\\Qaa\\E' }] },
+    });
+    const overlappingPrefixes = await request({
+      url: Parse.serverURL + '/classes/ContainsAllStartingWithObject',
+      qs: { where: whereOverlappingPrefixes },
+      headers: {
+        'X-Parse-Application-Id': Parse.applicationId,
+        'X-Parse-Javascript-Key': Parse.javaScriptKey,
+      },
+    });
+    expect(overlappingPrefixes.data.results.length).toBe(3);
+  });
+
+  it('containsAllStartingWith does not match when no element matches a prefix', async () => {
+    const object = new Parse.Object('ContainsAllStartingWithObject');
+    object.set('strings', ['aaa', 'abb']);
+    await object.save();
+
+    const where = JSON.stringify({
+      strings: { $all: [{ $regex: '^\\Qa\\E' }, { $regex: '^\\Qb\\E' }] },
+    });
+    const response = await request({
+      url: Parse.serverURL + '/classes/ContainsAllStartingWithObject',
+      qs: { where },
+      headers: {
+        'X-Parse-Application-Id': Parse.applicationId,
+        'X-Parse-Javascript-Key': Parse.javaScriptKey,
+      },
+    });
+    expect(response.data.results.length).toBe(0);
+  });
+
   it_id('01a15195-dde2-4368-b996-d746a4ede3a1')(it)('containedBy pointer array', done => {
     const objects = Array.from(Array(10).keys()).map(idx => {
       const obj = new Parse.Object('Object');
