@@ -451,7 +451,8 @@ async function resolveKeyAuth({ config, keyValue, maintenanceKeyValue, installat
     throw error;
   }
   const masterKey = await config.loadMasterKey();
-  if (keyValue === masterKey) {
+  // A request without master key must not match a master key that is not set
+  if (masterKey && keyValue === masterKey) {
     if (checkIp(clientIp, config.masterKeyIps || [], config.masterKeyIpsStore)) {
       return new auth.Auth({ config, installationId, isMaster: true });
     }
