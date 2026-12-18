@@ -616,6 +616,29 @@ describe('server', () => {
     expect(config.masterKeyCache.expiresAt.getTime()).toBeGreaterThan(Date.now());
   });
 
+  it('should load masterKey function on start', async () => {
+    const masterKeySpy = jasmine.createSpy().and.resolveTo('testMasterKey');
+    await reconfigureServer({ masterKey: masterKeySpy });
+
+    expect(masterKeySpy).toHaveBeenCalledTimes(1);
+    expect(Config.get(Parse.applicationId).masterKeyCache.masterKey).toEqual('testMasterKey');
+
+    // The master key loaded on start is used for requests
+    await new Parse.Object('TestObject').save();
+    expect(masterKeySpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('should fail to start if masterKey function fails', async () => {
+    spyOn(console, 'error').and.callFake(() => {});
+    const server = new ParseServer.default({
+      ...defaultConfiguration,
+      masterKey: () => Promise.reject(new Error('secret store unavailable')),
+    });
+    const error = await server.start().catch(e => e);
+    expect(error).toEqual(new Error('secret store unavailable'));
+    await reconfigureServer();
+  });
+
   it('should not reload if ttl is not set', async () => {
     const masterKeySpy = jasmine.createSpy().and.returnValue(Promise.resolve('initialMasterKey'));
 

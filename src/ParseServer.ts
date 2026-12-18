@@ -172,7 +172,10 @@ class ParseServer {
       }
       const pushController = await controllers.getPushController(this.config);
       await hooksController.load();
-      const startupPromises = [this.config.loadMasterKey?.()];
+      // `this.config` is the plain options object stored in the app cache, not a `Config`
+      // instance, so load the master key through a `Config` instance; it stores the loaded key
+      // in the app cache
+      const startupPromises = [Config.get(this.config.appId).loadMasterKey()];
       if (schema) {
         startupPromises.push(new DefinedSchemas(schema, this.config).execute());
       }
