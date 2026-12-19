@@ -884,8 +884,7 @@ RestWrite.prototype.authorizeUserUpdate = async function () {
 // The non-third-party parts of User transformation
 RestWrite.prototype.transformUser = async function () {
   var promise = Promise.resolve();
-  // A login with authData stores none of the request's user fields, so they are not validated
-  if (this.className !== '_User' || this.storage.loginResponse) {
+  if (this.className !== '_User') {
     return promise;
   }
 
@@ -943,10 +942,11 @@ RestWrite.prototype.transformUser = async function () {
       });
     })
     .then(() => {
-      return this._validateUserName();
-    })
-    .then(() => {
-      return this._validateEmail();
+      // A login with authData stores neither the username nor the email of the request
+      if (this.storage.loginResponse) {
+        return;
+      }
+      return this._validateUserName().then(() => this._validateEmail());
     });
 };
 

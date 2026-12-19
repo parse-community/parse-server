@@ -3484,6 +3484,29 @@ describe('Vulnerabilities', () => {
       expect(stored.getEmail()).toBeUndefined();
     });
 
+    it('does not pass the password of a login with authData to afterSave', async () => {
+      const authData = { id: '12345', access_token: '12345' };
+      await Parse.User.logInWith('myoauth', { authData });
+      await Parse.User.logOut();
+      let object;
+      Parse.Cloud.afterSave(Parse.User, req => {
+        object = req.object;
+      });
+
+      const response = await request({
+        url: 'http://localhost:8378/1/users',
+        method: 'POST',
+        body: { authData: { myoauth: authData }, password: 'password123' },
+        headers: {
+          'X-Parse-Application-Id': Parse.applicationId,
+          'X-Parse-REST-API-Key': 'rest',
+          'Content-Type': 'application/json',
+        },
+      });
+      expect(response.status).toBe(200);
+      expect(object.get('password')).toBeUndefined();
+    });
+
     it('still returns username taken error on signup with authData when public create CLP is enabled', async () => {
       const user = new Parse.User();
       user.setUsername('existingUser');
