@@ -366,11 +366,19 @@ describe('matchesQuery', function () {
       expect(matchesQuery(missing, q)).withContext(`${range} with missing score`).toBe(false);
       expect(matchesQuery(nulled, q)).withContext(`${range} with null score`).toBe(false);
     }
-    // A null bound is not a range, so the inclusive ones still match a missing field, as in MongoDB.
+    // With a null bound, as in MongoDB, the inclusive operators match a missing or null field and
+    // the strict ones match nothing.
     for (const range of ['lessThanOrEqualTo', 'greaterThanOrEqualTo']) {
       const q = new Parse.Query('Person');
       q[range]('score', null);
       expect(matchesQuery(missing, q)).withContext(`${range} null bound`).toBe(true);
+      expect(matchesQuery(nulled, q)).withContext(`${range} null bound, null score`).toBe(true);
+    }
+    for (const range of ['lessThan', 'greaterThan']) {
+      const q = new Parse.Query('Person');
+      q[range]('score', null);
+      expect(matchesQuery(missing, q)).withContext(`${range} null bound`).toBe(false);
+      expect(matchesQuery(nulled, q)).withContext(`${range} null bound, null score`).toBe(false);
     }
   });
 
