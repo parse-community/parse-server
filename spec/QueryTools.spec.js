@@ -356,6 +356,24 @@ describe('matchesQuery', function () {
     expect(matchesQuery(player, q)).toBe(true);
   });
 
+  it('does not match range queries when the field is missing or null', function () {
+    const ranges = ['lessThan', 'lessThanOrEqualTo', 'greaterThan', 'greaterThanOrEqualTo'];
+    const missing = { id: new Id('Person', 'O1'), name: 'Bill' };
+    const nulled = { id: new Id('Person', 'O2'), name: 'Bill', score: null };
+    for (const range of ranges) {
+      const q = new Parse.Query('Person');
+      q[range]('score', 10);
+      expect(matchesQuery(missing, q)).withContext(`${range} with missing score`).toBe(false);
+      expect(matchesQuery(nulled, q)).withContext(`${range} with null score`).toBe(false);
+    }
+    // A null bound is not a range, so the inclusive ones still match a missing field, as in MongoDB.
+    for (const range of ['lessThanOrEqualTo', 'greaterThanOrEqualTo']) {
+      const q = new Parse.Query('Person');
+      q[range]('score', null);
+      expect(matchesQuery(missing, q)).withContext(`${range} null bound`).toBe(true);
+    }
+  });
+
   it('matches an $or query', function () {
     const player = {
       id: new Id('Player', 'P1'),
