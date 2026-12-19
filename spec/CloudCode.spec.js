@@ -21,6 +21,52 @@ const mockAdapter = {
 };
 
 describe('Cloud Code', () => {
+  describe('nested sibling snapshot after Increment', () => {
+    for (const before of [false, true]) {
+      it(`matches stored nested siblings after Increment with preceding value=${before}`, async () => {
+        const initial = { views: 5, untouched: { enabled: true } };
+        const obj = await new Parse.Object('IncrementSnapshot').save({ stats: initial });
+        const seen = [];
+        Parse.Cloud.afterSave('IncrementSnapshot', ({ object }) => {
+          seen.push(object.get('stats'));
+        });
+        const body = {};
+        if (before) {
+          body['stats.title'] = 'before';
+        }
+        body['stats.views'] = { __op: 'Increment', amount: 1 };
+        body['stats.label'] = 'after';
+        body['stats.active'] = false;
+        body['stats.tags'] = ['a', 'b'];
+        body['stats.metadata'] = { source: 'rest', priority: 2 };
+        const response = await request({
+          method: 'PUT',
+          url: `http://localhost:8378/1/classes/IncrementSnapshot/${obj.id}`,
+          headers: {
+            'X-Parse-Application-Id': 'test',
+            'X-Parse-Master-Key': 'test',
+            'Content-Type': 'application/json',
+          },
+          body,
+        });
+        const stored = await new Parse.Query('IncrementSnapshot').get(obj.id, { useMasterKey: true });
+        const expected = {
+          ...initial,
+          views: 6,
+          ...(before ? { title: 'before' } : {}),
+          label: 'after',
+          active: false,
+          tags: ['a', 'b'],
+          metadata: { source: 'rest', priority: 2 },
+        };
+        expect(stored.get('stats')).toEqual(expected);
+        expect(seen.length).toBe(1);
+        expect(seen[0]).toEqual(stored.get('stats'));
+        expect(response.data.stats).toEqual(stored.get('stats'));
+      });
+    }
+  });
+
   it('can load absolute cloud code file', done => {
     reconfigureServer({
       cloud: __dirname + '/cloud/cloudCodeRelativeFile.js',
