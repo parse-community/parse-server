@@ -90,7 +90,7 @@ module.exports = [
     optionKey: 'enableProductPurchaseLegacyApi',
     changeNewKey: '',
     resolvedValue: false,
-    solution: "The product purchase API is an undocumented, unmaintained legacy feature that may not function as expected and will be removed in a future major version. We strongly advise against using it. Set 'enableProductPurchaseLegacyApi' to 'false' to disable it, or remove the option to accept the future removal.",
+    solution: "The product purchase API is an unmaintained legacy feature that may not function as expected and will be removed in a future major version. We strongly advise against using it. Set 'enableProductPurchaseLegacyApi' to 'false' to disable it, or remove the option to accept the future removal.",
   },
   {
     optionKey: 'allowExpiredAuthDataToken',

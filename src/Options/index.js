@@ -327,7 +327,7 @@ export interface ParseServerOptions {
   /* Enables the default express error handler for all errors
   :DEFAULT: false */
   enableExpressErrorHandler: ?boolean;
-  /* Deprecated. Enables the legacy product purchase API including the `_Product` class and the `/validate_purchase` endpoint. This is an undocumented, unmaintained legacy feature inherited from the original Parse platform that may not function as expected. We strongly advise against using it. It will be removed in a future major version.
+  /* Deprecated. Enables the `/validate_purchase` endpoint of the legacy product purchase API. If the App Store reports a submitted receipt as valid, the endpoint returns the `download` file of the `_Product` object with the requested `productIdentifier`. It does not verify that the receipt belongs to the app or contains a purchase of that product, so it does not restrict product files to buyers. Access to `_Product` objects and their files is governed by class-level permissions, ACLs and the `fileDownload` option as for any other class; the endpoint reads `_Product` with the permissions of the caller, and setting this option to `false` only removes the endpoint. This is an unmaintained legacy feature inherited from the original Parse platform that may not function as expected. We strongly advise against using it. It will be removed in a future major version.
   :ENV: PARSE_SERVER_ENABLE_PRODUCT_PURCHASE_LEGACY_API
   :DEFAULT: true */
   enableProductPurchaseLegacyApi: ?boolean;

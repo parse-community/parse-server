@@ -410,6 +410,9 @@ The following table lists all route groups covered by `routeAllowList` with exam
 > [!NOTE]
 > The Pages API is not covered by `routeAllowList`. Its routes (default endpoint `apps`, configurable via `pages.pagesEndpoint`) serve the browser pages for email verification and password reset that Parse Server links to in the emails it sends to end users, so they must remain reachable without any Parse credentials and are not part of the client REST API. Their behavior is controlled by the email verification and password reset options (`verifyUserEmails`, `emailAdapter`) and the `pages` option.
 
+> [!NOTE]
+> The purchase validation route `validate_purchase` of the deprecated legacy product purchase API does not restrict product files to buyers. If the App Store reports a submitted receipt as valid, the route returns the `download` file of the requested `_Product` object, without verifying that the receipt belongs to the app or contains a purchase of that product. Allowing `validate_purchase` while not allowing `classes/_Product` therefore does not protect product files. Access to `_Product` objects and their files is governed by class-level permissions, ACLs and the `fileDownload` option, which also apply to this route. Set `enableProductPurchaseLegacyApi: false` if the route is not used.
+
 ## Email Verification and Password Reset
 
 Verifying user email addresses and enabling password reset via email requires an email adapter. There are many email adapters provided and maintained by the community. The following is an example configuration with an example email adapter. See the [Parse Server Options][server-options] for more details and a full list of available options.
