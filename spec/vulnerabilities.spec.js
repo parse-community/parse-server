@@ -3438,6 +3438,75 @@ describe('Vulnerabilities', () => {
       ).toBeRejectedWith(jasmine.objectContaining({ code: Parse.Error.OPERATION_FORBIDDEN }));
     });
 
+    it('does not reveal existing username or email on login with authData when public create CLP is disabled', async () => {
+      const existingUser = new Parse.User();
+      existingUser.setUsername('existingUser');
+      existingUser.setPassword('password123');
+      existingUser.setEmail('existing@example.com');
+      await existingUser.signUp();
+      await Parse.User.logOut();
+      const authData = { id: '12345', access_token: '12345' };
+      const user = await Parse.User.logInWith('myoauth', { authData });
+      await Parse.User.logOut();
+
+      await updateCLP({
+        get: { '*': true },
+        find: { '*': true },
+        create: {},
+        update: { '*': true },
+        delete: { '*': true },
+        addField: {},
+      });
+
+      for (const fields of [
+        { username: 'existingUser' },
+        { email: 'existing@example.com' },
+        { username: 'unusedUser' },
+        { email: 'unused@example.com' },
+      ]) {
+        const response = await request({
+          url: 'http://localhost:8378/1/users',
+          method: 'POST',
+          body: { authData: { myoauth: authData }, ...fields },
+          headers: {
+            'X-Parse-Application-Id': Parse.applicationId,
+            'X-Parse-REST-API-Key': 'rest',
+            'Content-Type': 'application/json',
+          },
+        }).catch(e => e);
+        expect(response.status).toBe(200);
+        expect(response.data.objectId).toBe(user.id);
+        expect(response.data.sessionToken).toBeDefined();
+      }
+
+      const stored = await new Parse.Query(Parse.User).get(user.id, { useMasterKey: true });
+      expect(stored.getUsername()).toBe(user.getUsername());
+      expect(stored.getEmail()).toBeUndefined();
+    });
+
+    it('still returns username taken error on signup with authData when public create CLP is enabled', async () => {
+      const user = new Parse.User();
+      user.setUsername('existingUser');
+      user.setPassword('password123');
+      await user.signUp();
+      await Parse.User.logOut();
+
+      const response = await request({
+        url: 'http://localhost:8378/1/users',
+        method: 'POST',
+        body: {
+          authData: { myoauth: { id: '12345', access_token: '12345' } },
+          username: 'existingUser',
+        },
+        headers: {
+          'X-Parse-Application-Id': Parse.applicationId,
+          'X-Parse-REST-API-Key': 'rest',
+          'Content-Type': 'application/json',
+        },
+      }).catch(e => e);
+      expect(response.data.code).toBe(Parse.Error.USERNAME_TAKEN);
+    });
+
     it('still returns username taken error when public create CLP is enabled', async () => {
       const user = new Parse.User();
       user.setUsername('existingUser');

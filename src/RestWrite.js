@@ -835,9 +835,8 @@ RestWrite.prototype.checkRestrictedFields = async function () {
 
 // Validates the create or update class-level permission before schema validation
 RestWrite.prototype.validateWritePermission = async function () {
-  // A login with authData has already matched an existing user and set the response;
-  // it creates no object, so the create permission does not apply.
-  if (this.response || this.auth.isMaster || this.auth.isMaintenance) {
+  // A login with authData creates no object, so the create permission does not apply
+  if (this.storage.loginResponse || this.auth.isMaster || this.auth.isMaintenance) {
     return;
   }
   const schemaController = await this.config.database.loadSchema();
@@ -885,7 +884,8 @@ RestWrite.prototype.authorizeUserUpdate = async function () {
 // The non-third-party parts of User transformation
 RestWrite.prototype.transformUser = async function () {
   var promise = Promise.resolve();
-  if (this.className !== '_User') {
+  // A login with authData stores none of the request's user fields, so they are not validated
+  if (this.className !== '_User' || this.storage.loginResponse) {
     return promise;
   }
 
