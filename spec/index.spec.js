@@ -616,6 +616,93 @@ describe('server', () => {
     expect(config.masterKeyCache.expiresAt.getTime()).toBeGreaterThan(Date.now());
   });
 
+  it('should load masterKey function on start', async () => {
+    const masterKeySpy = jasmine.createSpy().and.resolveTo('testMasterKey');
+    await reconfigureServer({ masterKey: masterKeySpy });
+
+    expect(masterKeySpy).toHaveBeenCalledTimes(1);
+    expect(Config.get(Parse.applicationId).masterKeyCache.masterKey).toEqual('testMasterKey');
+
+    // The master key loaded on start is used for requests
+    await new Parse.Object('TestObject').save();
+    expect(masterKeySpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('should keep masterKey loaded on start if the cached config is replaced during start', async () => {
+    const { AppCache } = require('../lib/cache');
+    const masterKeySpy = jasmine.createSpy().and.callFake(() => {
+      // Replace the cached config, as a request during start does when it loads the config keys
+      AppCache.put(Parse.applicationId, { ...AppCache.get(Parse.applicationId) });
+      return 'testMasterKey';
+    });
+    await reconfigureServer({ masterKey: masterKeySpy });
+    expect(masterKeySpy).toHaveBeenCalledTimes(1);
+
+    await new Parse.Object('TestObject').save();
+    expect(masterKeySpy).toHaveBeenCalledTimes(1);
+    expect(Config.get(Parse.applicationId).masterKeyCache.masterKey).toEqual('testMasterKey');
+  });
+
+  it('should fail to start if masterKey function fails', async () => {
+    spyOn(console, 'error').and.callFake(() => {});
+    const { LiveQueryController } = require('../lib/Controllers/LiveQueryController');
+    const InMemoryCacheAdapter = require('../lib/Adapters/Cache/InMemoryCacheAdapter').default;
+    const DatabaseController = require('../lib/Controllers/DatabaseController');
+    const liveQueryConnectSpy = spyOn(LiveQueryController.prototype, 'connect').and.callThrough();
+    const databaseInitializationSpy = spyOn(
+      DatabaseController.prototype,
+      'performInitialization'
+    ).and.callThrough();
+    const pushControllerSpy = spyOn(
+      require('../lib/Controllers'),
+      'getPushController'
+    ).and.callThrough();
+    const cacheAdapter = new InMemoryCacheAdapter({});
+    cacheAdapter.connect = jasmine.createSpy('connect').and.returnValue(Promise.resolve());
+    const server = new ParseServer.default({
+      ...defaultConfiguration,
+      cacheAdapter,
+      masterKey: () => Promise.reject(new Error('secret store unavailable')),
+    });
+    const error = await server.start().catch(e => e);
+    expect(error).toEqual(new Error('secret store unavailable'));
+    expect(cacheAdapter.connect).not.toHaveBeenCalled();
+    expect(liveQueryConnectSpy).not.toHaveBeenCalled();
+    expect(databaseInitializationSpy).not.toHaveBeenCalled();
+    expect(pushControllerSpy).not.toHaveBeenCalled();
+    await reconfigureServer();
+  });
+
+  it('should load masterKey function on start before opening connections', async () => {
+    const { LiveQueryController } = require('../lib/Controllers/LiveQueryController');
+    const DatabaseController = require('../lib/Controllers/DatabaseController');
+    const calls = [];
+    const performInitialization = DatabaseController.prototype.performInitialization;
+    spyOn(DatabaseController.prototype, 'performInitialization').and.callFake(function () {
+      calls.push('database');
+      return performInitialization.call(this);
+    });
+    spyOn(LiveQueryController.prototype, 'connect').and.callFake(function () {
+      calls.push('connect');
+      return this.liveQueryPublisher.connect();
+    });
+    const masterKeySpy = jasmine.createSpy().and.callFake(
+      () =>
+        new Promise(resolve =>
+          setTimeout(() => {
+            calls.push('masterKey');
+            resolve('testMasterKey');
+          }, 100)
+        )
+    );
+    await reconfigureServer({ masterKey: masterKeySpy });
+    expect(calls).toEqual(['masterKey', 'database', 'connect']);
+
+    await new Parse.Object('TestObject').save();
+    expect(masterKeySpy).toHaveBeenCalledTimes(1);
+    expect(Config.get(Parse.applicationId).masterKeyCache.masterKey).toEqual('testMasterKey');
+  });
+
   it('should not reload if ttl is not set', async () => {
     const masterKeySpy = jasmine.createSpy().and.returnValue(Promise.resolve('initialMasterKey'));
 
