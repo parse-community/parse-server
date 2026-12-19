@@ -20934,4 +20934,218 @@ describe('Vulnerabilities', () => {
       });
     });
   });
+
+  describe('(GHSA-3w8h-vhjc-mhmp) LiveQuery message with a long list of keys or watched fields', () => {
+    const { sleep } = require('../lib/TestUtils');
+    const { ParseLiveQueryServer } = require('../lib/LiveQuery/ParseLiveQueryServer');
+    const strings = (prefix, length) => Array.from({ length }, (_, i) => `${prefix}${i}`);
+    let sockets;
+
+    beforeEach(async () => {
+      sockets = [];
+      await reconfigureServer({
+        liveQuery: { classNames: ['Item'] },
+        startLiveQueryServer: true,
+        verbose: false,
+        silent: true,
+      });
+    });
+
+    afterEach(async () => {
+      for (const socket of sockets) {
+        if (socket.readyState !== ws.CLOSED) {
+          await new Promise(resolve => {
+            socket.once('close', resolve);
+            socket.close();
+          });
+        }
+      }
+    });
+
+    // Opens a WebSocket to the LiveQuery server and collects the messages it receives
+    async function openSocket() {
+      const socket = new ws('ws://localhost:8378/1');
+      sockets.push(socket);
+      const messages = [];
+      socket.on('message', data => messages.push(JSON.parse(data.toString())));
+      await new Promise((resolve, reject) => {
+        socket.on('open', resolve);
+        socket.on('error', reject);
+      });
+      const send = message => socket.send(JSON.stringify(message));
+      const waitForMessage = async predicate => {
+        for (let i = 0; i < 500 && !messages.some(predicate); i++) {
+          await sleep(20);
+        }
+        return messages.find(predicate);
+      };
+      return { messages, send, waitForMessage };
+    }
+
+    async function connect() {
+      const socket = await openSocket();
+      socket.send({ op: 'connect', applicationId: Parse.applicationId });
+      expect(await socket.waitForMessage(message => message.op === 'connected')).toBeDefined();
+      return socket;
+    }
+
+    // Sends the message and returns the first error with the time until it arrived
+    async function sendForError(socket, message) {
+      const start = Date.now();
+      socket.send(message);
+      const error = await socket.waitForMessage(received => received.op === 'error');
+      return { error, elapsed: Date.now() - start };
+    }
+
+    for (const op of ['subscribe', 'update']) {
+      for (const field of ['keys', 'watch']) {
+        it(`answers a ${op} message with a long ${field} list without a connect message in time`, async () => {
+          const socket = await openSocket();
+          const { error, elapsed } = await sendForError(socket, {
+            op,
+            requestId: 1,
+            query: { className: 'Item', where: {}, [field]: strings('k', 50000) },
+          });
+          expect(error.code).toBe(2);
+          expect(elapsed).toBeLessThan(1000);
+        });
+
+        it(`rejects a ${op} message with a repeated item at the end of a long ${field} list in time`, async () => {
+          const socket = await openSocket();
+          const { error, elapsed } = await sendForError(socket, {
+            op,
+            requestId: 1,
+            query: { className: 'Item', where: {}, [field]: [...strings('k', 50000), 'k49999'] },
+          });
+          expect(error).toEqual({
+            op: 'error',
+            error: 'Array items are not unique (indices 49999 and 50000)',
+            code: 1,
+            reconnect: true,
+            requestId: null,
+          });
+          expect(elapsed).toBeLessThan(1000);
+        });
+      }
+    }
+
+    for (const [type, items] of [
+      ['number', Array.from({ length: 40000 }, (_, i) => i)],
+      ['object', Array.from({ length: 20000 }, (_, i) => ({ k: i }))],
+    ]) {
+      it(`rejects a long keys list of ${type} items in time`, async () => {
+        const socket = await openSocket();
+        const { error, elapsed } = await sendForError(socket, {
+          op: 'subscribe',
+          requestId: 1,
+          query: { className: 'Item', where: {}, keys: items },
+        });
+        expect(error).toEqual(
+          jasmine.objectContaining({ code: 1, error: `Invalid type: ${type} (expected string)` })
+        );
+        expect(elapsed).toBeLessThan(1000);
+      });
+    }
+
+    it('names the first item that occurs again in the error of a repeated item', async () => {
+      const socket = await openSocket();
+      const { error } = await sendForError(socket, {
+        op: 'subscribe',
+        requestId: 1,
+        query: { className: 'Item', where: {}, keys: ['a', 'b', 'b', 'a'] },
+      });
+      expect(error).toEqual(
+        jasmine.objectContaining({ code: 1, error: 'Array items are not unique (indices 0 and 3)' })
+      );
+    });
+
+    it('rejects a subscription with a repeated watched field', async () => {
+      const socket = await connect();
+      const { error } = await sendForError(socket, {
+        op: 'subscribe',
+        requestId: 1,
+        query: { className: 'Item', where: {}, watch: ['name', 'name'] },
+      });
+      expect(error).toEqual(
+        jasmine.objectContaining({ code: 1, error: 'Array items are not unique (indices 0 and 1)' })
+      );
+      await sleep(100);
+      expect(socket.messages.some(message => message.op === 'subscribed')).toBe(false);
+    });
+
+    it('rejects a list with more than 1,000,000 items', async () => {
+      const socket = await openSocket();
+      const { error } = await sendForError(socket, {
+        op: 'subscribe',
+        requestId: 1,
+        query: { className: 'Item', where: {}, watch: Array(1000001).fill('a') },
+      });
+      expect(error).toEqual(
+        jasmine.objectContaining({ code: 1, error: 'Array is too long (1000001), maximum 1000000' })
+      );
+    });
+
+    it('accepts a list with 1,000,000 distinct items', async () => {
+      const socket = await openSocket();
+      const { error } = await sendForError(socket, {
+        op: 'subscribe',
+        requestId: 1,
+        query: { className: 'Item', where: {}, keys: strings('k', 1000000) },
+      });
+      expect(error.code).toBe(2);
+    });
+
+    it('delivers events for a subscription with long lists of keys and watched fields', async () => {
+      const socket = await connect();
+      socket.send({
+        op: 'subscribe',
+        requestId: 1,
+        query: {
+          className: 'Item',
+          where: {},
+          keys: [...strings('k', 50000), 'name'],
+          watch: [...strings('w', 50000), 'name'],
+        },
+      });
+      expect(await socket.waitForMessage(message => message.op === 'subscribed')).toBeDefined();
+      const item = await new Parse.Object('Item').save({ name: 'a', other: 1 });
+      const created = await socket.waitForMessage(message => message.op === 'create');
+      expect(created.object.name).toBe('a');
+      expect(created.object.other).toBeUndefined();
+      // Not a watched field, so no event; events of one client arrive in order
+      await item.save({ other: 2 });
+      await item.save({ name: 'b' });
+      const updated = await socket.waitForMessage(message => message.op === 'update');
+      expect(updated.object.name).toBe('b');
+      expect(socket.messages.filter(message => message.op === 'update').length).toBe(1);
+    });
+
+    it('checks a long watch list against objects with many fields in time', () => {
+      const object = attributes => {
+        const parseObject = new Parse.Object('Item');
+        parseObject._finishFetch({ className: 'Item', ...attributes });
+        return parseObject;
+      };
+      const fields = Object.fromEntries(strings('f', 4000).map((name, i) => [name, i]));
+      const client = { getSubscriptionInfo: () => ({ watch: [...strings('w', 4000), 'f3999'] }) };
+      const check = message => {
+        const start = Date.now();
+        const changed = ParseLiveQueryServer.prototype._checkWatchFields.call({}, client, 1, message);
+        return { changed, elapsed: Date.now() - start };
+      };
+      const unchanged = check({
+        currentParseObject: object(fields),
+        originalParseObject: object(fields),
+      });
+      const changed = check({
+        currentParseObject: object({ ...fields, f3999: 'changed' }),
+        originalParseObject: object(fields),
+      });
+      const created = check({ currentParseObject: object(fields) });
+      expect(unchanged.changed).toBe(false);
+      expect(changed.changed).toBe(true);
+      expect(created.changed).toBe(true);
+      expect(unchanged.elapsed + changed.elapsed + created.elapsed).toBeLessThan(1000);
+    });
+  });
 });
