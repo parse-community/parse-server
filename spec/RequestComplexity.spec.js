@@ -801,9 +801,110 @@ describe('request complexity', () => {
       );
     });
 
+    it('should count shared prefixes of include paths once', async () => {
+      await expectAsync(
+        rest.find(config, auth.nobody(config), '_User', {}, { include: 'a.b.c,a.b.d,a.e' })
+      ).toBeResolved();
+      await expectAsync(
+        rest.find(config, auth.nobody(config), '_User', {}, { include: 'a.b.c,a.b.d,a.e,f' })
+      ).toBeRejectedWith(
+        jasmine.objectContaining({
+          code: Parse.Error.INVALID_QUERY,
+          message: 'Number of include fields (6) exceeds maximum allowed (5)',
+        })
+      );
+    });
+
+    describe('long include path', () => {
+      const segments = 16000;
+      const path = Array(segments).fill('a').join('.');
+      // A new object per request, as the query changes the options it gets
+      const optionsFor = {
+        include: () => ({ include: path }),
+        keys: () => ({ keys: `${path}.a` }),
+        excludeKeys: () => ({ excludeKeys: `${path}.a` }),
+      };
+
+      for (const option of Object.keys(optionsFor)) {
+        it(`should reject a long path in ${option} exceeding depth limit before expanding it`, async () => {
+          const start = Date.now();
+          await expectAsync(
+            rest.find(config, auth.nobody(config), '_User', {}, optionsFor[option]())
+          ).toBeRejectedWith(
+            jasmine.objectContaining({
+              code: Parse.Error.INVALID_QUERY,
+              message: `Include depth of ${segments} exceeds maximum allowed depth of 3`,
+            })
+          );
+          expect(Date.now() - start).toBeLessThan(1000);
+        }, 60000);
+
+        it(`should reject a long path in ${option} exceeding count limit before expanding it`, async () => {
+          await reconfigureServer({
+            requestComplexity: { includeDepth: -1, includeCount: 5 },
+          });
+          config = Config.get('test');
+          const start = Date.now();
+          await expectAsync(
+            rest.find(config, auth.nobody(config), '_User', {}, optionsFor[option]())
+          ).toBeRejectedWith(
+            jasmine.objectContaining({
+              code: Parse.Error.INVALID_QUERY,
+              message: 'Number of include fields (6) exceeds maximum allowed (5)',
+            })
+          );
+          expect(Date.now() - start).toBeLessThan(1000);
+        }, 60000);
+      }
+
+      it('should reject a long include path in a request body before expanding it', async () => {
+        const start = Date.now();
+        await expectAsync(
+          request({
+            method: 'POST',
+            url: `${Parse.serverURL}/classes/_User`,
+            headers: {
+              'X-Parse-Application-Id': Parse.applicationId,
+              'X-Parse-REST-API-Key': 'rest',
+              'Content-Type': 'application/json',
+            },
+            body: { _method: 'GET', include: path },
+          })
+        ).toBeRejectedWith(
+          jasmine.objectContaining({
+            status: 400,
+            data: {
+              code: Parse.Error.INVALID_QUERY,
+              error: `Include depth of ${segments} exceeds maximum allowed depth of 3`,
+            },
+          })
+        );
+        expect(Date.now() - start).toBeLessThan(1000);
+      }, 60000);
+
+      it('should reject a long include path of a get request before expanding it', async () => {
+        const start = Date.now();
+        await expectAsync(
+          rest.get(config, auth.nobody(config), '_User', 'abc', { include: path })
+        ).toBeRejectedWith(
+          jasmine.objectContaining({
+            code: Parse.Error.INVALID_QUERY,
+            message: `Include depth of ${segments} exceeds maximum allowed depth of 3`,
+          })
+        );
+        expect(Date.now() - start).toBeLessThan(1000);
+      }, 60000);
+    });
+
     it('should allow includes with master key even when exceeding limits', async () => {
       await expectAsync(
         rest.find(config, auth.master(config), '_User', {}, { include: 'a.b.c.d' })
+      ).toBeResolved();
+    });
+
+    it('should allow includes with maintenance key even when exceeding limits', async () => {
+      await expectAsync(
+        rest.find(config, auth.maintenance(config), '_User', {}, { include: 'a.b.c.d,e,f' })
       ).toBeResolved();
     });
 
