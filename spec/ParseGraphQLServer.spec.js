@@ -12,7 +12,14 @@ const { updateCLP } = require('./support/dev');
 const Utils = require('../lib/Utils');
 
 const pluralize = require('pluralize');
-const createUploadLink = (...args) => import('apollo-upload-client/createUploadLink.mjs').then(({ default: fn }) => fn(...args));
+// Request `application/json` so that Apollo Client 4 rejects non-2xx responses with a
+// `ServerError` that includes the HTTP status code; for its default media type
+// `application/graphql-response+json` it would report only the GraphQL errors
+const createUploadLink = options =>
+  import('apollo-upload-client/UploadHttpLink.mjs').then(
+    ({ default: UploadHttpLink }) =>
+      new UploadHttpLink({ ...options, headers: { accept: 'application/json', ...options.headers } })
+  );
 const { mergeSchemas } = require('@graphql-tools/schema');
 const {
   ApolloClient,
@@ -20,6 +27,7 @@ const {
   ApolloLink,
   createHttpLink,
 } = require('@apollo/client/core');
+const { map } = require('rxjs');
 const gql = require('graphql-tag');
 const { toGlobalId } = require('graphql-relay');
 const {
@@ -37,8 +45,8 @@ const { ReadPreference, Collection } = require('mongodb');
 const { randomUUID: uuidv4, createHash } = require('crypto');
 
 function handleError(e) {
-  if (e && e.networkError && e.networkError.result && e.networkError.result.errors) {
-    fail(e.networkError.result.errors);
+  if (e && e.bodyText) {
+    fail(e.bodyText);
   } else {
     fail(e);
   }
@@ -510,7 +518,7 @@ describe('ParseGraphQLServer', () => {
         let checked = false;
         const apolloClient = new ApolloClient({
           link: new ApolloLink((operation, forward) => {
-            return forward(operation).map(response => {
+            return forward(operation).pipe(map(response => {
               const context = operation.getContext();
               const {
                 response: { headers },
@@ -518,7 +526,7 @@ describe('ParseGraphQLServer', () => {
               expect(headers.get('access-control-allow-origin')).toEqual('*');
               checked = true;
               return response;
-            });
+            }));
           }).concat(
             createHttpLink({
               uri: 'http://localhost:13377/graphql',
@@ -611,8 +619,8 @@ describe('ParseGraphQLServer', () => {
             called = true;
           });
 
-          await apolloClient.query({
-            query: gql`
+          await apolloClient.mutate({
+            mutation: gql`
                   mutation {
                     createUser(input: { fields: { username: "test", password: "test" } }) {
                       user {
@@ -651,7 +659,7 @@ describe('ParseGraphQLServer', () => {
 
           } catch (e) {
             expect(e.message).toEqual('Response not successful: Received status code 403');
-            expect(e.networkError.result.errors[0].message).toEqual('Introspection is not allowed');
+            expect(JSON.parse(e.bodyText).errors[0].message).toEqual('Introspection is not allowed');
           }
         });
 
@@ -793,7 +801,7 @@ describe('ParseGraphQLServer', () => {
             });
             fail('should have thrown a validation error');
           } catch (e) {
-            const message = e.networkError.result.errors[0].message;
+            const message = JSON.parse(e.bodyText).errors[0].message;
             expect(message).toContain('Cannot query field "healt"');
             expect(message).toMatch(/Did you mean/);
             expect(message).toContain('health');
@@ -819,7 +827,7 @@ describe('ParseGraphQLServer', () => {
             fail('should have thrown an error');
           } catch (e) {
             expect(e.message).toEqual('Response not successful: Received status code 403');
-            expect(e.networkError.result.errors[0].message).toEqual('Introspection is not allowed');
+            expect(JSON.parse(e.bodyText).errors[0].message).toEqual('Introspection is not allowed');
           }
         });
 
@@ -870,7 +878,7 @@ describe('ParseGraphQLServer', () => {
             fail('should have thrown an error');
           } catch (e) {
             expect(e.message).toEqual('Response not successful: Received status code 403');
-            expect(e.networkError.result.errors[0].message).toEqual('Introspection is not allowed');
+            expect(JSON.parse(e.bodyText).errors[0].message).toEqual('Introspection is not allowed');
           }
         });
 
@@ -890,7 +898,7 @@ describe('ParseGraphQLServer', () => {
             fail('should have thrown an error');
           } catch (e) {
             expect(e.message).toEqual('Response not successful: Received status code 403');
-            expect(e.networkError.result.errors[0].message).toEqual('Introspection is not allowed');
+            expect(JSON.parse(e.bodyText).errors[0].message).toEqual('Introspection is not allowed');
           }
         });
 
@@ -914,7 +922,7 @@ describe('ParseGraphQLServer', () => {
             fail('should have thrown an error');
           } catch (e) {
             expect(e.message).toEqual('Response not successful: Received status code 403');
-            expect(e.networkError.result.errors[0].message).toEqual('Introspection is not allowed');
+            expect(JSON.parse(e.bodyText).errors[0].message).toEqual('Introspection is not allowed');
           }
         });
 
@@ -944,7 +952,7 @@ describe('ParseGraphQLServer', () => {
             fail('should have thrown an error');
           } catch (e) {
             expect(e.message).toEqual('Response not successful: Received status code 403');
-            expect(e.networkError.result.errors[0].message).toEqual('Introspection is not allowed');
+            expect(JSON.parse(e.bodyText).errors[0].message).toEqual('Introspection is not allowed');
           }
         });
 
@@ -979,7 +987,7 @@ describe('ParseGraphQLServer', () => {
             fail('should have thrown an error');
           } catch (e) {
             expect(e.message).toEqual('Response not successful: Received status code 403');
-            expect(e.networkError.result.errors[0].message).toEqual('Introspection is not allowed');
+            expect(JSON.parse(e.bodyText).errors[0].message).toEqual('Introspection is not allowed');
           }
         });
 
@@ -1001,7 +1009,7 @@ describe('ParseGraphQLServer', () => {
             fail('should have thrown an error');
           } catch (e) {
             expect(e.message).toEqual('Response not successful: Received status code 403');
-            expect(e.networkError.result.errors[0].message).toEqual('Introspection is not allowed');
+            expect(JSON.parse(e.bodyText).errors[0].message).toEqual('Introspection is not allowed');
           }
         });
 
@@ -1025,7 +1033,7 @@ describe('ParseGraphQLServer', () => {
             fail('should have thrown an error');
           } catch (e) {
             expect(e.message).toEqual('Response not successful: Received status code 403');
-            expect(e.networkError.result.errors[0].message).toEqual('Introspection is not allowed');
+            expect(JSON.parse(e.bodyText).errors[0].message).toEqual('Introspection is not allowed');
           }
         });
 
@@ -1216,7 +1224,7 @@ describe('ParseGraphQLServer', () => {
             });
             fail('should have thrown a validation error');
           } catch (e) {
-            const message = e.networkError.result.errors[0].message;
+            const message = JSON.parse(e.bodyText).errors[0].message;
             expect(message).toContain('Cannot query field "healt"');
             expect(message).not.toMatch(/Did you mean/);
             expect(message).not.toContain('health');
@@ -1240,7 +1248,7 @@ describe('ParseGraphQLServer', () => {
             });
             fail('should have thrown a validation error');
           } catch (e) {
-            const message = e.networkError.result.errors[0].message;
+            const message = JSON.parse(e.bodyText).errors[0].message;
             expect(message).toContain('Unknown argument "wher"');
             expect(message).not.toMatch(/Did you mean/);
             expect(message).not.toContain('"where"');
@@ -1263,7 +1271,7 @@ describe('ParseGraphQLServer', () => {
             });
             fail('should have thrown a validation error');
           } catch (e) {
-            const message = e.networkError.result.errors[0].message;
+            const message = JSON.parse(e.bodyText).errors[0].message;
             expect(message).toContain('Cannot query field "healt"');
             expect(message).toMatch(/Did you mean/);
             expect(message).toContain('health');
@@ -1286,7 +1294,7 @@ describe('ParseGraphQLServer', () => {
             });
             fail('should have thrown a validation error');
           } catch (e) {
-            const message = e.networkError.result.errors[0].message;
+            const message = JSON.parse(e.bodyText).errors[0].message;
             expect(message).toContain('Cannot query field "healt"');
             expect(message).toMatch(/Did you mean/);
             expect(message).toContain('health');
@@ -1307,7 +1315,7 @@ describe('ParseGraphQLServer', () => {
             });
             fail('should have thrown a validation error');
           } catch (e) {
-            const message = e.networkError.result.errors[0].message;
+            const message = JSON.parse(e.bodyText).errors[0].message;
             expect(message).toContain('Cannot query field "healt"');
             expect(message).toMatch(/Did you mean/);
             expect(message).toContain('health');
@@ -1315,8 +1323,8 @@ describe('ParseGraphQLServer', () => {
         });
 
         const getReturnedError = e =>
-          (e.networkError && e.networkError.result && e.networkError.result.errors[0]) ||
-          (e.graphQLErrors && e.graphQLErrors[0]);
+          (e.bodyText && JSON.parse(e.bodyText).errors[0]) ||
+          (e.errors && e.errors[0]);
 
         it('should strip "Did you mean" enum suggestions from variable-coercion errors without master or maintenance key', async () => {
           Parse.Cloud.define('secretAdminTask', () => 'ok');
@@ -3255,8 +3263,8 @@ describe('ParseGraphQLServer', () => {
           await customer1.save({ foo: 'bar' });
 
           await expectAsync(
-            apolloClient.query({
-              query: gql`
+            apolloClient.mutate({
+              mutation: gql`
                 mutation UpdateSuperCar($id: ID!, $foo: String!) {
                   updateSuperCar(input: { id: $id, fields: { foo: $foo } }) {
                     clientMutationId
@@ -3271,8 +3279,8 @@ describe('ParseGraphQLServer', () => {
           ).toBeResolved();
 
           await expectAsync(
-            apolloClient.query({
-              query: gql`
+            apolloClient.mutate({
+              mutation: gql`
                 mutation DeleteCustomer($id: ID!) {
                   deleteCustomer(input: { id: $id }) {
                     clientMutationId
@@ -3285,8 +3293,8 @@ describe('ParseGraphQLServer', () => {
             })
           ).toBeResolved();
 
-          const { data: customerData } = await apolloClient.query({
-            query: gql`
+          const { data: customerData } = await apolloClient.mutate({
+            mutation: gql`
               mutation CreateCustomer($foo: String!) {
                 createCustomer(input: { fields: { foo: $foo } }) {
                   customer {
@@ -3326,8 +3334,8 @@ describe('ParseGraphQLServer', () => {
           });
           await resetGraphQLCache();
 
-          const { data: superCarData } = await apolloClient.query({
-            query: gql`
+          const { data: superCarData } = await apolloClient.mutate({
+            mutation: gql`
               mutation CreateSuperCar($foo: String!) {
                 createSuperCar(input: { fields: { foo: $foo } }) {
                   superCar {
@@ -3344,8 +3352,8 @@ describe('ParseGraphQLServer', () => {
           const superCar3Id = superCarData.createSuperCar.superCar.id;
 
           await expectAsync(
-            apolloClient.query({
-              query: gql`
+            apolloClient.mutate({
+              mutation: gql`
                 mutation UpdateSupercar($id: ID!, $foo: String!) {
                   updateSuperCar(input: { id: $id, fields: { foo: $foo } }) {
                     clientMutationId
@@ -3359,8 +3367,8 @@ describe('ParseGraphQLServer', () => {
           ).toBeRejected();
 
           await expectAsync(
-            apolloClient.query({
-              query: gql`
+            apolloClient.mutate({
+              mutation: gql`
                 mutation DeleteSuperCar($id: ID!) {
                   deleteSuperCar(input: { id: $id }) {
                     clientMutationId
@@ -3374,8 +3382,8 @@ describe('ParseGraphQLServer', () => {
           ).toBeResolved();
 
           await expectAsync(
-            apolloClient.query({
-              query: gql`
+            apolloClient.mutate({
+              mutation: gql`
                 mutation CreateCustomer($foo: String!) {
                   createCustomer(input: { fields: { foo: $foo } }) {
                     customer {
@@ -3390,8 +3398,8 @@ describe('ParseGraphQLServer', () => {
             })
           ).toBeRejected();
           await expectAsync(
-            apolloClient.query({
-              query: gql`
+            apolloClient.mutate({
+              mutation: gql`
                 mutation UpdateCustomer($id: ID!, $foo: String!) {
                   updateCustomer(input: { id: $id, fields: { foo: $foo } }) {
                     clientMutationId
@@ -3405,8 +3413,8 @@ describe('ParseGraphQLServer', () => {
             })
           ).toBeResolved();
           await expectAsync(
-            apolloClient.query({
-              query: gql`
+            apolloClient.mutate({
+              mutation: gql`
                 mutation DeleteCustomer($id: ID!, $foo: String!) {
                   deleteCustomer(input: { id: $id }) {
                     clientMutationId
@@ -3446,8 +3454,8 @@ describe('ParseGraphQLServer', () => {
           await resetGraphQLCache();
 
           await expectAsync(
-            apolloClient.query({
-              query: gql`
+            apolloClient.mutate({
+              mutation: gql`
                 mutation InvalidCreateSuperCar {
                   createSuperCar(input: { fields: { engine: "diesel", mileage: 1000 } }) {
                     superCar {
@@ -3459,8 +3467,8 @@ describe('ParseGraphQLServer', () => {
             })
           ).toBeRejected();
           const { id: superCarId } = (
-            await apolloClient.query({
-              query: gql`
+            await apolloClient.mutate({
+              mutation: gql`
                 mutation ValidCreateSuperCar {
                   createSuperCar(
                     input: { fields: { engine: "diesel", doors: 5, price: "£10000" } }
@@ -3477,8 +3485,8 @@ describe('ParseGraphQLServer', () => {
           expect(superCarId).toBeTruthy();
 
           await expectAsync(
-            apolloClient.query({
-              query: gql`
+            apolloClient.mutate({
+              mutation: gql`
                 mutation InvalidUpdateSuperCar($id: ID!) {
                   updateSuperCar(input: { id: $id, fields: { engine: "petrol" } }) {
                     clientMutationId
@@ -3492,8 +3500,8 @@ describe('ParseGraphQLServer', () => {
           ).toBeRejected();
 
           const updatedSuperCar = (
-            await apolloClient.query({
-              query: gql`
+            await apolloClient.mutate({
+              mutation: gql`
                 mutation ValidUpdateSuperCar($id: ID!) {
                   updateSuperCar(input: { id: $id, fields: { mileage: 2000 } }) {
                     clientMutationId
@@ -5019,8 +5027,8 @@ describe('ParseGraphQLServer', () => {
             });
             fail('should fail');
           } catch (e) {
-            expect(e.graphQLErrors[0].extensions.code).toEqual(Parse.Error.OPERATION_FORBIDDEN);
-            expect(e.graphQLErrors[0].message).toEqual('Permission denied');
+            expect(e.errors[0].extensions.code).toEqual(Parse.Error.OPERATION_FORBIDDEN);
+            expect(e.errors[0].message).toEqual('Permission denied');
             expect(loggerErrorSpy).toHaveBeenCalledWith('Sanitized error:', jasmine.stringContaining('unauthorized: master key is required'));
           }
         });
@@ -5051,8 +5059,8 @@ describe('ParseGraphQLServer', () => {
             });
             fail('should fail');
           } catch (e) {
-            expect(e.graphQLErrors[0].extensions.code).toEqual(Parse.Error.INVALID_KEY_NAME);
-            expect(e.graphQLErrors[0].message).toEqual('Duplicated field name: someField');
+            expect(e.errors[0].extensions.code).toEqual(Parse.Error.INVALID_KEY_NAME);
+            expect(e.errors[0].message).toEqual('Duplicated field name: someField');
           }
         });
 
@@ -5391,8 +5399,8 @@ describe('ParseGraphQLServer', () => {
             });
             fail('should fail');
           } catch (e) {
-            expect(e.graphQLErrors[0].extensions.code).toEqual(Parse.Error.OPERATION_FORBIDDEN);
-            expect(e.graphQLErrors[0].message).toEqual('Permission denied');
+            expect(e.errors[0].extensions.code).toEqual(Parse.Error.OPERATION_FORBIDDEN);
+            expect(e.errors[0].message).toEqual('Permission denied');
             expect(loggerErrorSpy).toHaveBeenCalledWith('Sanitized error:', jasmine.stringContaining('unauthorized: master key is required'));
           }
         });
@@ -5444,8 +5452,8 @@ describe('ParseGraphQLServer', () => {
             });
             fail('should fail');
           } catch (e) {
-            expect(e.graphQLErrors[0].extensions.code).toEqual(Parse.Error.INVALID_KEY_NAME);
-            expect(e.graphQLErrors[0].message).toEqual('Duplicated field name: someField');
+            expect(e.errors[0].extensions.code).toEqual(Parse.Error.INVALID_KEY_NAME);
+            expect(e.errors[0].message).toEqual('Duplicated field name: someField');
           }
         });
 
@@ -5472,8 +5480,8 @@ describe('ParseGraphQLServer', () => {
             });
             fail('should fail');
           } catch (e) {
-            expect(e.graphQLErrors[0].extensions.code).toEqual(Parse.Error.INVALID_CLASS_NAME);
-            expect(e.graphQLErrors[0].message).toEqual('Class SomeInexistentClass does not exist.');
+            expect(e.errors[0].extensions.code).toEqual(Parse.Error.INVALID_CLASS_NAME);
+            expect(e.errors[0].message).toEqual('Class SomeInexistentClass does not exist.');
           }
         });
 
@@ -5577,8 +5585,8 @@ describe('ParseGraphQLServer', () => {
               });
               fail('should fail');
             } catch (e) {
-              expect(e.graphQLErrors[0].extensions.code).toEqual(Parse.Error.INVALID_CLASS_NAME);
-              expect(e.graphQLErrors[0].message).toEqual('Class MyNewClass does not exist.');
+              expect(e.errors[0].extensions.code).toEqual(Parse.Error.INVALID_CLASS_NAME);
+              expect(e.errors[0].message).toEqual('Class MyNewClass does not exist.');
             }
           } catch (e) {
             handleError(e);
@@ -5618,8 +5626,8 @@ describe('ParseGraphQLServer', () => {
             });
             fail('should fail');
           } catch (e) {
-            expect(e.graphQLErrors[0].extensions.code).toEqual(Parse.Error.OPERATION_FORBIDDEN);
-            expect(e.graphQLErrors[0].message).toEqual('Permission denied');
+            expect(e.errors[0].extensions.code).toEqual(Parse.Error.OPERATION_FORBIDDEN);
+            expect(e.errors[0].message).toEqual('Permission denied');
             expect(loggerErrorSpy).toHaveBeenCalledWith('Sanitized error:', jasmine.stringContaining('unauthorized: master key is required'));
           }
         });
@@ -5642,8 +5650,8 @@ describe('ParseGraphQLServer', () => {
             });
             fail('should fail');
           } catch (e) {
-            expect(e.graphQLErrors[0].extensions.code).toEqual(Parse.Error.INVALID_CLASS_NAME);
-            expect(e.graphQLErrors[0].message).toEqual('Class SomeInexistentClass does not exist.');
+            expect(e.errors[0].extensions.code).toEqual(Parse.Error.INVALID_CLASS_NAME);
+            expect(e.errors[0].message).toEqual('Class SomeInexistentClass does not exist.');
           }
         });
 
@@ -5661,8 +5669,8 @@ describe('ParseGraphQLServer', () => {
             });
             fail('should fail');
           } catch (e) {
-            expect(e.graphQLErrors[0].extensions.code).toEqual(Parse.Error.OPERATION_FORBIDDEN);
-            expect(e.graphQLErrors[0].message).toEqual('Permission denied');
+            expect(e.errors[0].extensions.code).toEqual(Parse.Error.OPERATION_FORBIDDEN);
+            expect(e.errors[0].message).toEqual('Permission denied');
             expect(loggerErrorSpy).toHaveBeenCalledWith('Sanitized error:', jasmine.stringContaining('unauthorized: master key is required'));
           }
         });
@@ -5681,8 +5689,8 @@ describe('ParseGraphQLServer', () => {
             });
             fail('should fail');
           } catch (e) {
-            expect(e.graphQLErrors[0].extensions.code).toEqual(Parse.Error.OPERATION_FORBIDDEN);
-            expect(e.graphQLErrors[0].message).toEqual('Permission denied');
+            expect(e.errors[0].extensions.code).toEqual(Parse.Error.OPERATION_FORBIDDEN);
+            expect(e.errors[0].message).toEqual('Permission denied');
             expect(loggerErrorSpy).toHaveBeenCalledWith('Sanitized error:', jasmine.stringContaining('unauthorized: master key is required'));
           }
         });
@@ -8865,8 +8873,8 @@ describe('ParseGraphQLServer', () => {
             });
             fail('Should have thrown an error');
           } catch (error) {
-            expect(error.graphQLErrors).toBeDefined();
-            expect(error.graphQLErrors[0].message).toContain('Permission denied');
+            expect(error.errors).toBeDefined();
+            expect(error.errors[0].message).toContain('Permission denied');
           }
         });
       })
@@ -9397,9 +9405,9 @@ describe('ParseGraphQLServer', () => {
             });
             fail('should not retrieve current user due to session token');
           } catch (err) {
-            const { statusCode, result } = err.networkError;
+            const { statusCode, bodyText } = err;
             expect(statusCode).toBe(400);
-            expect(result).toEqual({
+            expect(JSON.parse(bodyText)).toEqual({
               code: 209,
               error: 'Invalid session token',
             });
@@ -9577,9 +9585,9 @@ describe('ParseGraphQLServer', () => {
             });
             fail('should not retrieve current user due to session token');
           } catch (err) {
-            const { statusCode, result } = err.networkError;
+            const { statusCode, bodyText } = err;
             expect(statusCode).toBe(400);
-            expect(result).toEqual({
+            expect(JSON.parse(bodyText)).toEqual({
               code: 209,
               error: 'Invalid session token',
             });
@@ -9606,7 +9614,7 @@ describe('ParseGraphQLServer', () => {
             });
             fail('should not retrieve current user due to session token');
           } catch (err) {
-            const { graphQLErrors } = err;
+            const { errors: graphQLErrors } = err;
             expect(graphQLErrors.length).toBe(1);
             expect(graphQLErrors[0].message).toBe('Permission denied');
             expect(loggerErrorSpy).toHaveBeenCalledWith('Sanitized error:', jasmine.stringContaining('Invalid session token'));
@@ -9645,7 +9653,7 @@ describe('ParseGraphQLServer', () => {
             });
             fail('should not retrieve current user due to session token');
           } catch (err) {
-            const { graphQLErrors } = err;
+            const { errors: graphQLErrors } = err;
             expect(graphQLErrors.length).toBe(1);
             expect(graphQLErrors[0].message).toBe('Permission denied');
             expect(loggerErrorSpy).toHaveBeenCalledWith('Sanitized error:', jasmine.stringContaining('Invalid session token'));
@@ -9706,7 +9714,7 @@ describe('ParseGraphQLServer', () => {
             });
             fail('Should throw an error');
           } catch (e) {
-            const { graphQLErrors } = e;
+            const { errors: graphQLErrors } = e;
             expect(graphQLErrors.length).toBe(1);
             expect(graphQLErrors[0].message).toBe('Some error message.');
           }
@@ -13104,6 +13112,22 @@ describe('ParseGraphQLServer', () => {
         });
 
         expect(result.data.hello2).toEqual('Hello world!');
+      });
+
+      it('can resolve a custom query using mock value set by "with" argument', async () => {
+        const result = await apolloClient.query({
+          query: gql`
+            query Mock {
+              hello3
+              hello4 {
+                username
+              }
+            }
+          `,
+        });
+
+        expect(result.data.hello3).toEqual('Hello world!');
+        expect(result.data.hello4.username).toEqual('somefolk');
       });
 
       it('order option should continue working', async () => {

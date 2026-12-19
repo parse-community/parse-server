@@ -19,6 +19,7 @@ import type { LoadSchemaOptions } from './types';
 import type { ParseServerOptions } from '../Options';
 import type { QueryOptions, FullQueryOptions } from '../Adapters/Storage/StorageAdapter';
 import { createSanitizedError } from '../Error';
+import { validateFileUrl } from '../FileUrlValidator';
 
 // Query operators that always pass validation regardless of auth level.
 const queryOperators = ['$and', '$or', '$nor'];
@@ -157,6 +158,17 @@ const validateQueryFormat = (query: any): void => {
   }
 };
 
+// True if a $regex key appears anywhere in the value, at any depth
+const containsRegex = (value: any): boolean => {
+  if (Array.isArray(value)) {
+    return value.some(containsRegex);
+  }
+  if (!Utils.isObject(value)) {
+    return false;
+  }
+  return value.$regex !== undefined || Object.keys(value).some(key => containsRegex(value[key]));
+};
+
 const validateQuery = (
   query: any,
   isMaster: boolean,
@@ -192,6 +204,15 @@ const validateQuery = (
   }
 
   Object.keys(query).forEach(key => {
+    if (
+      !isMaster &&
+      rc &&
+      rc.allowTextSearch === false &&
+      query[key] &&
+      query[key].$text !== undefined
+    ) {
+      throw new Parse.Error(Parse.Error.INVALID_QUERY, '$text operator is not allowed');
+    }
     if (query && query[key] && query[key].$regex !== undefined) {
       if (!isMaster && rc && rc.allowRegex === false) {
         throw new Parse.Error(Parse.Error.INVALID_QUERY, '$regex operator is not allowed');
@@ -210,6 +231,15 @@ const validateQuery = (
           );
         }
       }
+    } else if (
+      !isMaster &&
+      rc &&
+      rc.allowRegex === false &&
+      !queryOperators.includes(key) &&
+      containsRegex(query[key])
+    ) {
+      // $regex nested below a field-level operator, e.g. $in: [{ $regex }]
+      throw new Parse.Error(Parse.Error.INVALID_QUERY, '$regex operator is not allowed');
     }
     if (
       !key.match(/^[a-zA-Z][a-zA-Z0-9_\.]*$/) &&
@@ -352,6 +382,62 @@ const isSpecialUpdateKey = key => {
 function joinTableName(className, key) {
   return `_Join:${key}:${className}`;
 }
+
+const nestedOperationKeyError = () =>
+  new Parse.Error(Parse.Error.INVALID_NESTED_KEY, "Nested keys should not be named '__op'");
+
+// Validates a value of a write in one pass: the URLs of files, and that no value in it has
+// an `__op` key
+const validateValue = (value, options, nested) => {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (item && typeof item === 'object') {
+        validateValue(item, options, true);
+      }
+    }
+    return;
+  }
+  if (value.__type === 'File' && value.url) {
+    validateFileUrl(value.url, options);
+  }
+  for (const key of Object.keys(value)) {
+    if (nested && key === '__op') {
+      throw nestedOperationKeyError();
+    }
+    const child = value[key];
+    if (child && typeof child === 'object') {
+      validateValue(child, options, true);
+    }
+  }
+};
+
+// Validates a field of a write or an operation of a batch, which can be an operation
+const validateField = (field, options) => {
+  if (!field || typeof field !== 'object') {
+    return;
+  }
+  if (field.__op === 'Batch' && Array.isArray(field.ops)) {
+    for (const operation of field.ops) {
+      validateField(operation, options);
+    }
+  } else {
+    validateValue(field, options, false);
+  }
+};
+
+// Validates the values of the fields of a write
+const validateFields = (object, options) => {
+  if (!object || typeof object !== 'object') {
+    return;
+  }
+  for (const key of Object.keys(object)) {
+    // A dot notation key writes its segments as nested keys
+    if (key.includes('.__op') && key.split('.').includes('__op', 1)) {
+      throw nestedOperationKeyError();
+    }
+    validateField(object[key], options);
+  }
+};
 
 const flattenUpdateOperatorsForCreate = object => {
   for (const key in object) {
@@ -593,8 +679,7 @@ class DatabaseController {
       return Promise.reject(new Parse.Error(Parse.Error.INVALID_KEY_NAME, `${error}`));
     }
     try {
-      const { validateFileUrlsInObject } = require('../FileUrlValidator');
-      validateFileUrlsInObject(update, this.options);
+      validateFields(update, this.options);
     } catch (error) {
       return Promise.reject(error instanceof Parse.Error ? error : new Parse.Error(Parse.Error.FILE_SAVE_ERROR, error.message || error));
     }
@@ -946,8 +1031,7 @@ class DatabaseController {
       return Promise.reject(new Parse.Error(Parse.Error.INVALID_KEY_NAME, `${error}`));
     }
     try {
-      const { validateFileUrlsInObject } = require('../FileUrlValidator');
-      validateFileUrlsInObject(object, this.options);
+      validateFields(object, this.options);
     } catch (error) {
       return Promise.reject(error instanceof Parse.Error ? error : new Parse.Error(Parse.Error.FILE_SAVE_ERROR, error.message || error));
     }
@@ -2152,7 +2236,10 @@ class DatabaseController {
 
   _expandResultOnKeyPath(object: any, key: string, value: any): any {
     if (key.indexOf('.') < 0) {
-      object[key] = value[key];
+      // Not a key that the result lacks, which would extend an array
+      if (Object.hasOwn(value, key)) {
+        object[key] = value[key];
+      }
       return object;
     }
     const path = key.split('.');
