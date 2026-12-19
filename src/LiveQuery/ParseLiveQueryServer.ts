@@ -5,7 +5,7 @@ import { Client } from './Client';
 import { ParseWebSocketServer } from './ParseWebSocketServer';
 // @ts-ignore
 import logger from '../logger';
-import RequestSchema from './RequestSchema';
+import RequestSchema, { uniqueItemsError } from './RequestSchema';
 import { matchesQuery, queryHash } from './QueryTools';
 import { ParsePubSub } from './ParsePubSub';
 import SchemaController from '../Controllers/SchemaController';
@@ -560,12 +560,14 @@ class ParseLiveQueryServer {
       logger.verbose('Request: %j', request);
 
       // Check whether this request is a valid request, return error directly if not
-      if (
+      const validationError =
         !tv4.validate(request, RequestSchema['general']) ||
         !tv4.validate(request, RequestSchema[request.op])
-      ) {
-        Client.pushError(parseWebsocket, 1, tv4.error.message);
-        logger.error('Connect message error %s', tv4.error.message);
+          ? tv4.error.message
+          : uniqueItemsError(request.query);
+      if (validationError) {
+        Client.pushError(parseWebsocket, 1, validationError);
+        logger.error('Connect message error %s', validationError);
         return;
       }
 
@@ -1097,9 +1099,10 @@ class ParseLiveQueryServer {
     if (!watch) {
       return true;
     }
-    const object = message.currentParseObject;
-    const original = message.originalParseObject;
-    return watch.some(field => !isDeepStrictEqual(object.get(field), original?.get(field)));
+    // Read the attributes once, as the SDK copies all attributes of an object for every `get`
+    const current = message.currentParseObject.attributes;
+    const original = message.originalParseObject?.attributes;
+    return watch.some(field => !isDeepStrictEqual(current[field], original?.[field]));
   }
 
   async _matchesACL(acl: any, client: any, requestId: number): Promise<boolean> {
