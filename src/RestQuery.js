@@ -330,6 +330,7 @@ function _UnsafeRestQuery(
           this.includeAll = true;
           break;
         }
+        this.validateIncludePaths(paths);
         // Load the existing includes (from keys)
         const pathSet = paths.reduce((memo, path) => {
           // Split each paths on . (a.b.c -> [a,b,c])
@@ -1122,6 +1123,51 @@ _UnsafeRestQuery.prototype.handleIncludeAll = function () {
         this.keys = [...new Set([...this.keys, ...keyFields])];
       }
     });
+};
+
+// Checks the include limits for the paths of the `include` option before they
+// are expanded into all their prefixes, as the cost of the expansion grows with
+// the square of the number of segments of a path.
+_UnsafeRestQuery.prototype.validateIncludePaths = function (paths) {
+  if (this.auth.isMaster || this.auth.isMaintenance) {
+    return;
+  }
+  const rc = this.config.requestComplexity;
+  if (!rc || (rc.includeDepth === -1 && rc.includeCount === -1)) {
+    return;
+  }
+  if (rc.includeDepth !== -1) {
+    const maxDepth = paths.reduce((max, path) => Math.max(max, path.split('.').length), 0);
+    if (maxDepth > rc.includeDepth) {
+      const message = `Include depth of ${maxDepth} exceeds maximum allowed depth of ${rc.includeDepth}`;
+      logger.warn(message);
+      throw new Parse.Error(Parse.Error.INVALID_QUERY, message);
+    }
+  }
+  if (rc.includeCount !== -1) {
+    // Count the distinct paths and their prefixes, which is the number of
+    // paths after the expansion, in a tree of the path segments; stop as soon
+    // as the count exceeds the limit
+    const root = new Map();
+    let count = 0;
+    for (const path of paths) {
+      let node = root;
+      for (const segment of path.split('.')) {
+        let child = node.get(segment);
+        if (!child) {
+          count++;
+          if (count > rc.includeCount) {
+            const message = `Number of include fields (${count}) exceeds maximum allowed (${rc.includeCount})`;
+            logger.warn(message);
+            throw new Parse.Error(Parse.Error.INVALID_QUERY, message);
+          }
+          child = new Map();
+          node.set(segment, child);
+        }
+        node = child;
+      }
+    }
+  }
 };
 
 _UnsafeRestQuery.prototype.validateIncludeComplexity = function () {
