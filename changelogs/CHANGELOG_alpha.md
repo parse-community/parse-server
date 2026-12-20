@@ -1,3 +1,10 @@
+## [9.12.1-alpha.17](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.16...9.12.1-alpha.17) (2026-12-20)
+
+
+### Bug Fixes
+
+* Array operation with many values can block the event loop ([GHSA-qpq8-9589-f9p9](https://github.com/parse-community/parse-server/security/advisories/GHSA-qpq8-9589-f9p9)) ([#11003](https://github.com/parse-community/parse-server/issues/11003)) ([3b5ce2d](https://github.com/parse-community/parse-server/commit/3b5ce2d3057fd72938d7f3338137a2dbf3563dc5))
+
 ## [9.12.1-alpha.16](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.15...9.12.1-alpha.16) (2026-12-19)
 
 
