@@ -187,6 +187,8 @@ ParseCloud.job = function (functionName, handler) {
  *
  * If you want to use beforeSave for a predefined class in the Parse JavaScript SDK (e.g. {@link Parse.User} or {@link Parse.File}), you should pass the class itself and not the String for arg1.
  *
+ * For a `Parse.Object` subclass, the response to a save request without the master key or maintenance key contains stored field values, for example the values that this function sets, only if the client can read the object as the save writes it. To restrict the response, set the ACL in this function.
+ *
  * ```
  * Parse.Cloud.beforeSave('MyCustomClass', (request) => {
  *   // code here
@@ -425,6 +427,8 @@ ParseCloud.beforePasswordResetRequest = function (handler, validationHandler) {
  *
  * If you want to use afterSave for a predefined class in the Parse JavaScript SDK (e.g. {@link Parse.User} or {@link Parse.File}), you should pass the class itself and not the String for arg1.
  *
+ * For a `Parse.Object` subclass, the response to a save request without the master key or maintenance key contains stored field values only if the client can read the object as the save writes it. Changes that this function makes do not change that: if it restricts read access, for example with a new ACL, the response still contains the stored field values and the values that this function sets on `request.object`. To restrict the response, set the ACL in a `beforeSave` trigger.
+ *
  * For a `Parse.Object` subclass, if the function returns a plain object instead of a `Parse.Object`, Parse Server sends that object to the client as the response of the save request. It does not remove fields from it that the client cannot read, except protected fields if `protectedFieldsSaveResponseExempt` is `false`. For `Parse.File` and `Parse.Config`, the return value does not change the response.
  *
  * ```
@@ -511,6 +515,8 @@ ParseCloud.afterDelete = function (parseClass, handler, validationHandler) {
  * }, { ...validationObject });
  *```
  *
+ * For {@link Parse.File}, the function takes a {@link Parse.Cloud.FileTriggerRequest}. To serve a different stored file, return an object with the property `file` set to a {@link Parse.File} with the name of that stored file. Only the name of the returned file is used. Any other return value is ignored.
+ *
  * @method beforeFind
  * @name Parse.Cloud.beforeFind
  * @param {(String|Parse.Object)} arg1 The Parse.Object subclass to register the before find function for. This can instead be a String that is the className of the subclass.
@@ -557,6 +563,11 @@ ParseCloud.beforeFind = function (parseClass, handler, validationHandler) {
  *   // code here
  * }, { ...validationObject });
  *```
+ *
+ * For {@link Parse.File}, the function takes a {@link Parse.Cloud.FileTriggerRequest}. To change the response of a file download, set `forceDownload` or `responseHeaders` on the request, or return an object with any of the following properties. Any other return value is ignored.
+ * - `file`: A {@link Parse.File} that is served instead of the stored file. It has to contain its data, for example a file created from a base64 string or a buffer. If not set, the stored file is served.
+ * - `forceDownload`: Replaces `forceDownload` of the request. If not set, the value of the request is used.
+ * - `responseHeaders`: Replaces `responseHeaders` of the request as a whole, including the default header. If not set, the headers of the request are used.
  *
  * @method afterFind
  * @name Parse.Cloud.afterFind
@@ -735,7 +746,7 @@ module.exports = ParseCloud;
  * @property {Boolean} master If true, means the master key or the read-only master key was used.
  * @property {Boolean} isReadOnly If true, means the read-only master key was used. This is a subset of `master`, so `master` will also be true. Use `master && !isReadOnly` to check for full master key access.
  * @property {Boolean} isChallenge If true, means the current request is originally triggered by an auth challenge.
- * @property {Parse.User} user If set, the user that made the request.
+ * @property {Parse.User} user If set, the user that made the request, as stored, including data the user cannot read itself; to return it to the client, fetch it with the user's session token.
  * @property {Parse.Object} object The object triggering the hook.
  * @property {String} ip The IP address of the client making the request. If Parse Server runs behind a proxy server, for example a load balancer, set the Parse Server option `trustProxy` to match the proxy setup, for example to the number of proxy hops or to `'loopback'` for a proxy on the same host, so that the address is resolved from the `X-Forwarded-For` header that the proxy sets. Do not set `trustProxy: true`, as that trusts an `X-Forwarded-For` header that any client can set.
  * @property {Object} headers The original HTTP headers for the request.
@@ -750,24 +761,24 @@ module.exports = ParseCloud;
  * @property {String} installationId If set, the installationId triggering the request.
  * @property {Boolean} master If true, means the master key or the read-only master key was used.
  * @property {Boolean} isReadOnly If true, means the read-only master key was used. This is a subset of `master`, so `master` will also be true. Use `master && !isReadOnly` to check for full master key access.
- * @property {Parse.User} user If set, the user that made the request.
- * @property {Parse.File} file The file that triggered the hook.
+ * @property {Parse.User} user If set, the user that made the request, as stored, including data the user cannot read itself; to return it to the client, fetch it with the user's session token.
+ * @property {Parse.File} file The file that triggered the hook. In `beforeFind` and `afterFind`, `file.getData()` returns the data of the stored file, or rejects with a `Parse.Error.FILE_READ_ERROR` if the stored file cannot be read. If the data is not loaded yet, `file.getData()` reads the whole file from the file storage into memory, also for a file download with a `Range` header and for a file metadata request.
  * @property {Integer} fileSize The size of the file in bytes.
  * @property {Integer} contentLength The value from Content-Length header
  * @property {String} ip The IP address of the client making the request.
  * @property {Object} headers The original HTTP headers for the request.
- * @property {String} triggerName The name of the trigger (`beforeSave`, `afterSave`)
+ * @property {String} triggerName The name of the trigger (`beforeSave`, `afterSave`, ...)
  * @property {Object} log The current logger inside Parse Server.
  * @property {Object} config The Parse Server config.
- * @property {Boolean} forceDownload (afterFind only) If set to `true`, the file response will include a `Content-Disposition: attachment` header, prompting the browser to download the file instead of displaying it inline.
- * @property {Object} responseHeaders (afterFind only) The headers that will be set on the file response. By default contains `{ 'X-Content-Type-Options': 'nosniff' }`. Modify this object to add, change, or remove response headers.
+ * @property {Boolean} forceDownload (afterFind of a file download only) If set to `true`, the file response will include a `Content-Disposition: attachment` header, prompting the browser to download the file instead of displaying it inline.
+ * @property {Object} responseHeaders (afterFind of a file download only) The headers that will be set on the file response. By default contains `{ 'X-Content-Type-Options': 'nosniff' }`. Modify this object to add, change, or remove response headers.
  */
 
 /**
  * @interface Parse.Cloud.ConnectTriggerRequest
  * @property {String} installationId If set, the installationId triggering the request.
  * @property {Boolean} useMasterKey If true, means the master key was used.
- * @property {Parse.User} user If set, the user that made the request.
+ * @property {Parse.User} user If set, the user that made the request, as stored, including data the user cannot read itself; to return it to the client, fetch it with the user's session token.
  * @property {Integer} clients The number of clients connected.
  * @property {Integer} subscriptions The number of subscriptions connected.
  * @property {String} sessionToken If set, the session of the user that made the request.
@@ -777,7 +788,7 @@ module.exports = ParseCloud;
  * @interface Parse.Cloud.LiveQueryEventTrigger
  * @property {String} installationId If set, the installationId triggering the request.
  * @property {Boolean} useMasterKey If true, means the master key was used.
- * @property {Parse.User} user If set, the user that made the request.
+ * @property {Parse.User} user If set, the user that made the request, as stored, including data the user cannot read itself; to return it to the client, fetch it with the user's session token.
  * @property {String} sessionToken If set, the session of the user that made the request.
  * @property {String} event The live query event that triggered the request.
  * @property {Parse.Object} object The object triggering the hook.
@@ -792,7 +803,7 @@ module.exports = ParseCloud;
  * @property {String} installationId If set, the installationId triggering the request.
  * @property {Boolean} master If true, means the master key or the read-only master key was used.
  * @property {Boolean} isReadOnly If true, means the read-only master key was used. This is a subset of `master`, so `master` will also be true. Use `master && !isReadOnly` to check for full master key access.
- * @property {Parse.User} user If set, the user that made the request.
+ * @property {Parse.User} user If set, the user that made the request, as stored, including data the user cannot read itself; to return it to the client, fetch it with the user's session token.
  * @property {Parse.Query} query The query triggering the hook.
  * @property {String} ip The IP address of the client making the request.
  * @property {Object} headers The original HTTP headers for the request.
@@ -807,7 +818,7 @@ module.exports = ParseCloud;
  * @property {String} installationId If set, the installationId triggering the request.
  * @property {Boolean} master If true, means the master key or the read-only master key was used.
  * @property {Boolean} isReadOnly If true, means the read-only master key was used. This is a subset of `master`, so `master` will also be true. Use `master && !isReadOnly` to check for full master key access.
- * @property {Parse.User} user If set, the user that made the request.
+ * @property {Parse.User} user If set, the user that made the request, as stored, including data the user cannot read itself; to return it to the client, fetch it with the user's session token.
  * @property {Parse.Query} query The query triggering the hook.
  * @property {Array<Parse.Object>} results The results the query yielded.
  * @property {String} ip The IP address of the client making the request.
@@ -822,7 +833,7 @@ module.exports = ParseCloud;
  * @property {String} installationId If set, the installationId triggering the request.
  * @property {Boolean} master If true, means the master key or the read-only master key was used.
  * @property {Boolean} isReadOnly If true, means the read-only master key was used. This is a subset of `master`, so `master` will also be true. Use `master && !isReadOnly` to check for full master key access.
- * @property {Parse.User} user If set, the user that made the request.
+ * @property {Parse.User} user If set, the user that made the request, as stored, including data the user cannot read itself; to return it to the client, fetch it with the user's session token.
  * @property {Object} params The params passed to the cloud function. For JSON requests, values
  * retain their JSON types. For multipart/form-data requests, text fields are strings and file
  * fields are objects with `{ filename: string, contentType: string, data: Buffer }`.

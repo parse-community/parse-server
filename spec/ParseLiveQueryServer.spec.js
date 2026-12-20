@@ -1119,6 +1119,37 @@ describe('ParseLiveQueryServer', function () {
     done();
   });
 
+  it('tests the pointer permission of the original object when a pointer permission field is nested too deeply to compare', async () => {
+    jasmine.restoreLibrary('../lib/LiveQuery/Client', 'Client');
+    const Client = require('../lib/LiveQuery/Client').Client;
+    const parseLiveQueryServer = new ParseLiveQueryServer({});
+    const clientId = 1;
+    const parseWebSocket = { clientId, send: jasmine.createSpy('send') };
+    parseLiveQueryServer.clients.set(clientId, new Client(clientId, parseWebSocket));
+    await addMockSubscription(parseLiveQueryServer, clientId, 2, parseWebSocket);
+    parseLiveQueryServer._matchesSubscription = parseObject => !!parseObject;
+    parseLiveQueryServer._matchesACL = () => Promise.resolve(true);
+    spyOn(require('util'), 'isDeepStrictEqual').and.throwError(
+      new RangeError('Maximum call stack size exceeded')
+    );
+    const pointer = objectId => ({ __type: 'Pointer', className: '_User', objectId });
+    // Resolves with the event for a save after which the pointer field names the user
+    const save = async originalOwner => {
+      const message = generateMockMessage(true);
+      message.classLevelPermissions = { find: {}, readUserFields: ['owner'] };
+      message.currentParseObject._finishFetch({ owner: pointer(testUserId) });
+      message.originalParseObject._finishFetch({ owner: pointer(originalOwner) });
+      await parseLiveQueryServer._onAfterSave(message);
+      await timeout();
+      return JSON.parse(parseWebSocket.send.calls.mostRecent().args[0]);
+    };
+
+    const kept = await save(testUserId);
+    expect([kept.op, kept.original !== undefined]).toEqual(['update', true]);
+    const gained = await save('anotherUserId');
+    expect([gained.op, gained.original !== undefined]).toEqual(['enter', false]);
+  });
+
   it('can handle update command with original object', async done => {
     jasmine.restoreLibrary('../lib/LiveQuery/Client', 'Client');
     const Client = require('../lib/LiveQuery/Client').Client;
@@ -1869,6 +1900,36 @@ describe('ParseLiveQueryServer', function () {
       ).toBeRejected();
     });
 
+    it('resolves with the pointer permission result of the object and of its original', async () => {
+      const parseLiveQueryServer = new ParseLiveQueryServer({});
+      const client = {
+        sessionToken: 'sessionToken',
+        getSubscriptionInfo: jasmine.createSpy('getSubscriptionInfo').and.returnValue({
+          sessionToken: 'sessionToken',
+        }),
+      };
+      const owned = objectId => ({
+        className: 'Yolo',
+        owner: { __type: 'Pointer', className: '_User', objectId },
+      });
+      const matchesCLP = (object, original) =>
+        parseLiveQueryServer._matchesCLP(
+          { find: {}, readUserFields: ['owner'] },
+          object,
+          client,
+          0,
+          'find',
+          original
+        );
+
+      expect(await matchesCLP(owned('anotherUserId'), owned(testUserId))).toBe(false);
+      expect(await matchesCLP(owned(testUserId), owned('anotherUserId'))).toEqual({
+        original: false,
+      });
+      expect(await matchesCLP(owned(testUserId), owned(testUserId))).toBeUndefined();
+      expect(await matchesCLP(owned(testUserId))).toBeUndefined();
+    });
+
     it('does not resolve roles when the option is disabled', async () => {
       const parseLiveQueryServer = new ParseLiveQueryServer({});
       const getUserRoles = jasmine
@@ -2011,6 +2072,63 @@ describe('ParseLiveQueryServer', function () {
 
     expect(res.object.secret).toBeUndefined();
     expect(res.object.note).toBe('note');
+  });
+
+  it('removes the auth data of a user when the app config cannot be resolved', async () => {
+    const parseLiveQueryServer = new ParseLiveQueryServer({});
+    // `Config.get` returns undefined for a standalone LiveQuery server.
+    parseLiveQueryServer.config.appId = 'unknownAppId';
+    const client = {
+      hasMasterKey: false,
+      getSubscriptionInfo: jasmine
+        .createSpy('getSubscriptionInfo')
+        .and.returnValue({ sessionToken: 'sessionToken' }),
+    };
+    const user = () => ({
+      className: '_User',
+      objectId: testUserId,
+      note: 'note',
+      authData: { provider: { id: 'id', secret: 'secret' } },
+    });
+    const res = { object: user(), original: user() };
+    const read = spyOn(parseLiveQueryServer, '_readAuthData');
+
+    await parseLiveQueryServer._filterSensitiveData({}, res, client, 1, 'get', {});
+
+    expect(res.object.note).toBe('note');
+    expect(res.object.authData).toBeUndefined();
+    expect(res.original.authData).toBeUndefined();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('does not read the auth data of a user for another user', async () => {
+    const parseLiveQueryServer = new ParseLiveQueryServer({});
+    const read = spyOn(parseLiveQueryServer, '_readAuthData');
+    const res = {
+      object: { className: '_User', objectId: 'otherUserId', authData: { provider: { id: 'id' } } },
+    };
+
+    await parseLiveQueryServer._filterAuthData(res, { id: testUserId }, 'get', {}, new Map());
+
+    expect(res.object.authData).toBeUndefined();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('reads the auth data of each user of an event', async () => {
+    const parseLiveQueryServer = new ParseLiveQueryServer({});
+    spyOn(parseLiveQueryServer, '_readAuthData').and.callFake(async (config, user) => ({
+      provider: { id: user.id },
+    }));
+    const reads = new Map();
+    const event = objectId => ({ object: { className: '_User', objectId, authData: {} } });
+    const first = event('firstUserId');
+    const second = event('secondUserId');
+
+    await parseLiveQueryServer._filterAuthData(first, { id: 'firstUserId' }, 'get', {}, reads);
+    await parseLiveQueryServer._filterAuthData(second, { id: 'secondUserId' }, 'get', {}, reads);
+
+    expect(first.object.authData).toEqual({ provider: { id: 'firstUserId' } });
+    expect(second.object.authData).toEqual({ provider: { id: 'secondUserId' } });
   });
 
   it('can validate key when valid key is provided', function () {

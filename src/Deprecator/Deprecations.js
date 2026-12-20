@@ -82,10 +82,15 @@ module.exports = [
     solution: "Set 'requestComplexity.batchRequestLimit' to a positive integer appropriate for your app to limit the number of sub-requests per batch request, or to '-1' to disable.",
   },
   {
+    optionKey: 'requestComplexity.allowTextSearch',
+    changeNewDefault: 'false',
+    solution: "Set 'requestComplexity.allowTextSearch' to 'false' to reject the '$text' query operator for requests without the master key, or to 'true' to keep allowing it.",
+  },
+  {
     optionKey: 'enableProductPurchaseLegacyApi',
     changeNewKey: '',
     resolvedValue: false,
-    solution: "The product purchase API is an undocumented, unmaintained legacy feature that may not function as expected and will be removed in a future major version. We strongly advise against using it. Set 'enableProductPurchaseLegacyApi' to 'false' to disable it, or remove the option to accept the future removal.",
+    solution: "The product purchase API is an unmaintained legacy feature that may not function as expected and will be removed in a future major version. We strongly advise against using it. Set 'enableProductPurchaseLegacyApi' to 'false' to disable it, or remove the option to accept the future removal.",
   },
   {
     optionKey: 'allowExpiredAuthDataToken',

@@ -123,6 +123,14 @@ describe('request complexity', () => {
       );
     });
 
+    it('should reject non-boolean value for allowTextSearch', async () => {
+      await expectAsync(
+        reconfigureServer({
+          requestComplexity: { allowTextSearch: 'yes' },
+        })
+      ).toBeRejectedWith(new Error('requestComplexity.allowTextSearch must be a boolean.'));
+    });
+
     it('should reject unknown properties', async () => {
       await expectAsync(
         reconfigureServer({
@@ -159,6 +167,7 @@ describe('request complexity', () => {
       const config = Config.get('test');
       expect(config.requestComplexity).toEqual({
         allowRegex: true,
+        allowTextSearch: true,
         batchRequestLimit: -1,
         includeDepth: -1,
         includeCount: -1,
@@ -342,6 +351,155 @@ describe('request complexity', () => {
       await expectAsync(
         rest.find(config, auth.nobody(config), '_User', where)
       ).toBeResolved();
+    });
+
+    describe('request context', () => {
+      const headers = {
+        'X-Parse-Application-Id': 'test',
+        'X-Parse-REST-API-Key': 'rest',
+        'Content-Type': 'application/json',
+      };
+      const find = (where, context, className = '_User') =>
+        request({
+          method: 'POST',
+          url: `http://localhost:8378/1/classes/${className}`,
+          headers: context
+            ? { ...headers, 'X-Parse-Cloud-Context': JSON.stringify(context) }
+            : headers,
+          body: JSON.stringify({ _method: 'GET', where }),
+        });
+      const depthError = (limit = 3) =>
+        jasmine.objectContaining({
+          status: 400,
+          data: {
+            code: Parse.Error.INVALID_QUERY,
+            error: `Subquery nesting depth exceeds maximum allowed depth of ${limit}`,
+          },
+        });
+      const builders = {
+        $inQuery: buildNestedInQuery,
+        $notInQuery: buildNestedNotInQuery,
+        $select: buildNestedSelect,
+        $dontSelect: buildNestedDontSelect,
+      };
+
+      for (const [operator, build] of Object.entries(builders)) {
+        it(`should reject ${operator} exceeding depth limit when context header sets negative depth`, async () => {
+          await expectAsync(find(build(4), { _subqueryDepth: -100 })).toBeRejectedWith(
+            depthError()
+          );
+        });
+      }
+
+      for (const value of ['x', {}, -1]) {
+        it(`should reject $inQuery exceeding depth limit when context header sets depth to ${JSON.stringify(value)}`, async () => {
+          await expectAsync(
+            find(buildNestedInQuery(4), { _subqueryDepth: value })
+          ).toBeRejectedWith(depthError());
+        });
+      }
+
+      it('should reject $inQuery exceeding depth limit when body context sets negative depth', async () => {
+        let context;
+        Parse.Cloud.beforeFind('_User', req => {
+          context = { ...req.context };
+        });
+        await expectAsync(
+          request({
+            method: 'POST',
+            url: 'http://localhost:8378/1/classes/_User',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              _method: 'GET',
+              _ApplicationId: 'test',
+              _JavaScriptKey: 'test',
+              _context: { _subqueryDepth: -100 },
+              where: buildNestedInQuery(4),
+            }),
+          })
+        ).toBeRejectedWith(depthError());
+        expect(context).toEqual({ _subqueryDepth: -100 });
+      });
+
+      it('should reject $inQuery exceeding depth limit when context of rest.find sets negative depth', async () => {
+        const context = { _subqueryDepth: -100 };
+        await expectAsync(
+          rest.find(config, auth.nobody(config), '_User', buildNestedInQuery(4), {}, context)
+        ).toBeRejectedWith(
+          jasmine.objectContaining({
+            code: Parse.Error.INVALID_QUERY,
+            message: 'Subquery nesting depth exceeds maximum allowed depth of 3',
+          })
+        );
+      });
+
+      it('should allow $inQuery within depth limit when context header sets depth above limit', async () => {
+        await expectAsync(find(buildNestedInQuery(3), { _subqueryDepth: 100 })).toBeResolvedTo(
+          jasmine.objectContaining({ status: 200 })
+        );
+      });
+
+      it('should pass request context unchanged to beforeFind trigger of subquery', async () => {
+        const contexts = [];
+        Parse.Cloud.beforeFind('SubqueryDepthItem', req => {
+          contexts.push({ ...req.context });
+        });
+        const where = { item: { $inQuery: { className: 'SubqueryDepthItem', where: {} } } };
+        await expectAsync(find(where, { key: 'value' }, 'SubqueryDepthItem')).toBeResolvedTo(
+          jasmine.objectContaining({ status: 200 })
+        );
+        expect(contexts).toEqual([{ key: 'value' }, { key: 'value' }]);
+      });
+
+      for (const [operator, build] of Object.entries(builders)) {
+        it(`should not pass context changes of ${operator} beforeFind trigger to sibling subquery`, async () => {
+          const contexts = [];
+          Parse.Cloud.beforeFind('SubqueryDepthInner', req => {
+            contexts.push({ ...req.context });
+            req.context.changed = true;
+          });
+          const where = { $or: [build(1, 'SubqueryDepthInner'), build(1, 'SubqueryDepthInner')] };
+          await expectAsync(find(where, { key: 'value' }, 'SubqueryDepthOuter')).toBeResolvedTo(
+            jasmine.objectContaining({ status: 200 })
+          );
+          expect(contexts).toEqual([{ key: 'value' }, { key: 'value' }]);
+        });
+      }
+
+      it('should count subquery of included class from depth of including subquery', async () => {
+        await reconfigureServer({
+          requestComplexity: { subqueryDepth: 1 },
+        });
+        const target = await new Parse.Object('SubqueryDepthTarget').save();
+        await new Parse.Object('SubqueryDepthInner', { target }).save();
+        Parse.Cloud.beforeFind('SubqueryDepthInner', req => {
+          req.query.include('target');
+        });
+        Parse.Cloud.beforeFind('SubqueryDepthTarget', req => {
+          req.query.matchesQuery('item', new Parse.Query('SubqueryDepthOther'));
+        });
+        const where = { item: { $inQuery: { className: 'SubqueryDepthInner', where: {} } } };
+        await expectAsync(find(where, undefined, 'SubqueryDepthOuter')).toBeRejectedWith(
+          depthError(1)
+        );
+      });
+
+      it('should not count nesting of outer query for query that trigger runs with request context', async () => {
+        await reconfigureServer({
+          requestComplexity: { subqueryDepth: 1 },
+        });
+        let triggerResults;
+        Parse.Cloud.beforeFind('SubqueryDepthInner', async req => {
+          const query = new Parse.Query('SubqueryDepthOther');
+          query.matchesQuery('item', new Parse.Query('SubqueryDepthOther'));
+          triggerResults = await query.find({ context: req.context });
+        });
+        const where = { item: { $inQuery: { className: 'SubqueryDepthInner', where: {} } } };
+        await expectAsync(find(where, undefined, 'SubqueryDepthOuter')).toBeResolvedTo(
+          jasmine.objectContaining({ status: 200 })
+        );
+        expect(triggerResults).toEqual([]);
+      });
     });
   });
 
@@ -643,9 +801,110 @@ describe('request complexity', () => {
       );
     });
 
+    it('should count shared prefixes of include paths once', async () => {
+      await expectAsync(
+        rest.find(config, auth.nobody(config), '_User', {}, { include: 'a.b.c,a.b.d,a.e' })
+      ).toBeResolved();
+      await expectAsync(
+        rest.find(config, auth.nobody(config), '_User', {}, { include: 'a.b.c,a.b.d,a.e,f' })
+      ).toBeRejectedWith(
+        jasmine.objectContaining({
+          code: Parse.Error.INVALID_QUERY,
+          message: 'Number of include fields (6) exceeds maximum allowed (5)',
+        })
+      );
+    });
+
+    describe('long include path', () => {
+      const segments = 16000;
+      const path = Array(segments).fill('a').join('.');
+      // A new object per request, as the query changes the options it gets
+      const optionsFor = {
+        include: () => ({ include: path }),
+        keys: () => ({ keys: `${path}.a` }),
+        excludeKeys: () => ({ excludeKeys: `${path}.a` }),
+      };
+
+      for (const option of Object.keys(optionsFor)) {
+        it(`should reject a long path in ${option} exceeding depth limit before expanding it`, async () => {
+          const start = Date.now();
+          await expectAsync(
+            rest.find(config, auth.nobody(config), '_User', {}, optionsFor[option]())
+          ).toBeRejectedWith(
+            jasmine.objectContaining({
+              code: Parse.Error.INVALID_QUERY,
+              message: `Include depth of ${segments} exceeds maximum allowed depth of 3`,
+            })
+          );
+          expect(Date.now() - start).toBeLessThan(1000);
+        }, 60000);
+
+        it(`should reject a long path in ${option} exceeding count limit before expanding it`, async () => {
+          await reconfigureServer({
+            requestComplexity: { includeDepth: -1, includeCount: 5 },
+          });
+          config = Config.get('test');
+          const start = Date.now();
+          await expectAsync(
+            rest.find(config, auth.nobody(config), '_User', {}, optionsFor[option]())
+          ).toBeRejectedWith(
+            jasmine.objectContaining({
+              code: Parse.Error.INVALID_QUERY,
+              message: 'Number of include fields (6) exceeds maximum allowed (5)',
+            })
+          );
+          expect(Date.now() - start).toBeLessThan(1000);
+        }, 60000);
+      }
+
+      it('should reject a long include path in a request body before expanding it', async () => {
+        const start = Date.now();
+        await expectAsync(
+          request({
+            method: 'POST',
+            url: `${Parse.serverURL}/classes/_User`,
+            headers: {
+              'X-Parse-Application-Id': Parse.applicationId,
+              'X-Parse-REST-API-Key': 'rest',
+              'Content-Type': 'application/json',
+            },
+            body: { _method: 'GET', include: path },
+          })
+        ).toBeRejectedWith(
+          jasmine.objectContaining({
+            status: 400,
+            data: {
+              code: Parse.Error.INVALID_QUERY,
+              error: `Include depth of ${segments} exceeds maximum allowed depth of 3`,
+            },
+          })
+        );
+        expect(Date.now() - start).toBeLessThan(1000);
+      }, 60000);
+
+      it('should reject a long include path of a get request before expanding it', async () => {
+        const start = Date.now();
+        await expectAsync(
+          rest.get(config, auth.nobody(config), '_User', 'abc', { include: path })
+        ).toBeRejectedWith(
+          jasmine.objectContaining({
+            code: Parse.Error.INVALID_QUERY,
+            message: `Include depth of ${segments} exceeds maximum allowed depth of 3`,
+          })
+        );
+        expect(Date.now() - start).toBeLessThan(1000);
+      }, 60000);
+    });
+
     it('should allow includes with master key even when exceeding limits', async () => {
       await expectAsync(
         rest.find(config, auth.master(config), '_User', {}, { include: 'a.b.c.d' })
+      ).toBeResolved();
+    });
+
+    it('should allow includes with maintenance key even when exceeding limits', async () => {
+      await expectAsync(
+        rest.find(config, auth.maintenance(config), '_User', {}, { include: 'a.b.c.d,e,f' })
       ).toBeResolved();
     });
 
@@ -804,6 +1063,100 @@ describe('request complexity', () => {
       ).toBeResolved();
     });
 
+    describe('nested in field-level operators', () => {
+      beforeEach(async () => {
+        // Only one element per object matches the $all prefix pattern (Postgres counts matches)
+        const matching = new Parse.Object('TestObject');
+        matching.set('tags', ['aaa', 'xyz']);
+        matching.set('data', { sub: 'aaa' });
+        const other = new Parse.Object('TestObject');
+        other.set('tags', ['xyz']);
+        await Parse.Object.saveAll([matching, other]);
+      });
+
+      const expectRejected = where =>
+        expectAsync(rest.find(config, auth.nobody(config), 'TestObject', where)).toBeRejectedWith(
+          jasmine.objectContaining({
+            code: Parse.Error.INVALID_QUERY,
+            message: '$regex operator is not allowed',
+          })
+        );
+
+      it('should reject $regex nested in $all when allowRegex is false', async () => {
+        await expectRejected({ tags: { $all: [{ $regex: '^\\Qa\\E' }] } });
+      });
+
+      it('should reject $regex nested in $in when allowRegex is false', async () => {
+        await expectRejected({ tags: { $in: [{ $regex: '^a' }] } });
+      });
+
+      it('should reject $regex nested in $nin when allowRegex is false', async () => {
+        await expectRejected({ tags: { $nin: [{ $regex: '^a' }] } });
+      });
+
+      it('should reject $regex nested in $containedBy when allowRegex is false', async () => {
+        await expectRejected({ tags: { $containedBy: [{ $regex: 'a' }] } });
+      });
+
+      it('should reject $regex nested in a nested array of $in when allowRegex is false', async () => {
+        await expectRejected({ tags: { $in: [[{ $regex: '^a' }]] } });
+      });
+
+      it('should reject $regex as the value of a comparison operator when allowRegex is false', async () => {
+        await expectRejected({ tags: { $eq: { $regex: '^a' } } });
+      });
+
+      it('should reject $regex nested in $in on a dotted key when allowRegex is false', async () => {
+        await expectRejected({ 'data.sub': { $in: [{ $regex: '^a' }] } });
+      });
+
+      it('should reject $regex nested in $in inside $or when allowRegex is false', async () => {
+        await expectRejected({ $or: [{ tags: { $in: [{ $regex: '^a' }] } }, { tags: 'none' }] });
+      });
+
+      it('should reject $regex nested in $in inside a $inQuery subquery when allowRegex is false', async () => {
+        const child = new Parse.Object('TestObject', { tags: ['aaa'] });
+        const parent = new Parse.Object('TestObject', { child });
+        await parent.save();
+        await expectRejected({
+          child: {
+            $inQuery: {
+              className: 'TestObject',
+              where: { tags: { $in: [{ $regex: '^a' }] } },
+            },
+          },
+        });
+      });
+
+      it('should reject $regex nested below $elemMatch inside $all when allowRegex is false', async () => {
+        await expectRejected({ tags: { $all: [{ $elemMatch: { $regex: '^a' } }] } });
+      });
+
+      it('should reject $regex nested below two $not operators on objectId when allowRegex is false', async () => {
+        await expectRejected({ objectId: { $not: { $not: { $regex: '^a' } } } });
+      });
+
+      it('should reject $regex nested below $elemMatch on an ACL key when allowRegex is false', async () => {
+        await expectRejected({ _wperm: { $elemMatch: { $not: { $regex: '^z' } } } });
+      });
+
+      it('should allow $regex nested in $all when allowRegex is false with master key', async () => {
+        const where = { tags: { $all: [{ $regex: '^\\Qa\\E' }] } };
+        const response = await rest.find(config, auth.master(config), 'TestObject', where);
+        expect(response.results.length).toBe(1);
+        expect(response.results[0].tags).toEqual(['aaa', 'xyz']);
+      });
+
+      it('should allow $regex nested in $all when allowRegex is true', async () => {
+        await reconfigureServer({ requestComplexity: { allowRegex: true } });
+        config = Config.get('test');
+        const where = { tags: { $all: [{ $regex: '^\\Qa\\E' }] } };
+        const response = await rest.find(config, auth.nobody(config), 'TestObject', where);
+        expect(response.results.length).toBe(1);
+        expect(response.results[0].tags).toEqual(['aaa', 'xyz']);
+      });
+    });
+
     describe('LiveQuery', () => {
       beforeEach(async () => {
         await reconfigureServer({
@@ -842,6 +1195,30 @@ describe('request complexity', () => {
         );
       });
 
+      it('should reject LiveQuery subscription with $regex nested in $all when allowRegex is false', async () => {
+        const query = new Parse.Query('TestObject');
+        query.containsAllStartingWith('field', ['test']);
+        await expectAsync(query.subscribe()).toBeRejectedWith(
+          jasmine.objectContaining({ code: Parse.Error.INVALID_QUERY })
+        );
+      });
+
+      it('should reject LiveQuery subscription with $regex nested in $in when allowRegex is false', async () => {
+        const query = new Parse.Query('TestObject');
+        query._where = { field: { $in: [{ $regex: 'test' }] } };
+        await expectAsync(query.subscribe()).toBeRejectedWith(
+          jasmine.objectContaining({ code: Parse.Error.INVALID_QUERY })
+        );
+      });
+
+      it('should reject LiveQuery subscription with $regex nested below $elemMatch inside $all when allowRegex is false', async () => {
+        const query = new Parse.Query('TestObject');
+        query._where = { field: { $all: [{ $elemMatch: { $regex: 'test' } }] } };
+        await expectAsync(query.subscribe()).toBeRejectedWith(
+          jasmine.objectContaining({ code: Parse.Error.INVALID_QUERY })
+        );
+      });
+
       it('should allow LiveQuery subscription without $regex when allowRegex is false', async () => {
         const query = new Parse.Query('TestObject');
         query.equalTo('field', 'test');
@@ -849,6 +1226,97 @@ describe('request complexity', () => {
         expect(subscription).toBeDefined();
         subscription.unsubscribe();
       });
+    });
+  });
+
+  describe('allowTextSearch', () => {
+    const className = 'TextSearchItem';
+    const text = { $text: { $search: { $term: 'coffee' } } };
+    let config;
+
+    const expectRejected = (where, authLevel, options = {}, context = '') =>
+      expectAsync(rest.find(config, authLevel, className, where, options))
+        .withContext(context)
+        .toBeRejectedWith(
+          jasmine.objectContaining({
+            code: Parse.Error.INVALID_QUERY,
+            message: '$text operator is not allowed',
+          })
+        );
+
+    const findSubjects = async authLevel => {
+      const response = await rest.find(config, authLevel, className, { subject: text });
+      return response.results.map(result => result.subject);
+    };
+
+    beforeEach(async () => {
+      await reconfigureServer({
+        requestComplexity: { allowTextSearch: false },
+      });
+      config = Config.get('test');
+      await new Parse.Object(className, { subject: 'coffee shop' }).save(null, {
+        useMasterKey: true,
+      });
+    });
+
+    afterEach(async () => {
+      // Indexes remain after the data cleanup between specs
+      if (process.env.PARSE_SERVER_TEST_DB !== 'postgres') {
+        await databaseAdapter.dropAllIndexes(className);
+      }
+    });
+
+    it('should reject $text query when allowTextSearch is false (unauthenticated)', async () => {
+      await expectRejected({ subject: text }, auth.nobody(config));
+    });
+
+    it('should reject $text query when allowTextSearch is false (authenticated user)', async () => {
+      const user = new Parse.User();
+      user.setUsername('testuser');
+      user.setPassword('testpass');
+      await user.signUp();
+      const userAuth = new auth.Auth({ config, isMaster: false, user });
+      await expectRejected({ subject: text }, userAuth);
+    });
+
+    it('should reject $text inside $or, $and and $nor when allowTextSearch is false', async () => {
+      for (const op of ['$or', '$and', '$nor']) {
+        const where = { [op]: [{ subject: text }, { subject: 'exact' }] };
+        await expectRejected(where, auth.nobody(config), {}, op);
+      }
+    });
+
+    it('should reject a count with $text when allowTextSearch is false', async () => {
+      await expectRejected({ subject: text }, auth.nobody(config), { count: 1, limit: 0 });
+    });
+
+    it('should reject $text in a $inQuery subquery when allowTextSearch is false', async () => {
+      const child = new Parse.Object(className, { subject: 'coffee' });
+      await new Parse.Object(className, { child }).save(null, { useMasterKey: true });
+      const where = { child: { $inQuery: { className, where: { subject: text } } } };
+      await expectRejected(where, auth.nobody(config));
+    });
+
+    it('should allow $text query when allowTextSearch is false with master key', async () => {
+      expect(await findSubjects(auth.master(config))).toEqual(['coffee shop']);
+    });
+
+    it('should allow $text query when allowTextSearch is false with maintenance key', async () => {
+      expect(await findSubjects(auth.maintenance(config))).toEqual(['coffee shop']);
+    });
+
+    it('should allow $text query when allowTextSearch is true', async () => {
+      await reconfigureServer({
+        requestComplexity: { allowTextSearch: true },
+      });
+      config = Config.get('test');
+      expect(await findSubjects(auth.nobody(config))).toEqual(['coffee shop']);
+    });
+
+    it('should allow $text by default when allowTextSearch is not configured', async () => {
+      await reconfigureServer({});
+      config = Config.get('test');
+      expect(await findSubjects(auth.nobody(config))).toEqual(['coffee shop']);
     });
   });
 

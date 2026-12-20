@@ -5433,6 +5433,536 @@ describe('Parse.File hooks', () => {
       })
     ).toBeRejectedWith(new Parse.Error(Parse.Error.SCRIPT_FAILED, 'unauthorized'));
   });
+
+  describe('find trigger return value', () => {
+    let file;
+    let otherFile;
+
+    const download = (range, url = file.url()) =>
+      request({ url, headers: range ? { Range: 'bytes=0-100' } : {} });
+
+    beforeEach(async () => {
+      const base64 = text => Buffer.from(text).toString('base64');
+      file = new Parse.File('popeye.txt', { base64: base64('original') }, 'text/plain');
+      await file.save({ useMasterKey: true });
+      otherFile = new Parse.File('olive.csv', { base64: base64('other') }, 'text/csv');
+      await otherFile.save({ useMasterKey: true });
+    });
+
+    for (const range of [false, true]) {
+      const type = range ? 'range request' : 'request';
+      // A range request for the stored file is streamed if the files adapter supports it
+      const storedFileStatus = () =>
+        range && Config.get('test').filesController.adapter.handleFileStream ? 206 : 200;
+
+      it(`applies response settings if afterFind returns a value that is not an object on ${type}`, async () => {
+        let value;
+        Parse.Cloud.afterFind(Parse.File, req => {
+          req.forceDownload = true;
+          req.responseHeaders['X-Custom-Header'] = 'custom-value';
+          return value;
+        });
+        for (value of [true, 1, 'text']) {
+          const response = await download(range);
+          expect(response.status).toBe(storedFileStatus());
+          expect(response.text).toBe('original');
+          expect(response.headers['content-disposition']).toBe(`attachment;filename=${file._name}`);
+          expect(response.headers['x-custom-header']).toBe('custom-value');
+          expect(response.headers['x-content-type-options']).toBe('nosniff');
+        }
+      });
+
+      it(`does not replace the file if afterFind returns a file on ${type}`, async () => {
+        Parse.Cloud.afterFind(Parse.File, req => {
+          req.forceDownload = true;
+          return otherFile;
+        });
+        const response = await download(range);
+        expect(response.status).toBe(storedFileStatus());
+        expect(response.text).toBe('original');
+        expect(response.headers['content-disposition']).toBe(`attachment;filename=${file._name}`);
+        expect(response.headers['x-content-type-options']).toBe('nosniff');
+      });
+
+      it(`serves the file of the object that afterFind returns on ${type}`, async () => {
+        Parse.Cloud.afterFind(Parse.File, () => ({ file: otherFile }));
+        const response = await download(range);
+        expect(response.status).toBe(200);
+        expect(response.text).toBe('other');
+        expect(response.headers['content-type']).toMatch(/^text\/csv/);
+        expect(response.headers['content-disposition']).toBeUndefined();
+        expect(response.headers['x-content-type-options']).toBe('nosniff');
+      });
+
+      it(`serves the file of the object that afterFind returns if it is created from a buffer on ${type}`, async () => {
+        Parse.Cloud.afterFind(Parse.File, () => ({
+          file: new Parse.File('olive.csv', Buffer.from('other')),
+        }));
+        const response = await download(range);
+        expect(response.status).toBe(200);
+        expect(response.text).toBe('other');
+        expect(response.headers['content-type']).toMatch(/^text\/csv/);
+      });
+
+      it(`rejects if the file of the object that afterFind returns contains no data on ${type}`, async () => {
+        Parse.Cloud.afterFind(Parse.File, () => ({ file: new Parse.File('olive.csv') }));
+        const response = await download(range).catch(e => e);
+        expect(response.status).toBe(403);
+        expect(response.data).toEqual({
+          code: Parse.Error.SCRIPT_FAILED,
+          error: 'File provided by afterFind trigger contains no data.',
+        });
+      });
+
+      it(`answers that the file is not found if afterFind returns a file for a missing file on ${type}`, async () => {
+        Parse.Cloud.afterFind(Parse.File, () => ({ file: otherFile }));
+        const url = file.url().replace(file._name, 'missing.txt');
+        const response = await download(range, url).catch(e => e);
+        expect(response.status).toBe(404);
+        expect(response.text).toBe('File not found.');
+      });
+
+      it(`applies response settings of the request that the object returned by afterFind does not set on ${type}`, async () => {
+        Parse.Cloud.afterFind(Parse.File, req => {
+          req.forceDownload = true;
+          req.responseHeaders['X-Custom-Header'] = 'custom-value';
+          return { file: otherFile };
+        });
+        const response = await download(range);
+        expect(response.status).toBe(200);
+        expect(response.text).toBe('other');
+        expect(response.headers['content-disposition']).toBe(
+          `attachment;filename=${otherFile._name}`
+        );
+        expect(response.headers['x-custom-header']).toBe('custom-value');
+        expect(response.headers['x-content-type-options']).toBe('nosniff');
+      });
+
+      it(`applies response settings of the object returned by afterFind over those of the request on ${type}`, async () => {
+        Parse.Cloud.afterFind(Parse.File, req => {
+          req.forceDownload = true;
+          req.responseHeaders['X-Custom-Header'] = 'request-value';
+          return { forceDownload: false, responseHeaders: { 'X-Custom-Header': 'returned-value' } };
+        });
+        const response = await download(range);
+        expect(response.status).toBe(storedFileStatus());
+        expect(response.text).toBe('original');
+        expect(response.headers['content-disposition']).toBeUndefined();
+        expect(response.headers['x-custom-header']).toBe('returned-value');
+        expect(response.headers['x-content-type-options']).toBeUndefined();
+      });
+
+      it(`serves the stored file if the object returned by afterFind does not set a file on ${type}`, async () => {
+        let value;
+        Parse.Cloud.afterFind(Parse.File, () => value);
+        for (value of [
+          { forceDownload: true },
+          { file: null, forceDownload: true, responseHeaders: null },
+        ]) {
+          const response = await download(range);
+          expect(response.status).toBe(storedFileStatus());
+          expect(response.text).toBe('original');
+          expect(response.headers['content-disposition']).toBe(`attachment;filename=${file._name}`);
+          expect(response.headers['x-content-type-options']).toBe('nosniff');
+        }
+      });
+
+      it(`applies response settings if afterFind returns the request on ${type}`, async () => {
+        Parse.Cloud.afterFind(Parse.File, req => {
+          req.forceDownload = true;
+          return req;
+        });
+        const response = await download(range);
+        expect(response.status).toBe(storedFileStatus());
+        expect(response.text).toBe('original');
+        expect(response.headers['content-disposition']).toBe(`attachment;filename=${file._name}`);
+        expect(response.headers['x-content-type-options']).toBe('nosniff');
+      });
+
+      it(`can remove default response headers by assigning a new object in afterFind on ${type}`, async () => {
+        Parse.Cloud.afterFind(Parse.File, req => {
+          req.responseHeaders = {};
+        });
+        const response = await download(range);
+        expect(response.status).toBe(storedFileStatus());
+        expect(response.text).toBe('original');
+        expect(response.headers['x-content-type-options']).toBeUndefined();
+      });
+
+      it(`ignores a value returned by beforeFind that is not an object with a file on ${type}`, async () => {
+        let value;
+        Parse.Cloud.beforeFind(Parse.File, () => value);
+        const settings = {
+          forceDownload: true,
+          responseHeaders: { 'X-Custom-Header': 'custom-value' },
+        };
+        for (value of [true, 'text', otherFile, {}, settings]) {
+          const response = await download(range);
+          expect(response.status).toBe(storedFileStatus());
+          expect(response.text).toBe('original');
+          expect(response.headers['content-disposition']).toBeUndefined();
+          expect(response.headers['x-custom-header']).toBeUndefined();
+          expect(response.headers['x-content-type-options']).toBe('nosniff');
+        }
+      });
+
+      it(`serves the stored file that the object returned by beforeFind names on ${type}`, async () => {
+        let afterFind;
+        Parse.Cloud.beforeFind(Parse.File, () => ({ file: otherFile }));
+        Parse.Cloud.afterFind(Parse.File, req => afterFind(req));
+        for (afterFind of [
+          req => {
+            req.forceDownload = true;
+          },
+          () => ({ forceDownload: true }),
+        ]) {
+          const response = await download(range);
+          expect(response.status).toBe(storedFileStatus());
+          expect(response.text).toBe('other');
+          expect(response.headers['content-type']).toMatch(/^text\/csv/);
+          expect(response.headers['content-disposition']).toBe(
+            `attachment;filename=${otherFile._name}`
+          );
+        }
+      });
+    }
+  });
+
+  describe('find trigger file data', () => {
+    let file;
+    let otherFile;
+    let adapter;
+
+    const base64 = text => Buffer.from(text).toString('base64');
+    const text = data => Buffer.from(data, 'base64').toString();
+    const urlOf = name => file.url().replace(file._name, name);
+    const download = (range, url = file.url()) =>
+      request({ url, headers: range ? { Range: 'bytes=0-100' } : {} });
+    const getMetadata = name =>
+      request({ url: `http://localhost:8378/1/files/test/metadata/${name}` });
+
+    beforeEach(async () => {
+      file = new Parse.File('popeye.txt', { base64: base64('original') }, 'text/plain');
+      await file.save({ useMasterKey: true });
+      otherFile = new Parse.File('olive.csv', { base64: base64('other') }, 'text/csv');
+      await otherFile.save({ useMasterKey: true });
+      adapter = Config.get('test').filesController.adapter;
+      spyOn(adapter, 'getFileData').and.callThrough();
+    });
+
+    afterEach(async () => {
+      for (const name of ['empty.txt', 'created.txt']) {
+        await adapter.deleteFile(name).catch(() => {});
+      }
+    });
+
+    for (const range of [false, true]) {
+      const type = range ? 'range request' : 'request';
+      // A range request for the stored file is streamed if the files adapter supports it
+      const isStreamed = () => range && !!adapter.handleFileStream;
+
+      for (const trigger of ['beforeFind', 'afterFind']) {
+        it(`provides the file data in ${trigger} on ${type}`, async () => {
+          const data = [];
+          Parse.Cloud[trigger](Parse.File, async req => {
+            data.push(text(await req.file.getData()));
+          });
+          const response = await download(range);
+          expect(response.status).toBe(isStreamed() ? 206 : 200);
+          expect(response.text).toBe('original');
+          expect(data).toEqual(['original']);
+        });
+      }
+
+      it(`answers that the file is not found if beforeFind asks for the data of a missing file on ${type}`, async () => {
+        Parse.Cloud.beforeFind(Parse.File, async req => {
+          await req.file.getData();
+        });
+        const response = await download(range, urlOf('missing.txt')).catch(e => e);
+        expect(response.status).toBe(404);
+        expect(response.text).toBe('File not found.');
+      });
+
+      it(`serves a file that beforeFind stores after it asked for the data of the missing file on ${type}`, async () => {
+        const data = [];
+        Parse.Cloud.beforeFind(Parse.File, async req => {
+          await req.file.getData().catch(() => {});
+          await adapter.createFile(req.file.name(), Buffer.from('created'), 'text/plain');
+          data.push(text(await req.file.getData()));
+        });
+        const response = await download(range, urlOf('created.txt'));
+        expect(response.text).toBe('created');
+        expect(data).toEqual(['created']);
+      });
+
+      it(`reads the stored file once if both triggers ask for the file data on ${type}`, async () => {
+        const data = [];
+        const trigger = async req => {
+          const results = await Promise.all([req.file.getData(), req.file.getData()]);
+          data.push(...results.map(text));
+        };
+        Parse.Cloud.beforeFind(Parse.File, trigger);
+        Parse.Cloud.afterFind(Parse.File, trigger);
+        const response = await download(range);
+        expect(response.text).toBe('original');
+        expect(data).toEqual(['original', 'original', 'original', 'original']);
+        expect(adapter.getFileData).toHaveBeenCalledTimes(1);
+      });
+
+      it(`reads the stored file only to serve it if no trigger asks for the file data on ${type}`, async () => {
+        Parse.Cloud.beforeFind(Parse.File, () => {});
+        Parse.Cloud.afterFind(Parse.File, () => {});
+        const response = await download(range);
+        expect(response.text).toBe('original');
+        expect(adapter.getFileData).toHaveBeenCalledTimes(isStreamed() ? 0 : 1);
+      });
+
+      it(`provides the data of the stored file that beforeFind names in afterFind on ${type}`, async () => {
+        const data = [];
+        Parse.Cloud.beforeFind(Parse.File, () => ({ file: otherFile }));
+        Parse.Cloud.afterFind(Parse.File, async req => {
+          data.push(text(await req.file.getData()));
+        });
+        const response = await download(range);
+        expect(response.text).toBe('other');
+        expect(data).toEqual(['other']);
+      });
+
+      it(`provides the data of each stored file if beforeFind asks for the file data and names another file on ${type}`, async () => {
+        const data = [];
+        Parse.Cloud.beforeFind(Parse.File, async req => {
+          data.push(text(await req.file.getData()));
+          return { file: otherFile };
+        });
+        Parse.Cloud.afterFind(Parse.File, async req => {
+          data.push(text(await req.file.getData()));
+        });
+        const response = await download(range);
+        expect(response.text).toBe('other');
+        expect(data).toEqual(['original', 'other']);
+        expect(adapter.getFileData.calls.allArgs()).toEqual([[file._name], [otherFile._name]]);
+      });
+
+      it(`serves a file that afterFind creates from the file data on ${type}`, async () => {
+        Parse.Cloud.afterFind(Parse.File, async req => {
+          const changed = text(await req.file.getData()).toUpperCase();
+          return { file: new Parse.File('copy.txt', { base64: base64(changed) }) };
+        });
+        const response = await download(range);
+        expect(response.status).toBe(200);
+        expect(response.text).toBe('ORIGINAL');
+        expect(adapter.getFileData).toHaveBeenCalledTimes(1);
+      });
+    }
+
+    // afterFind runs for a missing file only if the download is streamed
+    it_only_db('mongo')(
+      'answers that the file is not found if afterFind asks for the data of a missing file on range request',
+      async () => {
+        Parse.Cloud.afterFind(Parse.File, async req => {
+          await req.file.getData();
+        });
+        const response = await download(true, urlOf('missing.txt')).catch(e => e);
+        expect(response.status).toBe(404);
+        expect(response.text).toBe('File not found.');
+      }
+    );
+
+    it('answers with the error that a trigger throws after it asked for the data of a missing file', async () => {
+      Parse.Cloud.beforeFind(Parse.File, async req => {
+        await req.file.getData().catch(() => {});
+        throw 'unauthorized';
+      });
+      const response = await download(false, urlOf('missing.txt')).catch(e => e);
+      expect(response.status).toBe(403);
+      expect(response.data).toEqual({ code: Parse.Error.SCRIPT_FAILED, error: 'unauthorized' });
+    });
+
+    const changes = {
+      'base64 data': changedFile => {
+        changedFile._data = base64('changed');
+      },
+      'a buffer': changedFile => {
+        changedFile._data = undefined;
+        changedFile._source = { format: 'buffer', buffer: Buffer.from('changed') };
+      },
+    };
+    for (const [form, change] of Object.entries(changes)) {
+      it(`provides ${form} that afterFind sets on the file`, async () => {
+        const data = [];
+        Parse.Cloud.afterFind(Parse.File, async req => {
+          change(req.file);
+          data.push(text(await req.file.getData()));
+        });
+        const response = await download(false);
+        expect(response.text).toBe('changed');
+        expect(data).toEqual(['changed']);
+      });
+    }
+
+    it('does not provide the stored data for a file that afterFind empties', async () => {
+      const data = [];
+      Parse.Cloud.afterFind(Parse.File, async req => {
+        req.file._data = '';
+        data.push(await req.file.getData().catch(() => undefined));
+      });
+      const response = await download(false);
+      expect(response.status).toBe(200);
+      expect(response.text).toBe('');
+      expect(data).not.toEqual([base64('original')]);
+    });
+
+    it('rejects with a file read error if a trigger asks for the data of a missing file', async () => {
+      let error;
+      Parse.Cloud.beforeFind(Parse.File, async req => {
+        error = await req.file.getData().catch(e => e);
+      });
+      const response = await download(false, urlOf('missing.txt')).catch(e => e);
+      expect(response.status).toBe(404);
+      expect(error).toBeInstanceOf(Parse.Error);
+      expect(error.code).toBe(Parse.Error.FILE_READ_ERROR);
+    });
+
+    for (const trigger of ['beforeFind', 'afterFind']) {
+      it(`provides the data of an empty file in ${trigger}`, async () => {
+        await adapter.createFile('empty.txt', Buffer.alloc(0), 'text/plain');
+        const data = [];
+        Parse.Cloud[trigger](Parse.File, async req => {
+          data.push(await req.file.getData());
+        });
+        const response = await download(false, urlOf('empty.txt'));
+        expect(response.status).toBe(200);
+        expect(data).toEqual(['']);
+      });
+
+      it(`provides the file data in ${trigger} of a file metadata request`, async () => {
+        const data = [];
+        Parse.Cloud[trigger](Parse.File, async req => {
+          data.push(text(await req.file.getData()));
+        });
+        const response = await getMetadata(file._name);
+        expect(response.status).toBe(200);
+        expect(data).toEqual(['original']);
+      });
+
+      it(`answers a file metadata request for a missing file with an empty object if ${trigger} asks for the file data`, async () => {
+        Parse.Cloud[trigger](Parse.File, async req => {
+          await req.file.getData();
+        });
+        const response = await getMetadata('missing.txt');
+        expect(response.status).toBe(200);
+        expect(response.data).toEqual({});
+      });
+    }
+
+    it('reads the stored file once if both triggers ask for the file data in a file metadata request', async () => {
+      const data = [];
+      const trigger = async req => {
+        data.push(text(await req.file.getData()));
+      };
+      Parse.Cloud.beforeFind(Parse.File, trigger);
+      Parse.Cloud.afterFind(Parse.File, trigger);
+      const response = await getMetadata(file._name);
+      expect(response.status).toBe(200);
+      expect(data).toEqual(['original', 'original']);
+      expect(adapter.getFileData).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not read the stored file in a file metadata request if no trigger asks for the file data', async () => {
+      Parse.Cloud.beforeFind(Parse.File, () => {});
+      Parse.Cloud.afterFind(Parse.File, () => {});
+      const response = await getMetadata(file._name);
+      expect(response.status).toBe(200);
+      expect(adapter.getFileData).not.toHaveBeenCalled();
+    });
+
+    const namings = {
+      'a returned file': () => ({ file: otherFile }),
+      'the name of the file': req => {
+        req.file._name = otherFile._name;
+      },
+    };
+    for (const [naming, beforeFind] of Object.entries(namings)) {
+      it(`provides the stored file that beforeFind names with ${naming} in afterFind of a file metadata request`, async () => {
+        const files = [];
+        Parse.Cloud.beforeFind(Parse.File, beforeFind);
+        Parse.Cloud.afterFind(Parse.File, async req => {
+          files.push([req.file.name(), text(await req.file.getData())]);
+        });
+        const response = await getMetadata(file._name);
+        expect(response.status).toBe(200);
+        expect(files).toEqual([[otherFile._name, 'other']]);
+      });
+    }
+
+    it('provides the file of beforeFind in afterFind of a file metadata request if beforeFind names no other file', async () => {
+      const files = [];
+      const trigger = req => {
+        files.push(req.file);
+      };
+      Parse.Cloud.beforeFind(Parse.File, trigger);
+      Parse.Cloud.afterFind(Parse.File, trigger);
+      const response = await getMetadata(file._name);
+      expect(response.status).toBe(200);
+      expect(files.length).toBe(2);
+      expect(files[1]).toBe(files[0]);
+    });
+
+    it('answers a file metadata request with the error that a trigger throws after it asked for the data of a missing file', async () => {
+      Parse.Cloud.afterFind(Parse.File, async req => {
+        await req.file.getData().catch(() => {});
+        throw 'unauthorized';
+      });
+      const response = await getMetadata('missing.txt').catch(e => e);
+      expect(response.status).toBe(403);
+      expect(response.data).toEqual({ code: Parse.Error.SCRIPT_FAILED, error: 'unauthorized' });
+    });
+  });
+
+  describe('find trigger request', () => {
+    let file;
+
+    const requests = {
+      'file download': () => ({ url: file.url() }),
+      'file download with a range': () => ({ url: file.url(), headers: { Range: 'bytes=0-1' } }),
+      'file metadata request': () => ({
+        url: `http://localhost:8378/1/files/test/metadata/${file._name}`,
+      }),
+    };
+    const send = (name, headers) => {
+      const options = requests[name]();
+      return request({ ...options, headers: { ...options.headers, ...headers } });
+    };
+
+    beforeEach(async () => {
+      file = new Parse.File('popeye.txt', [1, 2, 3], 'text/plain');
+      await file.save({ useMasterKey: true });
+    });
+
+    for (const trigger of ['beforeFind', 'afterFind']) {
+      for (const name of Object.keys(requests)) {
+        it(`provides the request headers and the client IP address in ${trigger} of a ${name}`, async () => {
+          await reconfigureServer({ trustProxy: true });
+          const triggerRequests = [];
+          Parse.Cloud[trigger](Parse.File, req => {
+            triggerRequests.push({ header: req.headers?.['x-custom-header'], ip: req.ip });
+          });
+          await send(name, { 'X-Custom-Header': 'custom-value', 'X-Forwarded-For': '203.0.113.7' });
+          expect(triggerRequests).toEqual([{ header: 'custom-value', ip: '203.0.113.7' }]);
+        });
+      }
+    }
+
+    it('provides the IP address of the connection in a find trigger if no proxy is trusted', async () => {
+      const ips = [];
+      Parse.Cloud.beforeFind(Parse.File, req => {
+        ips.push(req.ip);
+      });
+      await send('file download', { 'X-Forwarded-For': '203.0.113.7' });
+      expect(ips.length).toBe(1);
+      expect(['127.0.0.1', '::1', '::ffff:127.0.0.1']).toContain(ips[0]);
+    });
+  });
 });
 
 describe('Cloud Config hooks', () => {

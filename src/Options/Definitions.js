@@ -252,7 +252,7 @@ module.exports.ParseServerOptions = {
   },
   enableProductPurchaseLegacyApi: {
     env: 'PARSE_SERVER_ENABLE_PRODUCT_PURCHASE_LEGACY_API',
-    help: 'Deprecated. Enables the legacy product purchase API including the `_Product` class and the `/validate_purchase` endpoint. This is an undocumented, unmaintained legacy feature inherited from the original Parse platform that may not function as expected. We strongly advise against using it. It will be removed in a future major version.',
+    help: 'Deprecated. Enables the `/validate_purchase` endpoint of the legacy product purchase API. If the App Store reports a submitted receipt as valid, the endpoint returns the `download` file of the `_Product` object with the requested `productIdentifier`. It does not verify that the receipt belongs to the app or contains a purchase of that product, so it does not restrict product files to buyers. The endpoint reads the `_Product` object with the permissions of the caller, so class-level permissions and ACLs apply to it as to any other query. They do not govern a request for the file URL itself. Setting this option to `false` only removes the endpoint. This is an unmaintained legacy feature inherited from the original Parse platform that may not function as expected. We strongly advise against using it. It will be removed in a future major version.',
     action: parsers.booleanParser,
     default: true,
   },
@@ -512,13 +512,13 @@ module.exports.ParseServerOptions = {
   },
   protectedFieldsSaveResponseExempt: {
     env: 'PARSE_SERVER_PROTECTED_FIELDS_SAVE_RESPONSE_EXEMPT',
-    help: "Whether save operation responses (create, update) are exempt from `protectedFields`. If `true` (default), protected fields modified during a save are included in the response to the client. If `false`, protected fields are stripped from save responses, consistent with how they are stripped from query results. Independently of this option, for a request without the master key or maintenance key, an update response contains stored field values only if the class-level permissions and the ACL allow the client to read the object, unless an `afterSave` trigger of the object's class returns a plain object as the response. Defaults to `true`.",
+    help: "Whether save operation responses (create, update) are exempt from `protectedFields`. If `true` (default), protected fields modified during a save are included in the response to the client. If `false`, protected fields are stripped from save responses, consistent with how they are stripped from query results. Independently of this option, for a request without the master key or maintenance key, a save response contains stored field values only if the class-level permissions, including pointer permissions, and the ACL allow the client to read the object as the save writes it, unless an `afterSave` trigger of the object's class returns a plain object as the response. Changes after the write are not considered: if an `afterSave` trigger restricts read access, the response still contains the stored field values and the values that the trigger sets on its object; to restrict the response, set the ACL in a `beforeSave` trigger. If the client cannot read the object, the response contains no stored field values, and a client SDK keeps its own local values, except that the JavaScript SDK applies a pending operation to an empty value; for example, after `increment` the local value is the increment amount. For a dot notation key such as `stats.views`, the response can contain the top-level field `stats` with only the paths of the request and values computed from the request alone; the JavaScript SDK merges it into the top level of its local value, so its local values below the top level can differ from the stored ones. Defaults to `true`.",
     action: parsers.booleanParser,
     default: true,
   },
   protectedFieldsTriggerExempt: {
     env: 'PARSE_SERVER_PROTECTED_FIELDS_TRIGGER_EXEMPT',
-    help: "Whether Cloud Code triggers (e.g. `beforeSave`, `afterSave`) are exempt from `protectedFields`. If `true`, triggers receive the full object including protected fields in `request.object` and `request.original`, regardless of the caller's auth context. If `false`, protected fields are stripped from the original object fetch used to build trigger objects. Defaults to `false`.",
+    help: "Whether Cloud Code triggers (e.g. `beforeSave`, `afterSave`) are exempt from `protectedFields`. If `true`, triggers receive the full object including protected fields in `request.object` and `request.original`, regardless of the caller's auth context. If `false`, protected fields are stripped from the original object fetch used to build trigger objects. If `true`, a save response for a request without the master key or maintenance key does not contain a field that a `beforeSave` trigger reverts, because the original object can contain values that the client cannot read. Defaults to `false`.",
     action: parsers.booleanParser,
     default: false,
   },
@@ -732,7 +732,13 @@ module.exports.RateLimitOptions = {
 module.exports.RequestComplexityOptions = {
   allowRegex: {
     env: 'PARSE_SERVER_REQUEST_COMPLEXITY_ALLOW_REGEX',
-    help: 'Whether to allow the `$regex` query operator. Set to `false` to reject `$regex` in queries for non-master-key users. Default is `true`.',
+    help: 'Whether to allow the `$regex` query operator. Set to `false` to reject `$regex` anywhere in a query for non-master-key users, including when nested in other operators such as `$in`, `$nin`, `$all` or `$containedBy`, and in LiveQuery subscriptions. Default is `true`.',
+    action: parsers.booleanParser,
+    default: true,
+  },
+  allowTextSearch: {
+    env: 'PARSE_SERVER_REQUEST_COMPLEXITY_ALLOW_TEXT_SEARCH',
+    help: 'Whether to allow the `$text` query operator. Set to `false` to reject `$text` anywhere in a query for non-master-key users, including when nested in `$or`, `$and` or `$nor`. Default is `true`.',
     action: parsers.booleanParser,
     default: true,
   },
@@ -1183,10 +1189,10 @@ module.exports.FileUploadOptions = {
   },
   fileExtensions: {
     env: 'PARSE_SERVER_FILE_UPLOAD_FILE_EXTENSIONS',
-    help: 'Sets the allowed file extensions for uploading files. The extension is defined as an array of file extensions, or a regex pattern.<br><br>It is recommended to only allow the file extensions that your app actually needs, rather than relying on blocking dangerous extensions. This allowlist approach is more secure because new dangerous file extensions may emerge that are not covered by the default blocklist.<br><br>The default blocks the most common file extensions that are known to be rendered as active content by web browsers, such as HTML, SVG, and XML files, which may be used by an attacker to compromise the session token of another user via accessing the browser\'s local storage. The blocked extensions are: `html`, `htm`, `shtml`, `xhtml`, `xhtml+xml`, `xht`, `svg`, `svgz`, `svg+xml`, `xml`, `xsl`, `xslt`, `xslt+xml`, `xsd`, `rng`, `rdf`, `rdf+xml`, `owl`, `mathml`, `mathml+xml`.<br><br>Defaults to `["^(?!([xXsS]?[hH][tT][mM][lL]?(\\\\+[xX][mM][lL])?|[xX][hH][tT]|[sS][vV][gG]([zZ]|\\\\+[xX][mM][lL])?|[xX][mM][lL]|[xX][sS][lL][tT]?(\\\\+[xX][mM][lL])?|[xX][sS][dD]|[rR][nN][gG]|[rR][dD][fF](\\\\+[xX][mM][lL])?|[oO][wW][lL]|[mM][aA][tT][hH][mM][lL](\\\\+[xX][mM][lL])?)$)"]`.',
+    help: 'Sets the allowed file extensions for uploading files. The extension is defined as an array of file extensions, or a regex pattern.<br><br>It is recommended to only allow the file extensions that your app actually needs, rather than relying on blocking dangerous extensions. This allowlist approach is more secure because new dangerous file extensions may emerge that are not covered by the default blocklist.<br><br>The default blocks the most common file extensions that are known to be rendered as active content by web browsers, such as HTML, SVG, and XML files, which may be used by an attacker to compromise the session token of another user via accessing the browser\'s local storage. The blocked extensions are: `html`, `htm`, `shtml`, `xhtml`, `xhtml+xml`, `xht`, `svg`, `svgz`, `svg+xml`, `xml`, `xsl`, `xslt`, `xslt+xml`, `xsd`, `rng`, `rdf`, `rdf+xml`, `owl`, `mathml`, `mathml+xml`, `rss`, `rss+xml`, `atom`, `atom+xml`.<br><br>Defaults to `["^(?!([xXsS]?[hH][tT][mM][lL]?(\\\\+[xX][mM][lL])?|[xX][hH][tT]|[sS][vV][gG]([zZ]|\\\\+[xX][mM][lL])?|[xX][mM][lL]|[xX][sS][lL][tT]?(\\\\+[xX][mM][lL])?|[xX][sS][dD]|[rR][nN][gG]|[rR][dD][fF](\\\\+[xX][mM][lL])?|[oO][wW][lL]|[mM][aA][tT][hH][mM][lL](\\\\+[xX][mM][lL])?|[rR][sS][sS](\\\\+[xX][mM][lL])?|[aA][tT][oO][mM](\\\\+[xX][mM][lL])?)$)"]`.',
     action: parsers.arrayParser,
     default: [
-      '^(?!([xXsS]?[hH][tT][mM][lL]?(\\+[xX][mM][lL])?|[xX][hH][tT]|[sS][vV][gG]([zZ]|\\+[xX][mM][lL])?|[xX][mM][lL]|[xX][sS][lL][tT]?(\\+[xX][mM][lL])?|[xX][sS][dD]|[rR][nN][gG]|[rR][dD][fF](\\+[xX][mM][lL])?|[oO][wW][lL]|[mM][aA][tT][hH][mM][lL](\\+[xX][mM][lL])?)$)',
+      '^(?!([xXsS]?[hH][tT][mM][lL]?(\\+[xX][mM][lL])?|[xX][hH][tT]|[sS][vV][gG]([zZ]|\\+[xX][mM][lL])?|[xX][mM][lL]|[xX][sS][lL][tT]?(\\+[xX][mM][lL])?|[xX][sS][dD]|[rR][nN][gG]|[rR][dD][fF](\\+[xX][mM][lL])?|[oO][wW][lL]|[mM][aA][tT][hH][mM][lL](\\+[xX][mM][lL])?|[rR][sS][sS](\\+[xX][mM][lL])?|[aA][tT][oO][mM](\\+[xX][mM][lL])?)$)',
     ],
   },
 };

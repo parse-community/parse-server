@@ -1,3 +1,437 @@
+## [9.12.1-alpha.16](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.15...9.12.1-alpha.16) (2026-12-19)
+
+
+### Bug Fixes
+
+* LiveQuery request with a long list of keys or watched fields can block the event loop ([GHSA-3w8h-vhjc-mhmp](https://github.com/parse-community/parse-server/security/advisories/GHSA-3w8h-vhjc-mhmp)) ([#11001](https://github.com/parse-community/parse-server/issues/11001)) ([b419cce](https://github.com/parse-community/parse-server/commit/b419cce6bfa127ebc0ba8f18339ba141306ad4d4))
+
+## [9.12.1-alpha.15](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.14...9.12.1-alpha.15) (2026-12-19)
+
+
+### Bug Fixes
+
+* Query with a long include path can exhaust server memory despite include limits ([GHSA-m8qm-5xh3-wcq9](https://github.com/parse-community/parse-server/security/advisories/GHSA-m8qm-5xh3-wcq9)) ([#10998](https://github.com/parse-community/parse-server/issues/10998)) ([0a61cbf](https://github.com/parse-community/parse-server/commit/0a61cbfd6f7e591df723be6a282355746ee940ff))
+
+## [9.12.1-alpha.14](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.13...9.12.1-alpha.14) (2026-12-18)
+
+
+### Bug Fixes
+
+* Redirected relation query bypasses the `beforeFind` trigger of the target class ([GHSA-chrg-65rv-q3r7](https://github.com/parse-community/parse-server/security/advisories/GHSA-chrg-65rv-q3r7)) ([#10996](https://github.com/parse-community/parse-server/issues/10996)) ([86b7c14](https://github.com/parse-community/parse-server/commit/86b7c14d80978a1816fb65f46b3b3c349be98428))
+
+## [9.12.1-alpha.13](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.12...9.12.1-alpha.13) (2026-12-17)
+
+
+### Bug Fixes
+
+* Object delete is not rejected for a class that is not in the schema ([GHSA-g567-wqph-3jpg](https://github.com/parse-community/parse-server/security/advisories/GHSA-g567-wqph-3jpg)) ([#10993](https://github.com/parse-community/parse-server/issues/10993)) ([a5341c5](https://github.com/parse-community/parse-server/commit/a5341c5c4e43427e8b7602f16d5c4cfd9c54ff2e))
+
+## [9.12.1-alpha.12](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.11...9.12.1-alpha.12) (2026-12-17)
+
+
+### Bug Fixes
+
+* LiveQuery discloses object data to a subscriber across a pointer permission read-access change ([GHSA-ghfx-wcrf-mr56](https://github.com/parse-community/parse-server/security/advisories/GHSA-ghfx-wcrf-mr56)) ([#10992](https://github.com/parse-community/parse-server/issues/10992)) ([c2f69b5](https://github.com/parse-community/parse-server/commit/c2f69b57896bf6d1684a35413ebe831f59881c44))
+
+## [9.12.1-alpha.11](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.10...9.12.1-alpha.11) (2026-12-17)
+
+
+### Bug Fixes
+
+* Object field with a nested operation value can block the event loop ([GHSA-xgxm-q2xm-q6f6](https://github.com/parse-community/parse-server/security/advisories/GHSA-xgxm-q2xm-q6f6)) ([#10990](https://github.com/parse-community/parse-server/issues/10990)) ([12f10dc](https://github.com/parse-community/parse-server/commit/12f10dc95477ee6f3e18cd7a45fa543ae9731383))
+
+## [9.12.1-alpha.10](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.9...9.12.1-alpha.10) (2026-12-14)
+
+
+### Bug Fixes
+
+* File without an extension can be served as active content when file names are preserved ([GHSA-6pj4-rp6r-fj7w](https://github.com/parse-community/parse-server/security/advisories/GHSA-6pj4-rp6r-fj7w)) ([#10988](https://github.com/parse-community/parse-server/issues/10988)) ([dc3c641](https://github.com/parse-community/parse-server/commit/dc3c641554f6dec1c3bc0099f1d01d4bc071f31c))
+
+## [9.12.1-alpha.9](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.8...9.12.1-alpha.9) (2026-12-13)
+
+
+### Bug Fixes
+
+* LiveQuery subscription with a crafted typed value can block the event loop ([GHSA-fv98-rggw-35qc](https://github.com/parse-community/parse-server/security/advisories/GHSA-fv98-rggw-35qc)) ([#10986](https://github.com/parse-community/parse-server/issues/10986)) ([7be487a](https://github.com/parse-community/parse-server/commit/7be487abf7470a3b6a3877c8e9276f3631b48b0c))
+
+## [9.12.1-alpha.8](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.7...9.12.1-alpha.8) (2026-12-13)
+
+
+### Bug Fixes
+
+* Query with long lists of keys and excluded keys can block the event loop ([GHSA-4wfc-c375-r84h](https://github.com/parse-community/parse-server/security/advisories/GHSA-4wfc-c375-r84h)) ([#10984](https://github.com/parse-community/parse-server/issues/10984)) ([913db94](https://github.com/parse-community/parse-server/commit/913db94b7607064f014fc61794c8a8bf0888b1e9))
+
+## [9.12.1-alpha.7](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.6...9.12.1-alpha.7) (2026-12-12)
+
+
+### Bug Fixes
+
+* LiveQuery discloses data to a client that combines the sessions of two users ([GHSA-hrfm-2v4w-m3p6](https://github.com/parse-community/parse-server/security/advisories/GHSA-hrfm-2v4w-m3p6)) ([#10983](https://github.com/parse-community/parse-server/issues/10983)) ([9843b28](https://github.com/parse-community/parse-server/commit/9843b2827df9626b02230294e78cb5f78b867397))
+
+## [9.12.1-alpha.6](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.5...9.12.1-alpha.6) (2026-12-12)
+
+
+### Bug Fixes
+
+* Text search discloses protected fields covered by the text index on MongoDB ([GHSA-cv64-vhp5-qhhv](https://github.com/parse-community/parse-server/security/advisories/GHSA-cv64-vhp5-qhhv)) ([#10982](https://github.com/parse-community/parse-server/issues/10982)) ([5a4a96c](https://github.com/parse-community/parse-server/commit/5a4a96cf1d4801c5542a934ed79cb21da177349d))
+
+## [9.12.1-alpha.5](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.4...9.12.1-alpha.5) (2026-12-12)
+
+
+### Bug Fixes
+
+* Text search score discloses protected and internal fields on PostgreSQL ([GHSA-c9c4-wv4p-p5c4](https://github.com/parse-community/parse-server/security/advisories/GHSA-c9c4-wv4p-p5c4)) ([#10981](https://github.com/parse-community/parse-server/issues/10981)) ([2691fbe](https://github.com/parse-community/parse-server/commit/2691fbe7a308f7de7cd23a976cb5bc57b6c77dd3))
+
+## [9.12.1-alpha.4](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.3...9.12.1-alpha.4) (2026-12-11)
+
+
+### Bug Fixes
+
+* Query sort order or increment operation with a dot notation key allows SQL injection on PostgreSQL ([GHSA-gfrj-3qp2-hw3g](https://github.com/parse-community/parse-server/security/advisories/GHSA-gfrj-3qp2-hw3g)) ([#10980](https://github.com/parse-community/parse-server/issues/10980)) ([4e69cfc](https://github.com/parse-community/parse-server/commit/4e69cfcaa48502c72e10f75519a62010c52ee43c))
+
+## [9.12.1-alpha.3](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.2...9.12.1-alpha.3) (2026-12-11)
+
+
+### Bug Fixes
+
+* Security upgrade mongodb from 7.1.0 to 7.10.0 ([#10972](https://github.com/parse-community/parse-server/issues/10972)) ([e881b24](https://github.com/parse-community/parse-server/commit/e881b2450394c5a1b119e2777036f921e4823993))
+
+## [9.12.1-alpha.2](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.1...9.12.1-alpha.2) (2026-12-11)
+
+
+### Bug Fixes
+
+* Transactional batch request intermittently fails with internal server error on MongoDB ([#10973](https://github.com/parse-community/parse-server/issues/10973)) ([00d44c0](https://github.com/parse-community/parse-server/commit/00d44c0cf9b569e06c0289b8e7d23fcaa33d88c0))
+
+## [9.12.1-alpha.1](https://github.com/parse-community/parse-server/compare/9.12.0...9.12.1-alpha.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* GraphQL request with many or long error messages can block the event loop ([GHSA-fh4x-c57g-c79v](https://github.com/parse-community/parse-server/security/advisories/GHSA-fh4x-c57g-c79v)) ([#10968](https://github.com/parse-community/parse-server/issues/10968)) ([050f7e9](https://github.com/parse-community/parse-server/commit/050f7e9d5bae372f9d07b7d54b68aebdc483dbee))
+
+# [9.12.0-alpha.26](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.25...9.12.0-alpha.26) (2026-12-07)
+
+
+### Bug Fixes
+
+* Object write with a large array index can exhaust memory and block the event loop ([GHSA-mrr8-5v7g-hq6f](https://github.com/parse-community/parse-server/security/advisories/GHSA-mrr8-5v7g-hq6f)) ([#10955](https://github.com/parse-community/parse-server/issues/10955)) ([86f601f](https://github.com/parse-community/parse-server/commit/86f601f3827fdd8718a6d65113b7e41752cc5e1b))
+
+# [9.12.0-alpha.25](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.24...9.12.0-alpha.25) (2026-12-06)
+
+
+### Bug Fixes
+
+* Bump ws from 8.21.3 to 8.23.0, parse from 8.7.0 to 8.7.1 and @parse/push-adapter from 8.6.0 to 8.6.2 ([#10951](https://github.com/parse-community/parse-server/issues/10951)) ([0388c2d](https://github.com/parse-community/parse-server/commit/0388c2db0a24102544a5203c37e41ee6157370c8))
+
+# [9.12.0-alpha.24](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.23...9.12.0-alpha.24) (2026-12-06)
+
+
+### Bug Fixes
+
+* Bump websocket-driver from 0.7.5 to 0.8.3 ([#10950](https://github.com/parse-community/parse-server/issues/10950)) ([438250a](https://github.com/parse-community/parse-server/commit/438250a6a9741b604d7be422e5d53f33e52b1161))
+
+# [9.12.0-alpha.23](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.22...9.12.0-alpha.23) (2026-12-06)
+
+
+### Bug Fixes
+
+* Bump node from 24.22.2-alpine to 24.22.3-alpine ([#10948](https://github.com/parse-community/parse-server/issues/10948)) ([ef2468d](https://github.com/parse-community/parse-server/commit/ef2468d1de25e58be470635d6156327d754bef4b))
+
+# [9.12.0-alpha.22](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.21...9.12.0-alpha.22) (2026-12-06)
+
+
+### Bug Fixes
+
+* Bump moment from 2.29.4 to 2.31.0 ([#10947](https://github.com/parse-community/parse-server/issues/10947)) ([2ee4253](https://github.com/parse-community/parse-server/commit/2ee4253e85982aa8d019e857d729a5841cf16556))
+
+# [9.12.0-alpha.21](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.20...9.12.0-alpha.21) (2026-12-06)
+
+
+### Bug Fixes
+
+* Bump ip-address from 10.7.2 to 10.7.7 ([#10946](https://github.com/parse-community/parse-server/issues/10946)) ([4edc144](https://github.com/parse-community/parse-server/commit/4edc144029b3b220fba55c55521c15f36becc083))
+
+# [9.12.0-alpha.20](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.19...9.12.0-alpha.20) (2026-12-06)
+
+
+### Bug Fixes
+
+* Bump fast-xml-parser from 5.11.1 to 5.12.1 ([#10945](https://github.com/parse-community/parse-server/issues/10945)) ([747eff7](https://github.com/parse-community/parse-server/commit/747eff7641e36ee3a48a1cad3b50317a76dad8f9))
+
+# [9.12.0-alpha.19](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.18...9.12.0-alpha.19) (2026-12-06)
+
+
+### Bug Fixes
+
+* Bump @graphql-tools/utils from 11.2.2 to 12.0.1 ([#10941](https://github.com/parse-community/parse-server/issues/10941)) ([6253853](https://github.com/parse-community/parse-server/commit/6253853362eeaa3bebe164870468268f5090ffa4))
+
+# [9.12.0-alpha.18](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.17...9.12.0-alpha.18) (2026-12-06)
+
+
+### Bug Fixes
+
+* Bump body-parser from 2.3.0 to 2.4.0 and qs from 6.16.0 to 6.17.1 ([#10942](https://github.com/parse-community/parse-server/issues/10942)) ([41be16b](https://github.com/parse-community/parse-server/commit/41be16b374172c828dac93abe3342e234388ac41))
+
+# [9.12.0-alpha.17](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.16...9.12.0-alpha.17) (2026-12-06)
+
+
+### Bug Fixes
+
+* Bump undici from 7.29.1 to 7.30.5 ([#10940](https://github.com/parse-community/parse-server/issues/10940)) ([94687de](https://github.com/parse-community/parse-server/commit/94687deac909340654293313ee63a45b92b55c27))
+
+# [9.12.0-alpha.16](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.15...9.12.0-alpha.16) (2026-12-06)
+
+
+### Bug Fixes
+
+* Bump @fastify/busboy from 3.2.0 to 3.2.7 ([#10939](https://github.com/parse-community/parse-server/issues/10939)) ([1be478f](https://github.com/parse-community/parse-server/commit/1be478f55489e47b6473aa8b7b1b7f082b850586))
+
+# [9.12.0-alpha.15](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.14...9.12.0-alpha.15) (2026-12-06)
+
+
+### Bug Fixes
+
+* Bump follow-redirects from 1.16.0 to 1.16.3 ([#10938](https://github.com/parse-community/parse-server/issues/10938)) ([d09325b](https://github.com/parse-community/parse-server/commit/d09325bf19756525a123d0fe95cad0068c807edd))
+
+# [9.12.0-alpha.14](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.13...9.12.0-alpha.14) (2026-12-05)
+
+
+### Bug Fixes
+
+* Bump proxy-addr from 2.0.7 to 2.0.8 ([#10937](https://github.com/parse-community/parse-server/issues/10937)) ([905e305](https://github.com/parse-community/parse-server/commit/905e3055003ac9e6b4db09b368d9ea70632f411f))
+
+# [9.12.0-alpha.13](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.12...9.12.0-alpha.13) (2026-12-05)
+
+
+### Bug Fixes
+
+* Request properties `headers` and `ip` are `undefined` in Cloud Code triggers `Parse.Cloud.beforeFind(Parse.File)` and `Parse.Cloud.afterFind(Parse.File)` ([#10934](https://github.com/parse-community/parse-server/issues/10934)) ([28ee2fe](https://github.com/parse-community/parse-server/commit/28ee2fe6ec94d3c37a625b8a7c932be317ac99aa))
+
+# [9.12.0-alpha.12](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.11...9.12.0-alpha.12) (2026-12-05)
+
+
+### Features
+
+* Add file data access via `request.file.getData()` in Cloud Code triggers `Parse.Cloud.beforeFind(Parse.File)` and `Parse.Cloud.afterFind(Parse.File)` ([#10932](https://github.com/parse-community/parse-server/issues/10932)) ([53ac33c](https://github.com/parse-community/parse-server/commit/53ac33cb9d1834917ae30011015ce9ac88ec8090))
+
+# [9.12.0-alpha.11](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.10...9.12.0-alpha.11) (2026-12-03)
+
+
+### Bug Fixes
+
+* Cloud Code trigger `Parse.Cloud.afterFind(Parse.File)` ignores `forceDownload` and `responseHeaders` if it returns a value ([#10922](https://github.com/parse-community/parse-server/issues/10922)) ([1c7baf1](https://github.com/parse-community/parse-server/commit/1c7baf165371a533ab3adc59ad0f92e16bc68187))
+
+# [9.12.0-alpha.10](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.9...9.12.0-alpha.10) (2026-12-02)
+
+
+### Bug Fixes
+
+* Query with very large conditions can block the event loop ([GHSA-q5g6-5ggq-6g4h](https://github.com/parse-community/parse-server/security/advisories/GHSA-q5g6-5ggq-6g4h)) ([#10914](https://github.com/parse-community/parse-server/issues/10914)) ([047057c](https://github.com/parse-community/parse-server/commit/047057cf1e89d62dc0530ebe7cc0f51748573d86))
+
+# [9.12.0-alpha.9](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.8...9.12.0-alpha.9) (2026-11-30)
+
+
+### Bug Fixes
+
+* Query with many subqueries can consume excessive server CPU ([GHSA-963q-5h7v-p8w8](https://github.com/parse-community/parse-server/security/advisories/GHSA-963q-5h7v-p8w8)) ([#10912](https://github.com/parse-community/parse-server/issues/10912)) ([168099b](https://github.com/parse-community/parse-server/commit/168099b85df981946dc1fb19aaf47c3fd76b4241))
+
+# [9.12.0-alpha.8](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.7...9.12.0-alpha.8) (2026-11-29)
+
+
+### Bug Fixes
+
+* Subquery depth limit can be bypassed with a client-set request context ([#10911](https://github.com/parse-community/parse-server/issues/10911)) ([2163eca](https://github.com/parse-community/parse-server/commit/2163ecae60fcf60e5016d9db06dfe3118e27a2a7))
+
+# [9.12.0-alpha.7](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.6...9.12.0-alpha.7) (2026-11-27)
+
+
+### Bug Fixes
+
+* Object write with many keys can block the event loop ([GHSA-624f-w3fx-xh48](https://github.com/parse-community/parse-server/security/advisories/GHSA-624f-w3fx-xh48)) ([#10905](https://github.com/parse-community/parse-server/issues/10905)) ([780b9a0](https://github.com/parse-community/parse-server/commit/780b9a006060d0c3aabbc9dba086f3bca0af7ade))
+
+# [9.12.0-alpha.6](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.5...9.12.0-alpha.6) (2026-11-26)
+
+
+### Bug Fixes
+
+* Auth adapters for Facebook, Instagram, VK and WeChat send auth data unencoded in provider requests ([#10904](https://github.com/parse-community/parse-server/issues/10904)) ([2d9d7d2](https://github.com/parse-community/parse-server/commit/2d9d7d2c45aa534ea8b69b39ff160b9ee86e69f5))
+
+# [9.12.0-alpha.5](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.4...9.12.0-alpha.5) (2026-11-19)
+
+
+### Bug Fixes
+
+* Query and LiveQuery subscription constraints disclose the auth data and session token of a user ([GHSA-9v83-v857-2xf8](https://github.com/parse-community/parse-server/security/advisories/GHSA-9v83-v857-2xf8)) ([#10894](https://github.com/parse-community/parse-server/issues/10894)) ([0909893](https://github.com/parse-community/parse-server/commit/0909893082d68e2f84cabb8555127d8f07ad623d))
+
+# [9.12.0-alpha.4](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.3...9.12.0-alpha.4) (2026-11-17)
+
+
+### Bug Fixes
+
+* LiveQuery discloses MFA secrets and auth data that an auth adapter hides to a subscription of the user itself ([GHSA-f92h-3w9f-hg55](https://github.com/parse-community/parse-server/security/advisories/GHSA-f92h-3w9f-hg55)) ([#10889](https://github.com/parse-community/parse-server/issues/10889)) ([5f16188](https://github.com/parse-community/parse-server/commit/5f16188c8703a1dba709aee67bdb61a546164ff3))
+
+# [9.12.0-alpha.3](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.2...9.12.0-alpha.3) (2026-11-14)
+
+
+### Bug Fixes
+
+* Login with auth data discloses MFA secrets and user fields that the user is not allowed to read ([GHSA-43rg-r2xr-q686](https://github.com/parse-community/parse-server/security/advisories/GHSA-43rg-r2xr-q686)) ([#10886](https://github.com/parse-community/parse-server/issues/10886)) ([0d4e9d0](https://github.com/parse-community/parse-server/commit/0d4e9d03da69ebb720d09ebc79195c2b39a02062))
+
+# [9.12.0-alpha.2](https://github.com/parse-community/parse-server/compare/9.12.0-alpha.1...9.12.0-alpha.2) (2026-11-11)
+
+
+### Bug Fixes
+
+* LiveQuery subscription with a large list constraint can block the event loop ([GHSA-f6wh-8wcf-xfv8](https://github.com/parse-community/parse-server/security/advisories/GHSA-f6wh-8wcf-xfv8)) ([#10883](https://github.com/parse-community/parse-server/issues/10883)) ([5701d66](https://github.com/parse-community/parse-server/commit/5701d66ba77ed8f50c016ba939b365f71f6f745d))
+
+# [9.12.0-alpha.1](https://github.com/parse-community/parse-server/compare/9.11.1-alpha.6...9.12.0-alpha.1) (2026-11-10)
+
+
+### Features
+
+* Add Keycloak auth adapter option `audience` to validate the access token audience ([#10881](https://github.com/parse-community/parse-server/issues/10881)) ([eec2e5b](https://github.com/parse-community/parse-server/commit/eec2e5ba3f1e1d631b3a0c6b114725ddebd11ed1))
+
+## [9.11.1-alpha.6](https://github.com/parse-community/parse-server/compare/9.11.1-alpha.5...9.11.1-alpha.6) (2026-11-10)
+
+
+### Bug Fixes
+
+* Default value of Parse Server option `fileUpload.fileExtensions` does not block RSS and Atom files ([#10880](https://github.com/parse-community/parse-server/issues/10880)) ([0c0949b](https://github.com/parse-community/parse-server/commit/0c0949b1f74dfcd4501a681d060fedc4281e7237))
+
+## [9.11.1-alpha.5](https://github.com/parse-community/parse-server/compare/9.11.1-alpha.4...9.11.1-alpha.5) (2026-11-10)
+
+
+### Bug Fixes
+
+* Password change of another user returns a session token of that user ([#10879](https://github.com/parse-community/parse-server/issues/10879)) ([f7e625f](https://github.com/parse-community/parse-server/commit/f7e625f1b80c9caa59f9a21ad2945499f05c887b))
+
+## [9.11.1-alpha.4](https://github.com/parse-community/parse-server/compare/9.11.1-alpha.3...9.11.1-alpha.4) (2026-11-09)
+
+
+### Bug Fixes
+
+* Google Play Games auth adapter accepts a player ID that the access token does not belong to ([GHSA-r66f-3q22-grc4](https://github.com/parse-community/parse-server/security/advisories/GHSA-r66f-3q22-grc4)) ([#10877](https://github.com/parse-community/parse-server/issues/10877)) ([af8cad1](https://github.com/parse-community/parse-server/commit/af8cad196d558188021b1254245af9c378c7d905))
+
+## [9.11.1-alpha.3](https://github.com/parse-community/parse-server/compare/9.11.1-alpha.2...9.11.1-alpha.3) (2026-11-05)
+
+
+### Bug Fixes
+
+* Option `requestComplexity.allowRegex` does not reject `$regex` nested in other query operators ([#10873](https://github.com/parse-community/parse-server/issues/10873)) ([e379536](https://github.com/parse-community/parse-server/commit/e379536961bf04f63b5cfe4d9fa220e9b52d181c))
+
+## [9.11.1-alpha.2](https://github.com/parse-community/parse-server/compare/9.11.1-alpha.1...9.11.1-alpha.2) (2026-11-05)
+
+
+### Bug Fixes
+
+* Object write with a dot notation key can change a field that a `beforeSave` trigger reverts or keeps constant ([GHSA-wq62-rjpm-q29h](https://github.com/parse-community/parse-server/security/advisories/GHSA-wq62-rjpm-q29h)) ([#10866](https://github.com/parse-community/parse-server/issues/10866)) ([f402fdd](https://github.com/parse-community/parse-server/commit/f402fdd31f858e1a5f3b54481ec886257975447c))
+
+## [9.11.1-alpha.1](https://github.com/parse-community/parse-server/compare/9.11.0...9.11.1-alpha.1) (2026-11-04)
+
+
+### Bug Fixes
+
+* Object update with a dot notation key can terminate the server process when the class has a beforeSave trigger ([GHSA-2rxj-6v32-2v6j](https://github.com/parse-community/parse-server/security/advisories/GHSA-2rxj-6v32-2v6j)) ([#10864](https://github.com/parse-community/parse-server/issues/10864)) ([c06821e](https://github.com/parse-community/parse-server/commit/c06821ea17eb0c3982260e8dc944b13178e22fe6))
+
+# [9.11.0-alpha.2](https://github.com/parse-community/parse-server/compare/9.11.0-alpha.1...9.11.0-alpha.2) (2026-11-03)
+
+
+### Bug Fixes
+
+* Schema migration deletes internal indexes created on server start ([#10861](https://github.com/parse-community/parse-server/issues/10861)) ([d067fca](https://github.com/parse-community/parse-server/commit/d067fca532b69b90e03fe10723cc7aa3fc423ce7))
+
+# [9.11.0-alpha.1](https://github.com/parse-community/parse-server/compare/9.10.8-alpha.4...9.11.0-alpha.1) (2026-11-03)
+
+
+### Features
+
+* Add support for Node.js 26 ([#10860](https://github.com/parse-community/parse-server/issues/10860)) ([53f85c4](https://github.com/parse-community/parse-server/commit/53f85c4a1d35dc1ae1a1fbf29c6e5e9ac1d3d79e))
+
+## [9.10.8-alpha.4](https://github.com/parse-community/parse-server/compare/9.10.8-alpha.3...9.10.8-alpha.4) (2026-11-02)
+
+
+### Bug Fixes
+
+* Security upgrade Docker image from Node.js 20 to 24 ([#10851](https://github.com/parse-community/parse-server/issues/10851)) ([3bc3ba5](https://github.com/parse-community/parse-server/commit/3bc3ba5faab44b1018bdc225d274d8988fd94c20))
+
+## [9.10.8-alpha.3](https://github.com/parse-community/parse-server/compare/9.10.8-alpha.2...9.10.8-alpha.3) (2026-10-30)
+
+
+### Bug Fixes
+
+* LiveQuery subscriptions can receive installations and objects of other internal classes without the master key ([GHSA-q2gf-q36j-h978](https://github.com/parse-community/parse-server/security/advisories/GHSA-q2gf-q36j-h978)) ([#10848](https://github.com/parse-community/parse-server/issues/10848)) ([3a1595b](https://github.com/parse-community/parse-server/commit/3a1595ba3a2ab530d35131af0510e7e632512b8f))
+
+## [9.10.8-alpha.2](https://github.com/parse-community/parse-server/compare/9.10.8-alpha.1...9.10.8-alpha.2) (2026-10-30)
+
+
+### Bug Fixes
+
+* Installation update rejects a changed device type or installation ID before checking the caller's write permission ([#10847](https://github.com/parse-community/parse-server/issues/10847)) ([3373ee2](https://github.com/parse-community/parse-server/commit/3373ee22400bd1ca29b017033d1a0542accfe010))
+
+## [9.10.8-alpha.1](https://github.com/parse-community/parse-server/compare/9.10.7...9.10.8-alpha.1) (2026-10-29)
+
+
+### Bug Fixes
+
+* Dot notation operation on a missing field reveals whether the field is stored to a caller without read access ([GHSA-4m87-fqwv-2m8v](https://github.com/parse-community/parse-server/security/advisories/GHSA-4m87-fqwv-2m8v)) ([#10842](https://github.com/parse-community/parse-server/issues/10842)) ([d88efed](https://github.com/parse-community/parse-server/commit/d88efeda88baf341ba4fdbbcc3e6ce16d80dd75d))
+
+## [9.10.7-alpha.4](https://github.com/parse-community/parse-server/compare/9.10.7-alpha.3...9.10.7-alpha.4) (2026-10-24)
+
+
+### Performance Improvements
+
+* Remove additional database read when saving an object ([#10833](https://github.com/parse-community/parse-server/issues/10833)) ([bec1c70](https://github.com/parse-community/parse-server/commit/bec1c70468670277baefbf360d5f10c1c046ddda))
+
+## [9.10.7-alpha.3](https://github.com/parse-community/parse-server/compare/9.10.7-alpha.2...9.10.7-alpha.3) (2026-10-23)
+
+
+### Bug Fixes
+
+* Save response read access check logs errors twice or as warnings ([#10831](https://github.com/parse-community/parse-server/issues/10831)) ([fc6e60b](https://github.com/parse-community/parse-server/commit/fc6e60bc24bba5b6de6ad21bd10470591a6e144c))
+
+## [9.10.7-alpha.2](https://github.com/parse-community/parse-server/compare/9.10.7-alpha.1...9.10.7-alpha.2) (2026-10-23)
+
+
+### Bug Fixes
+
+* Save response reveals whether a field is stored to a caller without read access ([GHSA-ch64-8phh-m7hc](https://github.com/parse-community/parse-server/security/advisories/GHSA-ch64-8phh-m7hc)) ([#10829](https://github.com/parse-community/parse-server/issues/10829)) ([ae08ab6](https://github.com/parse-community/parse-server/commit/ae08ab620c735c11d205c07b72c074450a0f78a8))
+
+## [9.10.7-alpha.1](https://github.com/parse-community/parse-server/compare/9.10.6...9.10.7-alpha.1) (2026-10-22)
+
+
+### Bug Fixes
+
+* Pre-authentication denial of service via email address format regex backtracking ([GHSA-9492-427f-466x](https://github.com/parse-community/parse-server/security/advisories/GHSA-9492-427f-466x)) ([#10821](https://github.com/parse-community/parse-server/issues/10821)) ([fbd370a](https://github.com/parse-community/parse-server/commit/fbd370aa5ab2c09ef4b4281b4b7c5064ed1b9cba))
+
+## [9.10.6-alpha.6](https://github.com/parse-community/parse-server/compare/9.10.6-alpha.5...9.10.6-alpha.6) (2026-10-21)
+
+
+### Bug Fixes
+
+* Object create returns field values to a caller without read access ([GHSA-qq3r-ppqq-rh6m](https://github.com/parse-community/parse-server/security/advisories/GHSA-qq3r-ppqq-rh6m)) ([#10813](https://github.com/parse-community/parse-server/issues/10813)) ([d95b14d](https://github.com/parse-community/parse-server/commit/d95b14d08819e859c4385532510d1c8d6e787112))
+
+## [9.10.6-alpha.5](https://github.com/parse-community/parse-server/compare/9.10.6-alpha.4...9.10.6-alpha.5) (2026-10-20)
+
+
+### Bug Fixes
+
+* Object write with a crafted dot notation key can pollute a shared prototype when the class has a trigger or LiveQuery ([GHSA-95hp-82c6-25q5](https://github.com/parse-community/parse-server/security/advisories/GHSA-95hp-82c6-25q5)) ([#10810](https://github.com/parse-community/parse-server/issues/10810)) ([9e3da78](https://github.com/parse-community/parse-server/commit/9e3da782be8e2225a06d87851ee450da6a0b57a4))
+
+## [9.10.6-alpha.4](https://github.com/parse-community/parse-server/compare/9.10.6-alpha.3...9.10.6-alpha.4) (2026-10-20)
+
+
+### Bug Fixes
+
+* Session upgrade endpoint creates an additional session from an already revocable session token ([GHSA-2j2x-c587-q33g](https://github.com/parse-community/parse-server/security/advisories/GHSA-2j2x-c587-q33g)) ([#10808](https://github.com/parse-community/parse-server/issues/10808)) ([5bcb56b](https://github.com/parse-community/parse-server/commit/5bcb56b1e77326f33d7b89787ee4cbc3870e6cec))
+
+## [9.10.6-alpha.3](https://github.com/parse-community/parse-server/compare/9.10.6-alpha.2...9.10.6-alpha.3) (2026-10-19)
+
+
+### Bug Fixes
+
+* Object write with a null dot notation key can corrupt a field or make reads fail on MongoDB ([GHSA-655c-2xf3-77x9](https://github.com/parse-community/parse-server/security/advisories/GHSA-655c-2xf3-77x9)) ([#10804](https://github.com/parse-community/parse-server/issues/10804)) ([b405b63](https://github.com/parse-community/parse-server/commit/b405b637a6adaff21ac27d2b4cf4c164ce54e39a))
+
 ## [9.10.6-alpha.2](https://github.com/parse-community/parse-server/compare/9.10.6-alpha.1...9.10.6-alpha.2) (2026-10-19)
 
 
