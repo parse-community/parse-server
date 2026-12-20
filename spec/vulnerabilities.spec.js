@@ -21148,4 +21148,138 @@ describe('Vulnerabilities', () => {
       expect(unchanged.elapsed + changed.elapsed + created.elapsed).toBeLessThan(1000);
     });
   });
+
+  describe('(GHSA-qpq8-9589-f9p9) Array operation with many values', () => {
+    const headers = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+      'Content-Type': 'application/json',
+    };
+    const send = async (method, path, body, extraHeaders) => {
+      const start = Date.now();
+      const response = await request({
+        method,
+        url: `${Parse.serverURL}${path}`,
+        headers: { ...headers, ...extraHeaders },
+        body: JSON.stringify(body),
+      }).catch(e => e);
+      return { status: response.status, data: response.data, elapsed: Date.now() - start };
+    };
+    const create = async (path, body) => {
+      const response = await send('POST', path, body);
+      expect(response.status).toBe(201);
+      return response.data;
+    };
+    const strings = (prefix, count) => Array.from({ length: count }, (_, i) => `${prefix}${i}`);
+    // Operations whose values the SDK compared pairwise
+    const operations = {
+      'an AddUnique of many values': () => ({
+        __op: 'AddUnique',
+        objects: strings('value', 100000),
+      }),
+      'a Remove of many values': () => ({ __op: 'Remove', objects: strings('value', 100000) }),
+      'an AddRelation of many objects': () => ({
+        __op: 'AddRelation',
+        objects: strings('id', 100000),
+      }),
+      'a Batch of many operations': () => ({
+        __op: 'Batch',
+        ops: strings('id', 50000).map(id => ({ __op: 'AddRelation', objects: [id] })),
+      }),
+    };
+    const addUnique = operations['an AddUnique of many values'];
+    const remove = operations['a Remove of many values'];
+    const user = { username: 'user', password: 'password' };
+    const unknownProvider = { unknown: { id: 'id' } };
+    const unsupportedService = {
+      code: Parse.Error.UNSUPPORTED_SERVICE,
+      error: 'This authentication method is unsupported.',
+    };
+
+    it('signs up a user with an AddUnique of many values in time', async () => {
+      const response = await send('POST', '/users', { ...user, tags: addUnique() });
+      expect(response.status).toBe(201);
+      expect(response.elapsed).toBeLessThan(2000);
+    });
+
+    it('signs up a user with an email and a Remove of many values in time', async () => {
+      const response = await send('POST', '/users', {
+        ...user,
+        email: 'user@example.com',
+        tags: remove(),
+      });
+      expect(response.status).toBe(201);
+      expect(response.elapsed).toBeLessThan(2000);
+    });
+
+    it('changes the email of a user with an AddUnique of many values in time', async () => {
+      const { objectId, sessionToken } = await create('/users', user);
+      const response = await send(
+        'PUT',
+        `/users/${objectId}`,
+        { email: 'user@example.com', tags: addUnique() },
+        { 'X-Parse-Session-Token': sessionToken }
+      );
+      expect(response.status).toBe(200);
+      expect(response.elapsed).toBeLessThan(2000);
+    });
+
+    for (const [name, operation] of Object.entries(operations)) {
+      it(`rejects a sign-up with auth data of an unknown provider and ${name} in time`, async () => {
+        const response = await send('POST', '/users', {
+          authData: unknownProvider,
+          tags: operation(),
+        });
+        expect(response.data).toEqual(unsupportedService);
+        expect(response.elapsed).toBeLessThan(2000);
+      });
+    }
+
+    it('rejects a log-in with auth data of an unknown provider and an AddUnique of many values in time', async () => {
+      await create('/users', { ...user, tags: strings('stored', 10000) });
+      const response = await send('POST', '/login', {
+        ...user,
+        authData: unknownProvider,
+        tags: addUnique(),
+      });
+      expect(response.data).toEqual(unsupportedService);
+      expect(response.elapsed).toBeLessThan(2000);
+    });
+
+    it('rejects a log-in with auth data of an unknown provider and a Remove of a value stored many times in time', async () => {
+      await create('/users', { ...user, tags: Array(200000).fill('value') });
+      const response = await send('POST', '/login', {
+        ...user,
+        authData: unknownProvider,
+        tags: { __op: 'Remove', objects: ['value'] },
+      });
+      expect(response.data).toEqual(unsupportedService);
+      expect(response.elapsed).toBeLessThan(2000);
+    });
+
+    for (const [name, operation] of [
+      ['an AddUnique of many values', addUnique],
+      ['a Remove of many values', remove],
+    ]) {
+      for (const [trigger, withTrigger] of [
+        ['beforeSave', 'a beforeSave'],
+        ['afterSave', 'an afterSave'],
+      ]) {
+        it(`updates an object with ${name} on a class with ${withTrigger} trigger in time`, async () => {
+          Parse.Cloud[trigger]('Item', () => {});
+          const { objectId } = await create('/classes/Item', { tags: strings('stored', 10) });
+          const response = await send('PUT', `/classes/Item/${objectId}`, { tags: operation() });
+          expect(response.status).toBe(200);
+          expect(response.elapsed).toBeLessThan(2000);
+        });
+      }
+
+      it(`creates an object with ${name} on a LiveQuery class in time`, async () => {
+        await reconfigureServer({ liveQuery: { classNames: ['Item'] } });
+        const response = await send('POST', '/classes/Item', { tags: operation() });
+        expect(response.status).toBe(201);
+        expect(response.elapsed).toBeLessThan(2000);
+      });
+    }
+  });
 });
