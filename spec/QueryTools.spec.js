@@ -380,6 +380,15 @@ describe('matchesQuery', function () {
       expect(matchesQuery(missing, q)).withContext(`${range} null bound`).toBe(false);
       expect(matchesQuery(nulled, q)).withContext(`${range} null bound, null score`).toBe(false);
     }
+    // A present value never satisfies a range with a null bound, whatever its sign.
+    for (const range of ranges) {
+      const q = new Parse.Query('Person');
+      q[range]('score', null);
+      for (const score of [-1, 0, 5]) {
+        const present = { id: new Id('Person', 'O3'), name: 'Bill', score };
+        expect(matchesQuery(present, q)).withContext(`${range} null bound, score ${score}`).toBe(false);
+      }
+    }
   });
 
   it('matches an $or query', function () {
