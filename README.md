@@ -88,6 +88,7 @@ A big _thank you_ 🙏 to our [sponsors](#sponsors) and [backers](#backers) who 
   - [Multi-Tenancy](#multi-tenancy)
   - [Logging](#logging)
 - [Deprecations](#deprecations)
+- [Post-Quantum Cryptography](#post-quantum-cryptography)
 - [Live Query](#live-query)
 - [GraphQL](#graphql)
   - [Running](#running)
@@ -408,6 +409,9 @@ The following table lists all route groups covered by `routeAllowList` with exam
 
 > [!NOTE]
 > The Pages API is not covered by `routeAllowList`. Its routes (default endpoint `apps`, configurable via `pages.pagesEndpoint`) serve the browser pages for email verification and password reset that Parse Server links to in the emails it sends to end users, so they must remain reachable without any Parse credentials and are not part of the client REST API. Their behavior is controlled by the email verification and password reset options (`verifyUserEmails`, `emailAdapter`) and the `pages` option.
+
+> [!NOTE]
+> The purchase validation route `validate_purchase` of the deprecated legacy product purchase API does not restrict product files to buyers. If the App Store reports a submitted receipt as valid, the route returns the `download` file of the requested `_Product` object, without verifying that the receipt belongs to the app or contains a purchase of that product. Allowing `validate_purchase` while not allowing `classes/_Product` therefore does not protect product files. The route reads the `_Product` object with the permissions of the caller, so class-level permissions and ACLs apply to it. They do not govern a request for the file URL itself. Set `enableProductPurchaseLegacyApi: false` if the route is not used.
 
 ## Email Verification and Password Reset
 
@@ -947,6 +951,10 @@ Logs are also viewable in Parse Dashboard.
 # Deprecations
 
 See the [Deprecation Plan](https://github.com/parse-community/parse-server/blob/master/DEPRECATIONS.md) for an overview of deprecations and planned breaking changes.
+
+# Post-Quantum Cryptography
+
+See the [Post-Quantum Cryptography Roadmap](POST_QUANTUM.md) for the steps that Parse Server and its deployments take to prepare for post-quantum cryptography.
 
 # Live Query
 

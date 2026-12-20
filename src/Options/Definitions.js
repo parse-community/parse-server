@@ -252,7 +252,7 @@ module.exports.ParseServerOptions = {
   },
   enableProductPurchaseLegacyApi: {
     env: 'PARSE_SERVER_ENABLE_PRODUCT_PURCHASE_LEGACY_API',
-    help: 'Deprecated. Enables the legacy product purchase API including the `_Product` class and the `/validate_purchase` endpoint. This is an undocumented, unmaintained legacy feature inherited from the original Parse platform that may not function as expected. We strongly advise against using it. It will be removed in a future major version.',
+    help: 'Deprecated. Enables the `/validate_purchase` endpoint of the legacy product purchase API. If the App Store reports a submitted receipt as valid, the endpoint returns the `download` file of the `_Product` object with the requested `productIdentifier`. It does not verify that the receipt belongs to the app or contains a purchase of that product, so it does not restrict product files to buyers. The endpoint reads the `_Product` object with the permissions of the caller, so class-level permissions and ACLs apply to it as to any other query. They do not govern a request for the file URL itself. Setting this option to `false` only removes the endpoint. This is an unmaintained legacy feature inherited from the original Parse platform that may not function as expected. We strongly advise against using it. It will be removed in a future major version.',
     action: parsers.booleanParser,
     default: true,
   },
@@ -733,6 +733,12 @@ module.exports.RequestComplexityOptions = {
   allowRegex: {
     env: 'PARSE_SERVER_REQUEST_COMPLEXITY_ALLOW_REGEX',
     help: 'Whether to allow the `$regex` query operator. Set to `false` to reject `$regex` anywhere in a query for non-master-key users, including when nested in other operators such as `$in`, `$nin`, `$all` or `$containedBy`, and in LiveQuery subscriptions. Default is `true`.',
+    action: parsers.booleanParser,
+    default: true,
+  },
+  allowTextSearch: {
+    env: 'PARSE_SERVER_REQUEST_COMPLEXITY_ALLOW_TEXT_SEARCH',
+    help: 'Whether to allow the `$text` query operator. Set to `false` to reject `$text` anywhere in a query for non-master-key users, including when nested in `$or`, `$and` or `$nor`. Default is `true`.',
     action: parsers.booleanParser,
     default: true,
   },
