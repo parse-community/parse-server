@@ -944,6 +944,8 @@ RestWrite.prototype.transformUser = async function () {
     .then(() => {
       // A login with authData stores neither the username nor the email of the request
       if (this.storage.loginResponse) {
+        delete this.data.username;
+        delete this.data.email;
         return;
       }
       return this._validateUserName().then(() => this._validateEmail());

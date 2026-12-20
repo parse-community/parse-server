@@ -3484,9 +3484,9 @@ describe('Vulnerabilities', () => {
       expect(stored.getEmail()).toBeUndefined();
     });
 
-    it('does not pass the password of a login with authData to afterSave', async () => {
+    it('does not pass the username, email or password of a login with authData to afterSave', async () => {
       const authData = { id: '12345', access_token: '12345' };
-      await Parse.User.logInWith('myoauth', { authData });
+      const user = await Parse.User.logInWith('myoauth', { authData });
       await Parse.User.logOut();
       let object;
       Parse.Cloud.afterSave(Parse.User, req => {
@@ -3496,7 +3496,12 @@ describe('Vulnerabilities', () => {
       const response = await request({
         url: 'http://localhost:8378/1/users',
         method: 'POST',
-        body: { authData: { myoauth: authData }, password: 'password123' },
+        body: {
+          authData: { myoauth: authData },
+          username: 'otherUser',
+          email: 'other@example.com',
+          password: 'password123',
+        },
         headers: {
           'X-Parse-Application-Id': Parse.applicationId,
           'X-Parse-REST-API-Key': 'rest',
@@ -3504,6 +3509,8 @@ describe('Vulnerabilities', () => {
         },
       });
       expect(response.status).toBe(200);
+      expect(object.get('username')).toBe(user.getUsername());
+      expect(object.get('email')).toBeUndefined();
       expect(object.get('password')).toBeUndefined();
     });
 
