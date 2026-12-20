@@ -197,6 +197,10 @@ export interface ParseServerOptions {
   :ENV: PARSE_SERVER_ALLOW_CLIENT_CLASS_CREATION
   :DEFAULT: false */
   allowClientClassCreation: ?boolean;
+  /* Whether clients can create roles. If `true` (default), the class-level permissions of the `_Role` class decide who can create a role; by default, anyone can. If `false`, roles can only be created with the master key or maintenance key, for example in Cloud Code with `useMasterKey: true`. Permissions are granted to a role by its name, so a client that creates a role with a name that a class-level permission or ACL references, but that no existing role has, receives the permissions granted to that name. If clients may create roles, restrict the `create` class-level permission of the `_Role` class, for example to an administrator role. Defaults to `true`.
+  :ENV: PARSE_SERVER_ALLOW_CLIENT_ROLE_CREATION
+  :DEFAULT: true */
+  allowClientRoleCreation: ?boolean;
   /* Enable (or disable) custom objectId
   :ENV: PARSE_SERVER_ALLOW_CUSTOM_OBJECT_ID
   :DEFAULT: false */
