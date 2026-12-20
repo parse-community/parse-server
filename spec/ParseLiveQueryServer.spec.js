@@ -2246,6 +2246,78 @@ describe('ParseLiveQueryServer', function () {
     ).not.toBeTruthy();
   });
 
+  describe('master key IP restriction', () => {
+    const connectWithMasterKey = async (parseLiveQueryServer, clientIp) => {
+      const parseWebSocket = { clientId: -1, clientIp };
+      await parseLiveQueryServer._handleConnect(parseWebSocket, { masterKey: 'test' });
+      return parseWebSocket;
+    };
+
+    it('rejects master key from an IP address not in masterKeyIps', async () => {
+      const Client = require('../lib/LiveQuery/Client').Client;
+      const parseLiveQueryServer = new ParseLiveQueryServer(
+        {},
+        { keyPairs: { masterKey: 'test' } },
+        { masterKeyIps: ['10.0.0.1'] }
+      );
+      const parseWebSocket = await connectWithMasterKey(parseLiveQueryServer, '10.0.0.2');
+      expect(parseLiveQueryServer.clients.size).toBe(0);
+      expect(Client.pushError).toHaveBeenCalledWith(
+        parseWebSocket,
+        4,
+        'Key in request is not valid'
+      );
+    });
+
+    it('accepts master key from an IP address in masterKeyIps', async () => {
+      const parseLiveQueryServer = new ParseLiveQueryServer(
+        {},
+        { keyPairs: { masterKey: 'test' } },
+        { masterKeyIps: ['10.0.0.0/24'] }
+      );
+      const parseWebSocket = await connectWithMasterKey(parseLiveQueryServer, '10.0.0.2');
+      expect(parseLiveQueryServer.clients.size).toBe(1);
+      const client = parseLiveQueryServer.clients.get(parseWebSocket.clientId);
+      expect(client.hasMasterKey).toBe(true);
+      expect(client.pushConnect).toHaveBeenCalled();
+    });
+
+    it('allows master key only from localhost if masterKeyIps is not set', async () => {
+      const parseLiveQueryServer = new ParseLiveQueryServer(
+        {},
+        { keyPairs: { masterKey: 'test' } }
+      );
+      await connectWithMasterKey(parseLiveQueryServer, '10.0.0.2');
+      expect(parseLiveQueryServer.clients.size).toBe(0);
+      await connectWithMasterKey(parseLiveQueryServer, '127.0.0.1');
+      await connectWithMasterKey(parseLiveQueryServer, '::1');
+      expect(parseLiveQueryServer.clients.size).toBe(2);
+    });
+
+    it('rejects master key if the client IP address is unknown', async () => {
+      const parseLiveQueryServer = new ParseLiveQueryServer(
+        {},
+        { keyPairs: { masterKey: 'test' } },
+        { masterKeyIps: ['0.0.0.0/0', '::0'] }
+      );
+      await connectWithMasterKey(parseLiveQueryServer, undefined);
+      expect(parseLiveQueryServer.clients.size).toBe(0);
+    });
+
+    it('does not restrict a connection without master key', async () => {
+      const parseLiveQueryServer = new ParseLiveQueryServer(
+        {},
+        { keyPairs: { masterKey: 'test', javascriptKey: 'js' } },
+        { masterKeyIps: ['10.0.0.1'] }
+      );
+      const parseWebSocket = { clientId: -1, clientIp: '10.0.0.2' };
+      await parseLiveQueryServer._handleConnect(parseWebSocket, { javascriptKey: 'js' });
+      expect(parseLiveQueryServer.clients.size).toBe(1);
+      const client = parseLiveQueryServer.clients.get(parseWebSocket.clientId);
+      expect(client.hasMasterKey).toBe(false);
+    });
+  });
+
   it('will match non-public ACL when client has master key', function (done) {
     const parseLiveQueryServer = new ParseLiveQueryServer({});
     const acl = new Parse.ACL();

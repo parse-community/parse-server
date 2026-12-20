@@ -27,6 +27,8 @@ import DatabaseController from '../Controllers/DatabaseController';
 import { enforceRoleSecurity } from '../SharedRest';
 import RestQuery from '../RestQuery';
 import { isDeepStrictEqual } from 'util';
+import { checkIp } from '../middlewares';
+import { ParseServerOptions as ParseServerOptionDefinitions } from '../Options/Definitions';
 // Keeps the SDK from building an operation out of the data of an object
 import '../FieldOperations';
 
@@ -39,6 +41,8 @@ class ParseLiveQueryServer {
   subscriptions: Map<string, any>;
   parseWebSocketServer: any;
   keyPairs: any;
+  masterKeyIps: Array<string>;
+  masterKeyIpsStore: Map<string, any>;
   // The subscriber we use to get object update from publisher
   subscriber: any;
   authCache: any;
@@ -63,6 +67,11 @@ class ParseLiveQueryServer {
       this.keyPairs.set(key, keyPairs[key]);
     }
     logger.verbose('Support key pairs', this.keyPairs);
+
+    // Restrict the master key to the same IP addresses as the REST API
+    this.masterKeyIps =
+      parseServerConfig.masterKeyIps || ParseServerOptionDefinitions.masterKeyIps.default;
+    this.masterKeyIpsStore = new Map();
 
     // Initialize Parse
     Parse.Object.disableSingleInstance();
@@ -1125,6 +1134,13 @@ class ParseLiveQueryServer {
       return;
     }
     const hasMasterKey = this._hasMasterKey(request, this.keyPairs);
+    if (hasMasterKey && !this._isMasterKeyIpAllowed(parseWebsocket.clientIp)) {
+      Client.pushError(parseWebsocket, 4, 'Key in request is not valid');
+      logger.error(
+        `Request using master key rejected as the request IP address '${parseWebsocket.clientIp}' is not set in Parse Server option 'masterKeyIps'.`
+      );
+      return;
+    }
     const clientId = randomUUID();
     const client = new Client(
       clientId,
@@ -1175,6 +1191,13 @@ class ParseLiveQueryServer {
       return false;
     }
     return request.masterKey === validKeyPairs.get('masterKey');
+  }
+
+  _isMasterKeyIpAllowed(clientIp: string | undefined): boolean {
+    if (typeof clientIp !== 'string' || clientIp.length === 0) {
+      return false;
+    }
+    return checkIp(clientIp, this.masterKeyIps, this.masterKeyIpsStore);
   }
 
   _validateKeys(request: any, validKeyPairs: any): boolean {
