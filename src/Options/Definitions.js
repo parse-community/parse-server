@@ -736,9 +736,21 @@ module.exports.RateLimitOptions = {
   },
 };
 module.exports.RequestComplexityOptions = {
+  allowInclude: {
+    env: 'PARSE_SERVER_REQUEST_COMPLEXITY_ALLOW_INCLUDE',
+    help: 'Whether to allow including the objects that pointer fields point to. Set to `false` to reject including such an object for requests without the master key or maintenance key, with the `include` option including `include=*` and `includeAll`, with dot notation in `keys` or `excludeKeys`, or with a GraphQL selection of a field of a pointer field, also of only its `id`. In a GraphQL mutation, the write is saved before such a selection in the mutation payload is rejected. This also applies to includes that a `beforeFind` trigger adds and to queries in Cloud Code without the master key. Default is `true`.',
+    action: parsers.booleanParser,
+    default: true,
+  },
   allowRegex: {
     env: 'PARSE_SERVER_REQUEST_COMPLEXITY_ALLOW_REGEX',
     help: 'Whether to allow the `$regex` query operator. Set to `false` to reject `$regex` anywhere in a query for non-master-key users, including when nested in other operators such as `$in`, `$nin`, `$all` or `$containedBy`, and in LiveQuery subscriptions. Default is `true`.',
+    action: parsers.booleanParser,
+    default: true,
+  },
+  allowSubqueries: {
+    env: 'PARSE_SERVER_REQUEST_COMPLEXITY_ALLOW_SUBQUERIES',
+    help: 'Whether to allow the `$inQuery`, `$notInQuery`, `$select` and `$dontSelect` query operators, which run a subquery on another class. Set to `false` to reject them anywhere in a query of a request without the master key or maintenance key, including the subqueries that the GraphQL constraints `have`, `haveNot`, `inQueryKey`, `notInQueryKey` and `exists` on a relation field create. This also applies to subqueries that a `beforeFind` trigger adds and to queries in Cloud Code without the master key. Default is `true`.',
     action: parsers.booleanParser,
     default: true,
   },
