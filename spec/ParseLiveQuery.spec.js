@@ -810,18 +810,10 @@ describe('ParseLiveQuery', function () {
   });
 
   it('can subscribe with select and watch when a beforeSubscribe trigger exists', async () => {
-    await reconfigureServer({
-      liveQuery: {
-        classNames: ['TestObject'],
-      },
-      startLiveQueryServer: true,
-      verbose: false,
-      silent: true,
-    });
     const hook = {
       beforeSubscribe(request) {
-        expect(request.query.toJSON().keys).toBe('yolo');
-        expect(request.query.toJSON().watch).toBe('yolo');
+        expect(request.query.toJSON().keys).toBe('yolo,baz');
+        expect(request.query.toJSON().watch).toBe('yolo,baz');
       },
     };
     spyOn(hook, 'beforeSubscribe').and.callThrough();
@@ -831,8 +823,8 @@ describe('ParseLiveQuery', function () {
 
     const query = new Parse.Query(TestObject);
     query.equalTo('objectId', object.id);
-    query.select('yolo');
-    query.watch('yolo');
+    query.select('yolo', 'baz');
+    query.watch('yolo', 'baz');
     const subscription = await query.subscribe();
     expect(hook.beforeSubscribe).toHaveBeenCalledTimes(1);
 
@@ -844,11 +836,11 @@ describe('ParseLiveQuery', function () {
       });
     });
     await object.save({ foo: 'bar' });
-    await object.save({ yolo: 'abc' });
+    await object.save({ baz: 'abc' });
     await updated;
     expect(updates.length).toBe(1);
     expect(updates[0].get('foo')).toBeUndefined();
-    expect(updates[0].get('yolo')).toBe('abc');
+    expect(updates[0].get('baz')).toBe('abc');
   });
 
   it('can handle watch beforeSubscribe query', async () => {
@@ -860,6 +852,7 @@ describe('ParseLiveQuery', function () {
 
     const query = new Parse.Query(TestObject);
     query.equalTo('objectId', object.id);
+    query.watch('baz');
     const subscription = await query.subscribe();
 
     const updates = [];
@@ -874,6 +867,39 @@ describe('ParseLiveQuery', function () {
     await updated;
     expect(updates.length).toBe(1);
     expect(updates[0].get('yolo')).toBe('abc');
+  });
+
+  it('keeps a select with no fields when a beforeSubscribe trigger exists', async () => {
+    Parse.Cloud.beforeSubscribe(TestObject, () => {});
+    const object = new TestObject();
+    await object.save();
+
+    const query = new Parse.Query(TestObject);
+    query.equalTo('objectId', object.id);
+    query.select();
+    const subscription = await query.subscribe();
+    const updated = new Promise(resolve => subscription.on('update', resolve));
+    await object.save({ foo: 'bar' });
+    const updatedObject = await updated;
+    expect(updatedObject.id).toBe(object.id);
+    expect(updatedObject.get('foo')).toBeUndefined();
+  });
+
+  it('can handle select with no fields in beforeSubscribe query', async () => {
+    Parse.Cloud.beforeSubscribe(TestObject, request => {
+      request.query.select();
+    });
+    const object = new TestObject();
+    await object.save();
+
+    const query = new Parse.Query(TestObject);
+    query.equalTo('objectId', object.id);
+    const subscription = await query.subscribe();
+    const updated = new Promise(resolve => subscription.on('update', resolve));
+    await object.save({ foo: 'bar' });
+    const updatedObject = await updated;
+    expect(updatedObject.id).toBe(object.id);
+    expect(updatedObject.get('foo')).toBeUndefined();
   });
 
   it('rejects watch on a protected field when a beforeSubscribe trigger exists', async () => {
@@ -903,7 +929,7 @@ describe('ParseLiveQuery', function () {
       }
     );
     const query = new Parse.Query('Test');
-    query.watch('secret');
+    query.watch('public', 'secret');
     await expectAsync(query.subscribe()).toBeRejectedWith(
       new Parse.Error(Parse.Error.OPERATION_FORBIDDEN, 'Permission denied')
     );
