@@ -16,6 +16,7 @@
 // TODO: hide all schema logic inside the database adapter.
 // @flow-disable-next
 const Parse = require('parse/node').Parse;
+import { isDeepStrictEqual } from 'util';
 import { StorageAdapter } from '../Adapters/Storage/StorageAdapter';
 import SchemaCache from '../Adapters/Cache/SchemaCache';
 import DatabaseController from './DatabaseController';
@@ -439,6 +440,35 @@ function validatePointerPermission(fieldName: string, fields: Object, operation:
       `'${fieldName}' is not a valid column for class level pointer permissions ${operation}`
     );
   }
+}
+
+// Returns a copy of the class-level permissions without any reference to the given fields.
+// Lists and operations that become empty are kept, because removing them would widen access:
+// an operation without an entry is public, and an empty `protectedFields` list for an entity
+// takes part in the intersection of all lists that apply to a user.
+function removeFieldsFromCLP(
+  perms: ClassLevelPermissions,
+  fieldNames: Array<string>
+): ClassLevelPermissions {
+  const isKept = fieldName => !fieldNames.includes(fieldName);
+  const newPerms = { ...perms };
+  for (const key of Object.keys(newPerms)) {
+    const value = newPerms[key];
+    if (key === 'readUserFields' || key === 'writeUserFields') {
+      newPerms[key] = value.filter(isKept);
+    } else if (key === 'protectedFields') {
+      newPerms[key] = {};
+      for (const entity of Object.keys(value)) {
+        if (entity.startsWith('userField:') && !isKept(entity.substring('userField:'.length))) {
+          continue;
+        }
+        newPerms[key][entity] = value[entity].filter(isKept);
+      }
+    } else if (Array.isArray(value?.pointerFields)) {
+      newPerms[key] = { ...value, pointerFields: value.pointerFields.filter(isKept) };
+    }
+  }
+  return newPerms;
 }
 
 const joinClassRegex = /^_Join:[A-Za-z0-9_]+:[A-Za-z0-9_]+/;
@@ -1262,18 +1292,28 @@ export default class SchemaController {
         });
 
         const schemaFields = { ...schema.fields };
-        return database.adapter.deleteFields(className, schema, fieldNames).then(() => {
-          return Promise.all(
-            fieldNames.map(fieldName => {
-              const field = schemaFields[fieldName];
-              if (field && field.type === 'Relation') {
-                //For relations, drop the _Join table
-                return database.adapter.deleteClass(`_Join:${fieldName}:${className}`);
-              }
-              return Promise.resolve();
-            })
-          );
-        });
+        const perms = schema.classLevelPermissions;
+        return database.adapter
+          .deleteFields(className, schema, fieldNames)
+          .then(() => {
+            return Promise.all(
+              fieldNames.map(fieldName => {
+                const field = schemaFields[fieldName];
+                if (field && field.type === 'Relation') {
+                  //For relations, drop the _Join table
+                  return database.adapter.deleteClass(`_Join:${fieldName}:${className}`);
+                }
+                return Promise.resolve();
+              })
+            );
+          })
+          .then(() => {
+            // Only after the data is deleted, so that a protected field is never exposed
+            const newPerms = perms && removeFieldsFromCLP(perms, fieldNames);
+            if (!isDeepStrictEqual(perms, newPerms)) {
+              return database.adapter.setClassLevelPermissions(className, newPerms);
+            }
+          });
       })
       .then(() => {
         SchemaCache.clear();

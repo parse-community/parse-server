@@ -1479,6 +1479,100 @@ describe('schemas', () => {
     });
   });
 
+  describe('class-level permissions of deleted fields', () => {
+    const schemaRequest = (method, body) =>
+      request({
+        url: 'http://localhost:8378/1/schemas/Team',
+        method,
+        headers: masterKeyHeaders,
+        json: true,
+        body,
+      }).then(response => response.data);
+    const userPointer = { type: 'Pointer', targetClass: '_User' };
+
+    it('removes deleted fields from the class-level permissions', async () => {
+      await schemaRequest('POST', {
+        fields: {
+          secret: { type: 'String' },
+          other: { type: 'String' },
+          owner: userPointer,
+          editor: userPointer,
+        },
+        classLevelPermissions: {
+          find: { requiresAuthentication: true, pointerFields: ['owner', 'editor'] },
+          get: { '*': true },
+          update: { pointerFields: ['owner'] },
+          readUserFields: ['owner', 'editor'],
+          writeUserFields: ['owner'],
+          protectedFields: {
+            '*': ['secret', 'other'],
+            'role:admin': ['secret'],
+            'userField:owner': ['other'],
+            'userField:editor': ['secret'],
+          },
+        },
+      });
+      await schemaRequest('PUT', {
+        fields: { secret: { __op: 'Delete' }, owner: { __op: 'Delete' } },
+      });
+
+      const { classLevelPermissions } = await schemaRequest('GET');
+      expect(classLevelPermissions.find).toEqual({
+        requiresAuthentication: true,
+        pointerFields: ['editor'],
+      });
+      expect(classLevelPermissions.get).toEqual({ '*': true });
+      expect(classLevelPermissions.update).toEqual({ pointerFields: [] });
+      expect(classLevelPermissions.readUserFields).toEqual(['editor']);
+      expect(classLevelPermissions.writeUserFields).toEqual([]);
+      expect(classLevelPermissions.protectedFields).toEqual({
+        '*': ['other'],
+        'role:admin': [],
+        'userField:editor': [],
+      });
+
+      // The returned permissions can be saved again
+      const updated = await schemaRequest('PUT', {
+        classLevelPermissions: { ...classLevelPermissions, count: { '*': true } },
+      });
+      expect(updated.classLevelPermissions.count).toEqual({ '*': true });
+    });
+
+    it('does not open an operation when its only pointer field is deleted', async () => {
+      const user = await Parse.User.signUp('owner', 'password');
+      await schemaRequest('POST', {
+        fields: { owner: userPointer, editor: userPointer },
+        classLevelPermissions: {
+          find: { pointerFields: ['owner'] },
+          get: {},
+          readUserFields: ['editor'],
+        },
+      });
+      await new Parse.Object('Team').save({ owner: user, editor: user }, { useMasterKey: true });
+      expect((await new Parse.Query('Team').find()).length).toBe(1);
+
+      await schemaRequest('PUT', {
+        fields: { owner: { __op: 'Delete' }, editor: { __op: 'Delete' } },
+      });
+      await expectAsync(new Parse.Query('Team').find()).toBeRejectedWith(
+        jasmine.objectContaining({ code: Parse.Error.OPERATION_FORBIDDEN })
+      );
+    });
+
+    it('does not write the class-level permissions when they do not contain the deleted field', async () => {
+      await schemaRequest('POST', {
+        fields: { secret: { type: 'String' }, other: { type: 'String' } },
+        classLevelPermissions: { protectedFields: { '*': ['secret'] } },
+      });
+      const { adapter } = Config.get('test').database;
+      const before = (await schemaRequest('GET')).classLevelPermissions;
+      spyOn(adapter, 'setClassLevelPermissions').and.callThrough();
+      await schemaRequest('PUT', { fields: { other: { __op: 'Delete' } } });
+      expect(adapter.setClassLevelPermissions).not.toHaveBeenCalled();
+      expect((await schemaRequest('GET')).classLevelPermissions).toEqual(before);
+    });
+  });
+
   it('will not delete any fields if the additions are invalid', done => {
     const obj = hasAllPODobject();
     obj.save().then(() => {
