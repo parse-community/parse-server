@@ -302,4 +302,35 @@ describe('Deprecator', () => {
       })
     );
   });
+
+  it('registers a deprecation entry for allowClientRoleCreation', () => {
+    const Deprecations = require('../lib/Deprecator/Deprecations');
+    const entry = Deprecations.find(d => d.optionKey === 'allowClientRoleCreation');
+    expect(entry).toBeDefined();
+    expect(entry.changeNewDefault).toBe('false');
+    expect(entry.solution).toContain('allowClientRoleCreation');
+  });
+
+  it('logs deprecation for allowClientRoleCreation when not set', async () => {
+    const logSpy = spyOn(Deprecator, '_logOption').and.callFake(() => {});
+
+    await reconfigureServer();
+    expect(logSpy).toHaveBeenCalledWith(
+      jasmine.objectContaining({
+        optionKey: 'allowClientRoleCreation',
+        changeNewDefault: 'false',
+      })
+    );
+  });
+
+  it('does not log deprecation for allowClientRoleCreation when explicitly set', async () => {
+    const logSpy = spyOn(Deprecator, '_logOption').and.callFake(() => {});
+
+    await reconfigureServer({ allowClientRoleCreation: true });
+    expect(logSpy).not.toHaveBeenCalledWith(
+      jasmine.objectContaining({
+        optionKey: 'allowClientRoleCreation',
+      })
+    );
+  });
 });
