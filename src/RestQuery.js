@@ -37,6 +37,7 @@ const Utils = require('./Utils');
  * @param options.runBeforeFind {boolean} Whether to run the beforeFind trigger
  * @param options.context {object} The context object for the query
  * @param options.subqueryDepth {number} The subquery nesting depth of the query
+ * @param options.redirectClassName {string} The class that `redirectClassNameForKey` resolves to, if it is already resolved
  * @returns {Promise<_UnsafeRestQuery>} A promise that is resolved with the _UnsafeRestQuery object
  */
 async function RestQuery({
@@ -50,14 +51,16 @@ async function RestQuery({
   runBeforeFind = true,
   context,
   subqueryDepth = 0,
+  redirectClassName,
 }) {
   if (![RestQuery.Method.find, RestQuery.Method.get].includes(method)) {
     throw new Parse.Error(Parse.Error.INVALID_QUERY, 'bad query type');
   }
   const isGet = method === RestQuery.Method.get;
   enforceRoleSecurity(method, className, auth, config);
-  const result = runBeforeFind
-    ? await triggers.maybeRunQueryTrigger(
+  let result = { restWhere, restOptions, redirectClassName };
+  if (runBeforeFind) {
+    result = await triggers.maybeRunQueryTrigger(
       triggers.Types.beforeFind,
       className,
       restWhere,
@@ -66,10 +69,23 @@ async function RestQuery({
       auth,
       context,
       isGet
-    )
-    : Promise.resolve({ restWhere, restOptions });
+    );
+    // Run beforeFind trigger of the relation target class the query is redirected to
+    const options = result.restOptions || restOptions;
+    if (options.redirectClassNameForKey) {
+      result = await runRedirectQueryTrigger({
+        config,
+        auth,
+        className,
+        restWhere: result.restWhere || restWhere,
+        restOptions: options,
+        context,
+        isGet,
+      });
+    }
+  }
 
-  return new _UnsafeRestQuery(
+  const query = new _UnsafeRestQuery(
     config,
     auth,
     className,
@@ -80,6 +96,58 @@ async function RestQuery({
     isGet,
     subqueryDepth
   );
+  if (result.redirectClassName) {
+    query.redirectClassName = result.redirectClassName;
+  }
+  return query;
+}
+
+/**
+ * Runs the beforeFind trigger of the target class of a relation for a query with
+ * `redirectClassNameForKey`, which queries that class instead of the queried class.
+ * @param options
+ * @param options.config {ParseServerConfiguration} The server configuration
+ * @param options.auth {Auth} The auth object for the request
+ * @param options.className {string} The name of the queried class
+ * @param options.restWhere {object} The where object for the query
+ * @param options.restOptions {object} The options object for the query
+ * @param options.context {object} The context object for the query
+ * @param options.isGet {boolean} Whether the query is a get query
+ * @returns {Promise<object>} The `restWhere`, `restOptions` and `objects` of the trigger, and the `redirectClassName` to redirect the query to
+ */
+async function runRedirectQueryTrigger({
+  config,
+  auth,
+  className,
+  restWhere,
+  restOptions,
+  context,
+  isGet,
+}) {
+  const redirectClassName = await config.database.redirectClassNameForKey(
+    className,
+    restOptions.redirectClassNameForKey
+  );
+  if (redirectClassName === className) {
+    return { restWhere, restOptions, redirectClassName };
+  }
+  enforceRoleSecurity('find', redirectClassName, auth, config);
+  const result = await triggers.maybeRunQueryTrigger(
+    triggers.Types.beforeFind,
+    redirectClassName,
+    restWhere,
+    restOptions,
+    config,
+    auth,
+    context,
+    isGet
+  );
+  return {
+    restWhere: result.restWhere || restWhere,
+    restOptions: result.restOptions || restOptions,
+    objects: result.objects,
+    redirectClassName,
+  };
 }
 
 RestQuery.Method = Object.freeze({
@@ -262,6 +330,7 @@ function _UnsafeRestQuery(
           this.includeAll = true;
           break;
         }
+        this.validateIncludePaths(paths);
         // Load the existing includes (from keys)
         const pathSet = paths.reduce((memo, path) => {
           // Split each paths on . (a.b.c -> [a,b,c])
@@ -476,9 +545,14 @@ _UnsafeRestQuery.prototype.redirectClassNameForKey = function () {
     return Promise.resolve();
   }
 
-  // We need to change the class name based on the schema
-  return this.config.database
-    .redirectClassNameForKey(this.className, this.redirectKey)
+  // We need to change the class name based on the schema, unless the class is
+  // already resolved because its beforeFind trigger ran
+  return Promise.resolve(this.redirectClassName)
+    .then(
+      redirectClassName =>
+        redirectClassName ||
+        this.config.database.redirectClassNameForKey(this.className, this.redirectKey)
+    )
     .then(newClassName => {
       this.className = newClassName;
       this.redirectClassName = newClassName;
@@ -1051,6 +1125,51 @@ _UnsafeRestQuery.prototype.handleIncludeAll = function () {
     });
 };
 
+// Checks the include limits for the paths of the `include` option before they
+// are expanded into all their prefixes, as the cost of the expansion grows with
+// the square of the number of segments of a path.
+_UnsafeRestQuery.prototype.validateIncludePaths = function (paths) {
+  if (this.auth.isMaster || this.auth.isMaintenance) {
+    return;
+  }
+  const rc = this.config.requestComplexity;
+  if (!rc || (rc.includeDepth === -1 && rc.includeCount === -1)) {
+    return;
+  }
+  if (rc.includeDepth !== -1) {
+    const maxDepth = paths.reduce((max, path) => Math.max(max, path.split('.').length), 0);
+    if (maxDepth > rc.includeDepth) {
+      const message = `Include depth of ${maxDepth} exceeds maximum allowed depth of ${rc.includeDepth}`;
+      logger.warn(message);
+      throw new Parse.Error(Parse.Error.INVALID_QUERY, message);
+    }
+  }
+  if (rc.includeCount !== -1) {
+    // Count the distinct paths and their prefixes, which is the number of
+    // paths after the expansion, in a tree of the path segments; stop as soon
+    // as the count exceeds the limit
+    const root = new Map();
+    let count = 0;
+    for (const path of paths) {
+      let node = root;
+      for (const segment of path.split('.')) {
+        let child = node.get(segment);
+        if (!child) {
+          count++;
+          if (count > rc.includeCount) {
+            const message = `Number of include fields (${count}) exceeds maximum allowed (${rc.includeCount})`;
+            logger.warn(message);
+            throw new Parse.Error(Parse.Error.INVALID_QUERY, message);
+          }
+          child = new Map();
+          node.set(segment, child);
+        }
+        node = child;
+      }
+    }
+  }
+};
+
 _UnsafeRestQuery.prototype.validateIncludeComplexity = function () {
   if (this.auth.isMaster || this.auth.isMaintenance) {
     return;
@@ -1451,5 +1570,6 @@ function* findObjectsWithKey(root, key) {
 }
 
 module.exports = RestQuery;
+module.exports.runRedirectQueryTrigger = runRedirectQueryTrigger;
 // For tests
 module.exports._UnsafeRestQuery = _UnsafeRestQuery;
