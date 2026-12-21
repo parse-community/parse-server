@@ -1544,10 +1544,10 @@ export default class SchemaController {
 
   // Checks if a given class is in the schema.
   hasClass(className: string) {
-    if (this.schemaData[className]) {
+    if (Object.hasOwn(this.schemaData, className)) {
       return Promise.resolve(true);
     }
-    return this.reloadData().then(() => !!this.schemaData[className]);
+    return this.reloadData().then(() => Object.hasOwn(this.schemaData, className));
   }
 }
 
