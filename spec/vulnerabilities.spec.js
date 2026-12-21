@@ -21282,4 +21282,209 @@ describe('Vulnerabilities', () => {
       });
     }
   });
+
+  describe('(GHSA-3m65-r3cm-m77q) Role write that is rejected', () => {
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+    };
+    const masterHeaders = { ...headers, 'X-Parse-Master-Key': 'test' };
+    const send = async (method, path, body, requestHeaders = headers) => {
+      try {
+        const response = await request({
+          method,
+          url: `${Parse.serverURL}${path}`,
+          headers: requestHeaders,
+          body,
+          json: true,
+        });
+        return { status: response.status, data: response.data };
+      } catch (error) {
+        return { status: error.status, data: error.data };
+      }
+    };
+    const marker = { stored: true };
+    // Entries in the user and role cache that only a cache clear removes
+    const putMarkers = async () => {
+      const { cacheController } = Config.get(Parse.applicationId);
+      await cacheController.user.put('marker', marker);
+      await cacheController.role.put('marker', marker);
+    };
+    const getMarkers = async () => {
+      const { cacheController } = Config.get(Parse.applicationId);
+      return {
+        user: await cacheController.user.get('marker'),
+        role: await cacheController.role.get('marker'),
+      };
+    };
+    const createRole = async (name, acl) => {
+      const role = new Parse.Role(name, acl);
+      await role.save(null, { useMasterKey: true });
+      return role;
+    };
+    const readOnlyAcl = () => {
+      const acl = new Parse.ACL();
+      acl.setPublicReadAccess(true);
+      return acl;
+    };
+
+    it('does not clear the cache on an update of a role without write access', async () => {
+      const role = await createRole('Readable', readOnlyAcl());
+      await putMarkers();
+      const response = await send('PUT', `/roles/${role.id}`, {});
+      expect(response.status).toBe(404);
+      expect(response.data.code).toBe(Parse.Error.OBJECT_NOT_FOUND);
+      expect(await getMarkers()).toEqual({ user: marker, role: marker });
+    });
+
+    it('does not clear the cache on an update of a role that does not exist', async () => {
+      await putMarkers();
+      const response = await send('PUT', '/roles/doesNotExist', {});
+      expect(response.status).toBe(404);
+      expect(response.data.code).toBe(Parse.Error.OBJECT_NOT_FOUND);
+      expect(await getMarkers()).toEqual({ user: marker, role: marker });
+    });
+
+    it('does not clear the cache or the LiveQuery role cache on an update of a role by a user without write access', async () => {
+      const user = await Parse.User.signUp('user', 'password');
+      const role = await createRole('Readable', readOnlyAcl());
+      await putMarkers();
+      const { liveQueryController } = Config.get(Parse.applicationId);
+      const clearCachedRoles = spyOn(liveQueryController, 'clearCachedRoles').and.callThrough();
+      const response = await send('PUT', `/roles/${role.id}`, {}, {
+        ...headers,
+        'X-Parse-Session-Token': user.getSessionToken(),
+      });
+      expect(response.status).toBe(404);
+      expect(response.data.code).toBe(Parse.Error.OBJECT_NOT_FOUND);
+      expect(await getMarkers()).toEqual({ user: marker, role: marker });
+      expect(clearCachedRoles).not.toHaveBeenCalled();
+    });
+
+    it('does not clear the cache on an update of a role with an unresolved ACL', async () => {
+      const role = await createRole('Readable', readOnlyAcl());
+      await putMarkers();
+      const response = await send('PUT', `/roles/${role.id}`, {
+        ACL: { '*unresolved': { read: true } },
+      });
+      expect(response.data.code).toBe(Parse.Error.INVALID_ACL);
+      expect(await getMarkers()).toEqual({ user: marker, role: marker });
+    });
+
+    it('does not clear the cache on a creation of a role with a name that exists', async () => {
+      // Creates the unique index on the role name
+      await reconfigureServer();
+      await createRole('Readable', readOnlyAcl());
+      await putMarkers();
+      const response = await send('POST', '/roles', {
+        name: 'Readable',
+        ACL: { '*': { read: true } },
+      });
+      expect(response.data.code).toBe(Parse.Error.DUPLICATE_VALUE);
+      expect(await getMarkers()).toEqual({ user: marker, role: marker });
+    });
+
+    it('does not clear the cache on an update of a role that the class-level permissions do not allow', async () => {
+      const role = await createRole('Readable', readOnlyAcl());
+      await send(
+        'PUT',
+        '/schemas/_Role',
+        {
+          classLevelPermissions: {
+            find: { '*': true },
+            get: { '*': true },
+            count: { '*': true },
+            create: {},
+            update: {},
+            delete: {},
+            addField: {},
+            protectedFields: { '*': [] },
+          },
+        },
+        masterHeaders
+      );
+      await putMarkers();
+      const response = await send('PUT', `/roles/${role.id}`, {});
+      expect(response.data.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
+      expect(await getMarkers()).toEqual({ user: marker, role: marker });
+    });
+
+    it('does not clear the cache on updates of roles without write access in a batch request', async () => {
+      const role = await createRole('Readable', readOnlyAcl());
+      await putMarkers();
+      const response = await send('POST', '/batch', {
+        requests: [
+          { method: 'PUT', path: `/1/classes/_Role/${role.id}`, body: {} },
+          { method: 'PUT', path: '/1/roles/doesNotExist', body: {} },
+        ],
+      });
+      expect(response.status).toBe(200);
+      expect(response.data.map(result => result.error?.code)).toEqual([
+        Parse.Error.OBJECT_NOT_FOUND,
+        Parse.Error.OBJECT_NOT_FOUND,
+      ]);
+      expect(await getMarkers()).toEqual({ user: marker, role: marker });
+    });
+
+    it('clears the role cache and the LiveQuery role cache after an update of a role by a user with write access', async () => {
+      const user = await Parse.User.signUp('user', 'password');
+      const acl = readOnlyAcl();
+      acl.setWriteAccess(user, true);
+      const role = await createRole('Writable', acl);
+      await putMarkers();
+      const { liveQueryController } = Config.get(Parse.applicationId);
+      const clearCachedRoles = spyOn(liveQueryController, 'clearCachedRoles').and.callThrough();
+      const response = await send('PUT', `/roles/${role.id}`, {}, {
+        ...headers,
+        'X-Parse-Session-Token': user.getSessionToken(),
+      });
+      expect(response.status).toBe(200);
+      expect((await getMarkers()).role).toBeNull();
+      expect(clearCachedRoles).toHaveBeenCalledTimes(1);
+      expect(clearCachedRoles.calls.mostRecent().args[0].id).toBe(user.id);
+    });
+
+    it('clears the role cache after a creation of a role', async () => {
+      await putMarkers();
+      const response = await send(
+        'POST',
+        '/roles',
+        { name: 'Created', ACL: { '*': { read: true } } },
+        masterHeaders
+      );
+      expect(response.status).toBe(201);
+      expect((await getMarkers()).role).toBeNull();
+    });
+
+    it('applies a removal of a user from a role to the next request of the user', async () => {
+      const user = await Parse.User.signUp('member', 'password');
+      const role = new Parse.Role('Reader', new Parse.ACL());
+      role.getUsers().add(user);
+      await role.save(null, { useMasterKey: true });
+      const acl = new Parse.ACL();
+      acl.setRoleReadAccess('Reader', true);
+      const object = new Parse.Object('Secret');
+      object.setACL(acl);
+      await object.save(null, { useMasterKey: true });
+      const sessionHeaders = { ...headers, 'X-Parse-Session-Token': user.getSessionToken() };
+      const before = await send('GET', `/classes/Secret/${object.id}`, undefined, sessionHeaders);
+      expect(before.status).toBe(200);
+      const removal = await send(
+        'PUT',
+        `/roles/${role.id}`,
+        {
+          users: {
+            __op: 'RemoveRelation',
+            objects: [{ __type: 'Pointer', className: '_User', objectId: user.id }],
+          },
+        },
+        masterHeaders
+      );
+      expect(removal.status).toBe(200);
+      const after = await send('GET', `/classes/Secret/${object.id}`, undefined, sessionHeaders);
+      expect(after.status).toBe(404);
+      expect(after.data.code).toBe(Parse.Error.OBJECT_NOT_FOUND);
+    });
+  });
 });
