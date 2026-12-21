@@ -1,3 +1,52 @@
+# [9.13.0-alpha.1](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.17...9.13.0-alpha.1) (2026-12-21)
+
+
+### Features
+
+* Add option `allowClientRoleCreation` to disallow role creation by clients ([#11005](https://github.com/parse-community/parse-server/issues/11005)) ([c9daf48](https://github.com/parse-community/parse-server/commit/c9daf48b4bf2457970d85830be65734bd9ef73d1))
+
+## [9.12.1-alpha.17](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.16...9.12.1-alpha.17) (2026-12-20)
+
+
+### Bug Fixes
+
+* Array operation with many values can block the event loop ([GHSA-qpq8-9589-f9p9](https://github.com/parse-community/parse-server/security/advisories/GHSA-qpq8-9589-f9p9)) ([#11003](https://github.com/parse-community/parse-server/issues/11003)) ([3b5ce2d](https://github.com/parse-community/parse-server/commit/3b5ce2d3057fd72938d7f3338137a2dbf3563dc5))
+
+## [9.12.1-alpha.16](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.15...9.12.1-alpha.16) (2026-12-19)
+
+
+### Bug Fixes
+
+* LiveQuery request with a long list of keys or watched fields can block the event loop ([GHSA-3w8h-vhjc-mhmp](https://github.com/parse-community/parse-server/security/advisories/GHSA-3w8h-vhjc-mhmp)) ([#11001](https://github.com/parse-community/parse-server/issues/11001)) ([b419cce](https://github.com/parse-community/parse-server/commit/b419cce6bfa127ebc0ba8f18339ba141306ad4d4))
+
+## [9.12.1-alpha.15](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.14...9.12.1-alpha.15) (2026-12-19)
+
+
+### Bug Fixes
+
+* Query with a long include path can exhaust server memory despite include limits ([GHSA-m8qm-5xh3-wcq9](https://github.com/parse-community/parse-server/security/advisories/GHSA-m8qm-5xh3-wcq9)) ([#10998](https://github.com/parse-community/parse-server/issues/10998)) ([0a61cbf](https://github.com/parse-community/parse-server/commit/0a61cbfd6f7e591df723be6a282355746ee940ff))
+
+## [9.12.1-alpha.14](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.13...9.12.1-alpha.14) (2026-12-18)
+
+
+### Bug Fixes
+
+* Redirected relation query bypasses the `beforeFind` trigger of the target class ([GHSA-chrg-65rv-q3r7](https://github.com/parse-community/parse-server/security/advisories/GHSA-chrg-65rv-q3r7)) ([#10996](https://github.com/parse-community/parse-server/issues/10996)) ([86b7c14](https://github.com/parse-community/parse-server/commit/86b7c14d80978a1816fb65f46b3b3c349be98428))
+
+## [9.12.1-alpha.13](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.12...9.12.1-alpha.13) (2026-12-17)
+
+
+### Bug Fixes
+
+* Object delete is not rejected for a class that is not in the schema ([GHSA-g567-wqph-3jpg](https://github.com/parse-community/parse-server/security/advisories/GHSA-g567-wqph-3jpg)) ([#10993](https://github.com/parse-community/parse-server/issues/10993)) ([a5341c5](https://github.com/parse-community/parse-server/commit/a5341c5c4e43427e8b7602f16d5c4cfd9c54ff2e))
+
+## [9.12.1-alpha.12](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.11...9.12.1-alpha.12) (2026-12-17)
+
+
+### Bug Fixes
+
+* LiveQuery discloses object data to a subscriber across a pointer permission read-access change ([GHSA-ghfx-wcrf-mr56](https://github.com/parse-community/parse-server/security/advisories/GHSA-ghfx-wcrf-mr56)) ([#10992](https://github.com/parse-community/parse-server/issues/10992)) ([c2f69b5](https://github.com/parse-community/parse-server/commit/c2f69b57896bf6d1684a35413ebe831f59881c44))
+
 ## [9.12.1-alpha.11](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.10...9.12.1-alpha.11) (2026-12-17)
 
 

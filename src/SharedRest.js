@@ -11,7 +11,7 @@ const classesWithMasterOnlyAccess = [
 const { createSanitizedError } = require('./Error');
 const SchemaController = require('./Controllers/SchemaController');
 
-// Disallowing access to the _Role collection except by master key
+// Rejects operations on internal and system classes that the auth of the request does not allow
 function enforceRoleSecurity(method, className, auth, config) {
   if (className === '_Installation' && !auth.isMaster && !auth.isMaintenance) {
     if (method === 'delete' || method === 'find') {
@@ -21,6 +21,21 @@ function enforceRoleSecurity(method, className, auth, config) {
         config
       );
     }
+  }
+
+  // Roles can only be created with the master key or maintenance key unless clients may create roles
+  if (
+    className === '_Role' &&
+    method === 'create' &&
+    config.allowClientRoleCreation === false &&
+    !auth.isMaster &&
+    !auth.isMaintenance
+  ) {
+    throw createSanitizedError(
+      Parse.Error.OPERATION_FORBIDDEN,
+      `Clients aren't allowed to perform the ${method} operation on the ${className} collection.`,
+      config
+    );
   }
 
   //all volatileClasses are masterKey only

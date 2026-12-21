@@ -197,6 +197,10 @@ export interface ParseServerOptions {
   :ENV: PARSE_SERVER_ALLOW_CLIENT_CLASS_CREATION
   :DEFAULT: false */
   allowClientClassCreation: ?boolean;
+  /* Whether clients can create roles. If `true` (default), the class-level permissions of the `_Role` class decide who can create a role; by default, anyone can. If `false`, roles can only be created with the master key or maintenance key, for example in Cloud Code with `useMasterKey: true`. Permissions are granted to a role by its name, so a client that creates a role with a name that a class-level permission or ACL references, but that no existing role has, receives the permissions granted to that name. If clients may create roles, restrict the `create` class-level permission of the `_Role` class, for example to an administrator role. Defaults to `true`.
+  :ENV: PARSE_SERVER_ALLOW_CLIENT_ROLE_CREATION
+  :DEFAULT: true */
+  allowClientRoleCreation: ?boolean;
   /* Enable (or disable) custom objectId
   :ENV: PARSE_SERVER_ALLOW_CUSTOM_OBJECT_ID
   :DEFAULT: false */
@@ -327,7 +331,7 @@ export interface ParseServerOptions {
   /* Enables the default express error handler for all errors
   :DEFAULT: false */
   enableExpressErrorHandler: ?boolean;
-  /* Deprecated. Enables the legacy product purchase API including the `_Product` class and the `/validate_purchase` endpoint. This is an undocumented, unmaintained legacy feature inherited from the original Parse platform that may not function as expected. We strongly advise against using it. It will be removed in a future major version.
+  /* Deprecated. Enables the `/validate_purchase` endpoint of the legacy product purchase API. If the App Store reports a submitted receipt as valid, the endpoint returns the `download` file of the `_Product` object with the requested `productIdentifier`. It does not verify that the receipt belongs to the app or contains a purchase of that product, so it does not restrict product files to buyers. The endpoint reads the `_Product` object with the permissions of the caller, so class-level permissions and ACLs apply to it as to any other query. They do not govern a request for the file URL itself. Setting this option to `false` only removes the endpoint. This is an unmaintained legacy feature inherited from the original Parse platform that may not function as expected. We strongly advise against using it. It will be removed in a future major version.
   :ENV: PARSE_SERVER_ENABLE_PRODUCT_PURCHASE_LEGACY_API
   :DEFAULT: true */
   enableProductPurchaseLegacyApi: ?boolean;
