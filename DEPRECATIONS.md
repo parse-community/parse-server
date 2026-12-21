@@ -30,7 +30,7 @@ The following is a list of deprecations, according to the [Deprecation Policy](h
 | DEPPS24 | Config option `installation.duplicateDeviceTokenActionEnforceAuth` defaults to `true`         | [#10451](https://github.com/parse-community/parse-server/pull/10451)   | 9.9.0 (2026)                    | 10.0.0 (2027)                   | deprecated            | -     |
 | DEPPS25 | Config option `enableLiveQueryClassLevelPermissionRoles` defaults to `true`                   | [#10675](https://github.com/parse-community/parse-server/pull/10675)   | 9.11.0 (2026)                   | 10.0.0 (2027)                   | deprecated            | -     |
 | DEPPS26 | Config option `requestComplexity.allowTextSearch` defaults to `false`                         |                                                                        | 9.12.1 (2026)                   | 10.0.0 (2027)                   | deprecated            | -     |
-| DEPPS27 | Config option `allowClientRoleCreation` defaults to `false`                                   |                                                                        | 9.13.0 (2026)                   | 10.0.0 (2027)                   | deprecated            | -     |
+| DEPPS27 | Config option `allowClientRoleCreation` defaults to `false`                                   | [#11005](https://github.com/parse-community/parse-server/pull/11005)   | 9.13.0 (2026)                   | 10.0.0 (2027)                   | deprecated            | -     |
 
 [i_deprecation]: ## "The version and date of the deprecation."
 [i_change]: ## "The version and date of the planned change."
