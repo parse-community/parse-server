@@ -1,6 +1,6 @@
 {
   "name": "parse-server",
-  "version": "9.12.1-alpha.17",
+  "version": "9.13.0-alpha.1",
   "description": "An express module providing a Parse-compatible API server",
   "main": "lib/index.js",
   "repository": {
