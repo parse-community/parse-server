@@ -1,7 +1,8 @@
 'use strict';
 
-// Roles are not accessible without the master key, so they are not intended
-// for use by clients.  We can manually test them using the master key.
+// Clients can create and modify roles as the class-level permissions of the _Role class and the
+// ACL of each role allow; the option `allowClientRoleCreation` can restrict role creation to the
+// master key and maintenance key.
 const RestQuery = require('../lib/RestQuery');
 const Auth = require('../lib/Auth').Auth;
 const Config = require('../lib/Config');
@@ -735,9 +736,9 @@ describe('Parse Role testing', () => {
     expect(fetchedRole.get('name')).toBe('ModifiedName');
   });
 
-  describe('role name reuse after deletion with restricted _Role class-level permissions', () => {
-    // Deleting a role keeps its `role:<name>` keys in ACLs and CLPs; the `_Role`
-    // class-level permissions decide who may create or rename a role to that name.
+  describe('role name referenced by an ACL or CLP with restricted _Role class-level permissions', () => {
+    // A `role:<name>` key in an ACL or CLP can name a role that was deleted or not created yet;
+    // the `_Role` class-level permissions decide who may create or rename a role to that name.
     const headers = {
       'Content-Type': 'application/json',
       'X-Parse-Application-Id': 'test',
@@ -867,6 +868,36 @@ describe('Parse Role testing', () => {
       expect(stored.get('secret')).toBe('stored');
     });
 
+    it('rejects creating a role with a name that a class CLP references before the role exists', async () => {
+      // The _Role class exists from server start, so its class-level permissions can be set
+      // before any role exists.
+      await reconfigureServer({ allowClientRoleCreation: true });
+      await setClassLevelPermissions('_Role', restrictedRoleClp);
+      const object = new Parse.Object('Vault');
+      object.set('secret', 'stored');
+      await object.save(null, { useMasterKey: true });
+      await setClassLevelPermissions('Vault', {
+        find: { 'role:Priv': true },
+        get: { 'role:Priv': true },
+        create: {},
+        update: {},
+        delete: {},
+        addField: {},
+      });
+
+      const before = await send('GET', '/classes/Vault', sessionHeaders);
+      expect(before.status).toBe(400);
+      expect(before.data.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
+      const create = await send('POST', '/roles', sessionHeaders, roleBody('Priv'));
+      expect(create.status).toBe(400);
+      expect(create.data.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
+      const after = await send('GET', '/classes/Vault', sessionHeaders);
+      expect(after.status).toBe(400);
+      expect(after.data.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
+      const roles = await new Parse.Query(Parse.Role).find({ useMasterKey: true });
+      expect(roles.length).toBe(0);
+    });
+
     it('rejects creating a role with the name of a deleted role referenced by the _User CLP', async () => {
       const role = await createRole('Priv');
       await setClassLevelPermissions('_User', {
@@ -915,6 +946,184 @@ describe('Parse Role testing', () => {
       expect(create.status).toBe(201);
       expect(create.data.objectId).toBeDefined();
       expect(create.data.objectId).not.toBe(role.id);
+    });
+  });
+
+  describe('allowClientRoleCreation', () => {
+    // The class `RoleDoc` grants read access to the role `FinanceTeam`, which the app has not
+    // created; permissions are granted to a role by its name.
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+    };
+    const masterHeaders = { ...headers, 'X-Parse-Master-Key': 'test' };
+    const maintenanceHeaders = { ...headers, 'X-Parse-Maintenance-Key': 'testing' };
+    let user;
+    let sessionHeaders;
+
+    const send = async (method, path, requestHeaders, body) => {
+      try {
+        const response = await request({
+          method,
+          url: `${Parse.serverURL}${path}`,
+          headers: requestHeaders,
+          body,
+          json: true,
+        });
+        return { status: response.status, data: response.data };
+      } catch (error) {
+        return { status: error.status, data: error.data };
+      }
+    };
+    const setClassLevelPermissions = (className, classLevelPermissions) =>
+      request({
+        method: 'PUT',
+        url: `${Parse.serverURL}/schemas/${className}`,
+        headers: masterHeaders,
+        body: { classLevelPermissions },
+        json: true,
+      });
+    const signUp = async () => {
+      user = await Parse.User.signUp('member', 'password');
+      sessionHeaders = { ...headers, 'X-Parse-Session-Token': user.getSessionToken() };
+    };
+    const createRoleDoc = async () => {
+      const object = new Parse.Object('RoleDoc');
+      object.set('note', 'stored');
+      await object.save(null, { useMasterKey: true });
+      await setClassLevelPermissions('RoleDoc', {
+        find: { 'role:FinanceTeam': true },
+        get: { 'role:FinanceTeam': true },
+        create: {},
+        update: {},
+        delete: {},
+        addField: {},
+      });
+    };
+    const roleBody = name => ({
+      name,
+      ACL: { '*': { read: true } },
+      users: {
+        __op: 'AddRelation',
+        objects: [{ __type: 'Pointer', className: '_User', objectId: user.id }],
+      },
+    });
+    const expectForbidden = response => {
+      expect(response.status).toBe(400);
+      expect(response.data.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
+    };
+    const getRoleNames = async () => {
+      const roles = await new Parse.Query(Parse.Role).find({ useMasterKey: true });
+      return roles.map(role => role.get('name')).sort();
+    };
+
+    it('rejects creating a role without the master key when set to false', async () => {
+      await reconfigureServer({ allowClientRoleCreation: false });
+      await signUp();
+      await createRoleDoc();
+
+      expectForbidden(await send('GET', '/classes/RoleDoc', sessionHeaders));
+      expectForbidden(await send('POST', '/roles', sessionHeaders, roleBody('FinanceTeam')));
+      expectForbidden(await send('POST', '/classes/_Role', sessionHeaders, roleBody('FinanceTeam')));
+      expectForbidden(await send('POST', '/roles', headers, { name: 'FinanceTeam', ACL: {} }));
+      expectForbidden(await send('GET', '/classes/RoleDoc', sessionHeaders));
+      expect(await getRoleNames()).toEqual([]);
+
+      // A role created with the master key grants the class-level permission to its members.
+      const role = new Parse.Role('FinanceTeam', new Parse.ACL());
+      role.getUsers().add(user);
+      await role.save(null, { useMasterKey: true });
+      const find = await send('GET', '/classes/RoleDoc', sessionHeaders);
+      expect(find.status).toBe(200);
+      expect(find.data.results.map(result => result.note)).toEqual(['stored']);
+    });
+
+    it('rejects creating a role without the master key in a batch request when set to false', async () => {
+      await reconfigureServer({ allowClientRoleCreation: false });
+      await signUp();
+
+      const batch = await send('POST', '/batch', sessionHeaders, {
+        requests: [{ method: 'POST', path: '/1/roles', body: roleBody('FinanceTeam') }],
+      });
+      expect(batch.status).toBe(200);
+      expect(batch.data[0].error.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
+      expect(await getRoleNames()).toEqual([]);
+    });
+
+    it('rejects creating a role in Cloud Code without the master key when set to false', async () => {
+      await reconfigureServer({ allowClientRoleCreation: false });
+      Parse.Cloud.define('createRole', async req => {
+        const role = new Parse.Role('FinanceTeam', new Parse.ACL());
+        role.getUsers().add(req.user);
+        await role.save(null, { sessionToken: req.user.getSessionToken() });
+      });
+      Parse.Cloud.define('createRoleWithMasterKey', async req => {
+        const role = new Parse.Role('FinanceTeam', new Parse.ACL());
+        role.getUsers().add(req.user);
+        await role.save(null, { useMasterKey: true });
+      });
+      await signUp();
+
+      await expectAsync(Parse.Cloud.run('createRole')).toBeRejectedWith(
+        jasmine.objectContaining({ code: Parse.Error.OPERATION_FORBIDDEN })
+      );
+      expect(await getRoleNames()).toEqual([]);
+      await Parse.Cloud.run('createRoleWithMasterKey');
+      expect(await getRoleNames()).toEqual(['FinanceTeam']);
+    });
+
+    it('allows creating a role with the master key or maintenance key when set to false', async () => {
+      await reconfigureServer({ allowClientRoleCreation: false });
+
+      const master = await send('POST', '/roles', masterHeaders, { name: 'FinanceTeam', ACL: {} });
+      expect(master.status).toBe(201);
+      const maintenance = await send('POST', '/roles', maintenanceHeaders, {
+        name: 'Moderators',
+        ACL: {},
+      });
+      expect(maintenance.status).toBe(201);
+      expect(await getRoleNames()).toEqual(['FinanceTeam', 'Moderators']);
+    });
+
+    it('allows a user with access to a role to read, update and delete it when set to false', async () => {
+      await reconfigureServer({ allowClientRoleCreation: false });
+      await signUp();
+      const role = new Parse.Role('Moderators', new Parse.ACL(user));
+      await role.save(null, { useMasterKey: true });
+
+      const find = await send('GET', '/roles', sessionHeaders);
+      expect(find.status).toBe(200);
+      expect(find.data.results.map(result => result.objectId)).toEqual([role.id]);
+      const get = await send('GET', `/roles/${role.id}`, sessionHeaders);
+      expect(get.status).toBe(200);
+      expect(get.data.name).toBe('Moderators');
+      const update = await send('PUT', `/roles/${role.id}`, sessionHeaders, {
+        users: {
+          __op: 'AddRelation',
+          objects: [{ __type: 'Pointer', className: '_User', objectId: user.id }],
+        },
+      });
+      expect(update.status).toBe(200);
+      const members = await role.getUsers().query().find({ useMasterKey: true });
+      expect(members.map(member => member.id)).toEqual([user.id]);
+      const del = await send('DELETE', `/roles/${role.id}`, sessionHeaders);
+      expect(del.status).toBe(200);
+      expect(await getRoleNames()).toEqual([]);
+    });
+
+    it('allows creating a role without the master key by default', async () => {
+      await signUp();
+
+      const create = await send('POST', '/roles', sessionHeaders, roleBody('FinanceTeam'));
+      expect(create.status).toBe(201);
+      expect(await getRoleNames()).toEqual(['FinanceTeam']);
+    });
+
+    it('rejects a value that is not a boolean', async () => {
+      await expectAsync(reconfigureServer({ allowClientRoleCreation: 'false' })).toBeRejectedWith(
+        'Parse Server option allowClientRoleCreation must be a boolean.'
+      );
     });
   });
 });

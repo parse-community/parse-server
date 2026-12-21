@@ -128,4 +128,9 @@ module.exports = [
     changeNewDefault: 'true',
     solution: "Set 'enableLiveQueryClassLevelPermissionRoles' to 'true' to include the subscriber's roles when LiveQuery evaluates Class Level Permissions, so that a CLP granting 'find' or 'get' to 'role:<RoleName>' applies to LiveQuery subscriptions the same way it applies to the equivalent REST query. Set to 'false' to keep the current behavior where such a subscription is rejected even for members of that role.",
   },
+  {
+    optionKey: 'allowClientRoleCreation',
+    changeNewDefault: 'false',
+    solution: "Set 'allowClientRoleCreation' to 'false' to allow creating roles only with the master key or maintenance key. Set to 'true' to keep the current behavior where the class-level permissions of the _Role class decide whether a client can create a role; in that case, restrict the 'create' class-level permission of the _Role class.",
+  },
 ];
