@@ -71,21 +71,32 @@ export class FilesController extends AdaptableController {
    * Object may be a single object or list of REST-format objects.
    */
   async expandFilesInObject(config, object) {
-    if (Array.isArray(object)) {
-      const promises = object.map(obj => this.expandFilesInObject(config, obj));
-      await Promise.all(promises);
+    // Collect the file references synchronously, so that values which are not
+    // files don't cost a promise each; only the expansion itself is async.
+    const files = new Set();
+    const collect = value => {
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          collect(item);
+        }
+        return;
+      }
+      if (!value || typeof value !== 'object') {
+        return;
+      }
+      if (value['__type'] === 'File') {
+        files.add(value);
+        return;
+      }
+      for (const key in value) {
+        collect(value[key]);
+      }
+    };
+    collect(object);
+    if (files.size === 0) {
       return;
     }
-    if (!object || typeof object !== 'object') {
-      return;
-    }
-    if (object['__type'] === 'File') {
-      await this.expandFile(config, object);
-      return;
-    }
-    for (const key in object) {
-      await this.expandFilesInObject(config, object[key]);
-    }
+    await Promise.all(Array.from(files, file => this.expandFile(config, file)));
   }
 
   async expandFile(config, fileObject) {
