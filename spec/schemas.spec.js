@@ -1559,6 +1559,93 @@ describe('schemas', () => {
       );
     });
 
+    for (const [name, classLevelPermissions] of [
+      [
+        'pointerFields',
+        {
+          find: { requiresAuthentication: true, pointerFields: ['owner'], 'role:admin': true },
+          get: { requiresAuthentication: true, pointerFields: ['owner'] },
+          update: { requiresAuthentication: true, pointerFields: ['owner'] },
+        },
+      ],
+      [
+        'readUserFields and writeUserFields',
+        {
+          find: { requiresAuthentication: true, 'role:admin': true },
+          get: { requiresAuthentication: true },
+          update: { requiresAuthentication: true },
+          readUserFields: ['owner'],
+          writeUserFields: ['owner'],
+        },
+      ],
+    ]) {
+      it(`does not open an authenticated operation when the last field of ${name} is deleted`, async () => {
+        const owner = await Parse.User.signUp('owner', 'password');
+        await schemaRequest('POST', {
+          fields: { owner: userPointer, name: { type: 'String' } },
+          classLevelPermissions: {
+            ...classLevelPermissions,
+            create: { requiresAuthentication: true },
+            count: { requiresAuthentication: true, pointerFields: ['owner'], '*': true },
+          },
+        });
+        const team = await new Parse.Object('Team').save({ owner }, { useMasterKey: true });
+        const admin = await Parse.User.signUp('admin', 'password');
+        const role = new Parse.Role('admin', new Parse.ACL());
+        role.getUsers().add(admin);
+        await role.save(null, { useMasterKey: true });
+        await Parse.User.signUp('other', 'password');
+        expect((await new Parse.Query('Team').find()).length).toBe(0);
+
+        await schemaRequest('PUT', { fields: { owner: { __op: 'Delete' } } });
+        const forbidden = jasmine.objectContaining({ code: Parse.Error.OPERATION_FORBIDDEN });
+        await expectAsync(new Parse.Query('Team').find()).toBeRejectedWith(forbidden);
+        await expectAsync(new Parse.Query('Team').get(team.id)).toBeRejectedWith(forbidden);
+        await expectAsync(
+          new Parse.Object('Team', { id: team.id }).save({ name: 'x' })
+        ).toBeRejectedWith(forbidden);
+
+        // Grants that did not depend on the field are kept
+        expect(await new Parse.Query('Team').count()).toBe(1);
+        await new Parse.Object('Team').save({ name: 'new' });
+        await Parse.User.logIn('admin', 'password');
+        expect((await new Parse.Query('Team').find()).length).toBe(2);
+      });
+    }
+
+    it('keeps a permission change that is saved while the field data is deleted', async () => {
+      await schemaRequest('POST', {
+        fields: { secret: { type: 'String' }, other: { type: 'String' } },
+        classLevelPermissions: { protectedFields: { '*': ['secret'] }, find: { '*': true } },
+      });
+      const { adapter } = Config.get('test').database;
+      const deleteFields = adapter.deleteFields.bind(adapter);
+      spyOn(adapter, 'deleteFields').and.callFake(async (className, schema, fieldNames) => {
+        await deleteFields(className, schema, fieldNames);
+        await adapter.setClassLevelPermissions(className, {
+          ...schema.classLevelPermissions,
+          find: {},
+        });
+      });
+      await schemaRequest('PUT', { fields: { secret: { __op: 'Delete' } } });
+      const { classLevelPermissions } = await schemaRequest('GET');
+      expect(classLevelPermissions.find).toEqual({});
+      expect(classLevelPermissions.protectedFields).toEqual({ '*': [] });
+    });
+
+    it('does not keep the deleted field in the schema cache when saving the permissions fails', async () => {
+      await schemaRequest('POST', {
+        fields: { secret: { type: 'String' } },
+        classLevelPermissions: { protectedFields: { '*': ['secret'] } },
+      });
+      const { database } = Config.get('test');
+      const schema = await database.loadSchema();
+      spyOn(database.adapter, 'setClassLevelPermissions').and.rejectWith(new Error('failed'));
+      await expectAsync(schema.deleteFields(['secret'], 'Team', database)).toBeRejected();
+      const { schemaData } = await database.loadSchema();
+      expect(schemaData.Team.fields.secret).toBeUndefined();
+    });
+
     it('does not write the class-level permissions when they do not contain the deleted field', async () => {
       await schemaRequest('POST', {
         fields: { secret: { type: 'String' }, other: { type: 'String' } },

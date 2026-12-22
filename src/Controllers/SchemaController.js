@@ -442,10 +442,21 @@ function validatePointerPermission(fieldName: string, fields: Object, operation:
   }
 }
 
+// Whether an operation is restricted to the users in a field, by itself or by its group
+function hasPointerFields(perms: ClassLevelPermissions, operation: string): boolean {
+  const groupKey = ['get', 'find', 'count'].includes(operation)
+    ? 'readUserFields'
+    : 'writeUserFields';
+  return perms[operation]?.pointerFields?.length > 0 || perms[groupKey]?.length > 0;
+}
+
 // Returns a copy of the class-level permissions without any reference to the given fields.
 // Lists and operations that become empty are kept, because removing them would widen access:
 // an operation without an entry is public, and an empty `protectedFields` list for an entity
 // takes part in the intersection of all lists that apply to a user.
+// For the same reason `requiresAuthentication` is removed from an operation that loses its last
+// pointer field. Together they grant access to the users in the field, but without a field
+// `requiresAuthentication` alone grants access to every authenticated user.
 function removeFieldsFromCLP(
   perms: ClassLevelPermissions,
   fieldNames: Array<string>
@@ -466,6 +477,18 @@ function removeFieldsFromCLP(
       }
     } else if (Array.isArray(value?.pointerFields)) {
       newPerms[key] = { ...value, pointerFields: value.pointerFields.filter(isKept) };
+    }
+  }
+
+  // Pointer fields do not apply to `create`
+  for (const operation of ['get', 'find', 'count', 'update', 'delete', 'addField']) {
+    if (
+      newPerms[operation]?.requiresAuthentication &&
+      hasPointerFields(perms, operation) &&
+      !hasPointerFields(newPerms, operation)
+    ) {
+      newPerms[operation] = { ...newPerms[operation] };
+      delete newPerms[operation].requiresAuthentication;
     }
   }
   return newPerms;
@@ -1292,7 +1315,6 @@ export default class SchemaController {
         });
 
         const schemaFields = { ...schema.fields };
-        const perms = schema.classLevelPermissions;
         return database.adapter
           .deleteFields(className, schema, fieldNames)
           .then(() => {
@@ -1308,15 +1330,20 @@ export default class SchemaController {
             );
           })
           .then(() => {
+            // Deleting the data can take a while, so load the permissions again to not
+            // overwrite a change that was saved in the meantime
+            return this.getOneSchema(className, false, { clearCache: true });
+          })
+          .then(({ classLevelPermissions: perms }) => {
             // Only after the data is deleted, so that a protected field is never exposed
             const newPerms = perms && removeFieldsFromCLP(perms, fieldNames);
             if (!isDeepStrictEqual(perms, newPerms)) {
               return database.adapter.setClassLevelPermissions(className, newPerms);
             }
+          })
+          .finally(() => {
+            SchemaCache.clear();
           });
-      })
-      .then(() => {
-        SchemaCache.clear();
       });
   }
 
