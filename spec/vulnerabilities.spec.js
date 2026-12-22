@@ -21612,4 +21612,98 @@ describe('Vulnerabilities', () => {
       }
     });
   });
+
+  describe('(GHSA-wf5f-gj9p-3m4h) Relation query of an object whose class has a beforeFind trigger', () => {
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+    };
+    const notAllowed = {
+      code: Parse.Error.INVALID_QUERY,
+      error: '$relatedTo operator is not allowed',
+    };
+    let member;
+    let team;
+
+    const find = (className, where, extraHeaders = {}) =>
+      request({
+        url: `http://localhost:8378/1/classes/${className}`,
+        headers: { ...headers, ...extraHeaders },
+        qs: { where: JSON.stringify(where) },
+      }).then(
+        response => response.data,
+        error => error.data
+      );
+    const relatedTo = () => ({
+      $relatedTo: {
+        object: { __type: 'Pointer', className: 'Team', objectId: team.id },
+        key: 'members',
+      },
+    });
+
+    beforeEach(async () => {
+      await reconfigureServer({ requestComplexity: { allowRelatedTo: false } });
+      member = new Parse.Object('Member', { name: 'member' });
+      const other = new Parse.Object('Member', { name: 'other' });
+      await Parse.Object.saveAll([member, other]);
+      team = new Parse.Object('Team', { name: 'team' });
+      team.relation('members').add(member);
+      await team.save();
+      await new Parse.Object('Badge', { name: 'badge', member }).save();
+      // Clients cannot read the object that has the relation
+      Parse.Cloud.beforeFind('Team', () => {}, { requireMaster: true });
+    });
+
+    it('rejects a relation query without the master key when relation queries are not allowed', async () => {
+      expect((await find('Team', {})).code).toBe(Parse.Error.VALIDATION_ERROR);
+      const wheres = {
+        relation: relatedTo(),
+        'relation and object ID': { ...relatedTo(), objectId: member.id },
+        $or: { $or: [relatedTo(), { name: 'none' }] },
+        $and: { $and: [relatedTo()] },
+        $nor: { $nor: [relatedTo()] },
+      };
+      for (const [context, where] of Object.entries(wheres)) {
+        expect(await find('Member', where))
+          .withContext(context)
+          .toEqual(notAllowed);
+      }
+    });
+
+    it('rejects a relation query in a subquery without the master key when relation queries are not allowed', async () => {
+      const query = { className: 'Member', where: relatedTo() };
+      const wheres = {
+        $inQuery: { member: { $inQuery: query } },
+        $notInQuery: { member: { $notInQuery: query } },
+        $select: { name: { $select: { query, key: 'name' } } },
+        $dontSelect: { name: { $dontSelect: { query, key: 'name' } } },
+      };
+      for (const [context, where] of Object.entries(wheres)) {
+        expect(await find('Badge', where))
+          .withContext(context)
+          .toEqual(notAllowed);
+      }
+    });
+
+    it('rejects a relation query of the SDK without the master key when relation queries are not allowed', async () => {
+      const query = team.relation('members').query();
+      expect(query.className).toBe('Member');
+      await expectAsync(query.find()).toBeRejectedWith(
+        new Parse.Error(notAllowed.code, notAllowed.error)
+      );
+    });
+
+    it('allows a relation query with the master key and the maintenance key when relation queries are not allowed for clients', async () => {
+      for (const key of [
+        { 'X-Parse-Master-Key': 'test' },
+        { 'X-Parse-Maintenance-Key': 'testing' },
+      ]) {
+        const response = await find('Member', relatedTo(), key);
+        expect(response.results.map(result => result.name))
+          .withContext(Object.keys(key)[0])
+          .toEqual(['member']);
+      }
+    });
+  });
 });

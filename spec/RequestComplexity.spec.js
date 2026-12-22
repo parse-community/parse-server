@@ -147,6 +147,14 @@ describe('request complexity', () => {
       ).toBeRejectedWith(new Error('requestComplexity.allowSubqueries must be a boolean.'));
     });
 
+    it('should reject non-boolean value for allowRelatedTo', async () => {
+      await expectAsync(
+        reconfigureServer({
+          requestComplexity: { allowRelatedTo: 'yes' },
+        })
+      ).toBeRejectedWith(new Error('requestComplexity.allowRelatedTo must be a boolean.'));
+    });
+
     it('should reject unknown properties', async () => {
       await expectAsync(
         reconfigureServer({
@@ -184,6 +192,7 @@ describe('request complexity', () => {
       expect(config.requestComplexity).toEqual({
         allowInclude: true,
         allowRegex: true,
+        allowRelatedTo: true,
         allowSubqueries: true,
         allowTextSearch: true,
         batchRequestLimit: -1,
@@ -1540,6 +1549,187 @@ describe('request complexity', () => {
       await reconfigureServer({});
       config = Config.get('test');
       await expectAllowed(auth.nobody(config));
+    });
+  });
+
+  describe('allowRelatedTo', () => {
+    const className = 'RelatedItem';
+    const ownerClassName = 'RelationOwner';
+    let config;
+    let item;
+    let owner;
+
+    const relatedTo = (objectId = owner.id) => ({
+      $relatedTo: {
+        object: { __type: 'Pointer', className: ownerClassName, objectId },
+        key: 'items',
+      },
+    });
+
+    const expectRejected = (where, authLevel, options = {}, queriedClassName = className) =>
+      expectAsync(rest.find(config, authLevel, queriedClassName, where, options))
+        .withContext(JSON.stringify(where))
+        .toBeRejectedWith(
+          jasmine.objectContaining({
+            code: Parse.Error.INVALID_QUERY,
+            message: '$relatedTo operator is not allowed',
+          })
+        );
+
+    const findNames = async (authLevel, where = relatedTo(), queriedClassName = className) => {
+      const response = await rest.find(config, authLevel, queriedClassName, where);
+      return response.results.map(result => result.name);
+    };
+
+    beforeEach(async () => {
+      await reconfigureServer({
+        requestComplexity: { allowRelatedTo: false },
+      });
+      config = Config.get('test');
+      item = new Parse.Object(className, { name: 'related' });
+      const other = new Parse.Object(className, { name: 'other' });
+      await Parse.Object.saveAll([item, other], { useMasterKey: true });
+      owner = new Parse.Object(ownerClassName, { name: 'owner' });
+      owner.relation('items').add(item);
+      await owner.save(null, { useMasterKey: true });
+    });
+
+    it('should reject $relatedTo when allowRelatedTo is false (unauthenticated)', async () => {
+      await expectRejected(relatedTo(), auth.nobody(config));
+    });
+
+    it('should reject $relatedTo when allowRelatedTo is false (authenticated user)', async () => {
+      const user = new Parse.User();
+      user.setUsername('testuser');
+      user.setPassword('testpass');
+      await user.signUp();
+      const userAuth = new auth.Auth({ config, isMaster: false, user });
+      await expectRejected(relatedTo(), userAuth);
+    });
+
+    it('should reject $relatedTo inside $or, $and and $nor when allowRelatedTo is false', async () => {
+      for (const op of ['$or', '$and', '$nor']) {
+        await expectRejected({ [op]: [{ name: 'exact' }, relatedTo()] }, auth.nobody(config));
+        await expectRejected({ $and: [{ [op]: [relatedTo()] }] }, auth.nobody(config));
+      }
+    });
+
+    it('should reject a count with $relatedTo when allowRelatedTo is false', async () => {
+      await expectRejected(relatedTo(), auth.nobody(config), { count: 1, limit: 0 });
+    });
+
+    it('should reject $relatedTo in a subquery when allowRelatedTo is false', async () => {
+      await new Parse.Object('RelatedItemHolder', { item }).save(null, { useMasterKey: true });
+      const where = { item: { $inQuery: { className, where: relatedTo() } } };
+      await expectRejected(where, auth.nobody(config), {}, 'RelatedItemHolder');
+    });
+
+    it('should reject $relatedTo in a query redirected to the target class when allowRelatedTo is false', async () => {
+      const options = { redirectClassNameForKey: 'items' };
+      await expectRejected(relatedTo(), auth.nobody(config), options, ownerClassName);
+    });
+
+    it('should reject $relatedTo that a beforeFind trigger adds when allowRelatedTo is false', async () => {
+      Parse.Cloud.beforeFind(className, () => owner.relation('items').query());
+      await expectRejected({}, auth.nobody(config));
+      expect(await findNames(auth.master(config), {})).toEqual(['related']);
+    });
+
+    it('should reject $relatedTo for an object that does not exist when allowRelatedTo is false', async () => {
+      await expectRejected(relatedTo('doesNotExist'), auth.nobody(config));
+    });
+
+    it('should allow a query without $relatedTo on a relation field when allowRelatedTo is false', async () => {
+      const where = { items: item.toPointer() };
+      expect(await findNames(auth.nobody(config), where, ownerClassName)).toEqual(['owner']);
+    });
+
+    it('should allow $relatedTo when allowRelatedTo is false with master key', async () => {
+      expect(await findNames(auth.master(config))).toEqual(['related']);
+    });
+
+    it('should allow $relatedTo when allowRelatedTo is false with maintenance key', async () => {
+      expect(await findNames(auth.maintenance(config))).toEqual(['related']);
+    });
+
+    it('should allow $relatedTo when allowRelatedTo is true', async () => {
+      await reconfigureServer({
+        requestComplexity: { allowRelatedTo: true },
+      });
+      config = Config.get('test');
+      expect(await findNames(auth.nobody(config))).toEqual(['related']);
+    });
+
+    it('should allow $relatedTo by default when allowRelatedTo is not configured', async () => {
+      await reconfigureServer({});
+      config = Config.get('test');
+      expect(await findNames(auth.nobody(config))).toEqual(['related']);
+    });
+
+    describe('GraphQL', () => {
+      const graphQL = async (query, headers = {}) => {
+        const response = await fetch('http://localhost:8378/graphql', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Parse-Application-Id': 'test',
+            'X-Parse-Javascript-Key': 'test',
+            ...headers,
+          },
+          body: JSON.stringify({ query }),
+        });
+        return response.json();
+      };
+
+      const expectNotAllowed = response =>
+        expect(response.errors?.map(error => error.message)).toEqual([
+          '$relatedTo operator is not allowed',
+        ]);
+
+      beforeEach(async () => {
+        await reconfigureServer({
+          mountGraphQL: true,
+          requestComplexity: { allowRelatedTo: false },
+        });
+      });
+
+      it('should reject a selection of a relation field when allowRelatedTo is false', async () => {
+        const query = selection => `{ relationOwners { edges { node { name ${selection} } } } }`;
+        expectNotAllowed(await graphQL(query('items { edges { node { name } } }')));
+        expectNotAllowed(await graphQL(query('items { count }')));
+        const response = await graphQL(query(''));
+        expect(response.errors).toBeUndefined();
+        expect(response.data.relationOwners.edges.map(edge => edge.node.name)).toEqual(['owner']);
+      });
+
+      it('should run a mutation before rejecting a relation field in its payload when allowRelatedTo is false', async () => {
+        const mutate = (name, input) =>
+          graphQL(
+            `mutation { ${name}(input: ${input}) { relationOwner { items { edges { node { name } } } } } }`
+          );
+        const findOwnerNames = async () => {
+          const query = new Parse.Query(ownerClassName).ascending('name');
+          const owners = await query.find({ useMasterKey: true });
+          return owners.map(object => object.get('name'));
+        };
+        expectNotAllowed(await mutate('createRelationOwner', '{ fields: { name: "created" } }'));
+        expect(await findOwnerNames()).toEqual(['created', 'owner']);
+        const updateInput = `{ id: "${owner.id}", fields: { name: "updated" } }`;
+        expectNotAllowed(await mutate('updateRelationOwner', updateInput));
+        expect(await findOwnerNames()).toEqual(['created', 'updated']);
+        expectNotAllowed(await mutate('deleteRelationOwner', `{ id: "${owner.id}" }`));
+        expect(await findOwnerNames()).toEqual(['created']);
+      });
+
+      it('should allow a selection of a relation field when allowRelatedTo is false with master key', async () => {
+        const response = await graphQL(
+          '{ relationOwners { edges { node { items { edges { node { name } } } } } } }',
+          { 'X-Parse-Master-Key': 'test' }
+        );
+        expect(response.errors).toBeUndefined();
+        const items = response.data.relationOwners.edges[0].node.items;
+        expect(items.edges.map(edge => edge.node.name)).toEqual(['related']);
+      });
     });
   });
 

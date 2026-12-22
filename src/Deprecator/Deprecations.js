@@ -97,6 +97,11 @@ module.exports = [
     solution: "Set 'requestComplexity.allowSubqueries' to 'false' to reject the '$inQuery', '$notInQuery', '$select' and '$dontSelect' query operators for requests without the master key or maintenance key, also for queries in Cloud Code without the master key, or to 'true' to keep allowing them.",
   },
   {
+    optionKey: 'requestComplexity.allowRelatedTo',
+    changeNewDefault: 'false',
+    solution: "Set 'requestComplexity.allowRelatedTo' to 'false' to reject the '$relatedTo' query operator, which the Parse SDKs use for every query that is created from a relation, for requests without the master key or maintenance key, also for queries in Cloud Code without the master key, or to 'true' to keep allowing it.",
+  },
+  {
     optionKey: 'enableProductPurchaseLegacyApi',
     changeNewKey: '',
     resolvedValue: false,

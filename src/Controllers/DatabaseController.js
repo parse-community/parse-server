@@ -1322,6 +1322,10 @@ class DatabaseController {
     }
     var relatedTo = query['$relatedTo'];
     if (relatedTo) {
+      // `isMaster` is also true for a request with the maintenance key
+      if (!isMaster && this.options?.requestComplexity?.allowRelatedTo === false) {
+        throw new Parse.Error(Parse.Error.INVALID_QUERY, '$relatedTo operator is not allowed');
+      }
       // The owning reference and relation key must be well-formed strings. A
       // non-string objectId (e.g. a query operator such as `{$gt: ''}`) would
       // pass `authorizeRelatedToQuery` existentially against any readable owner
