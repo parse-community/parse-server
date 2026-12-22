@@ -333,4 +333,47 @@ describe('Deprecator', () => {
       })
     );
   });
+
+  it('registers deprecation entries for requestComplexity.allowInclude and requestComplexity.allowSubqueries', () => {
+    const Deprecations = require('../lib/Deprecator/Deprecations');
+    for (const key of ['requestComplexity.allowInclude', 'requestComplexity.allowSubqueries']) {
+      const entry = Deprecations.find(d => d.optionKey === key);
+      expect(entry).withContext(key).toBeDefined();
+      expect(entry.changeNewDefault).withContext(key).toBe('false');
+      expect(entry.solution).withContext(key).toContain(key);
+    }
+  });
+
+  it('logs deprecation for requestComplexity.allowInclude and requestComplexity.allowSubqueries when not set', async () => {
+    const logSpy = spyOn(Deprecator, '_logOption').and.callFake(() => {});
+
+    await reconfigureServer();
+    for (const key of ['requestComplexity.allowInclude', 'requestComplexity.allowSubqueries']) {
+      expect(logSpy)
+        .withContext(key)
+        .toHaveBeenCalledWith(
+          jasmine.objectContaining({
+            optionKey: key,
+            changeNewDefault: 'false',
+          })
+        );
+    }
+  });
+
+  it('does not log deprecation for requestComplexity.allowInclude and requestComplexity.allowSubqueries when explicitly set', async () => {
+    const logSpy = spyOn(Deprecator, '_logOption').and.callFake(() => {});
+
+    await reconfigureServer({
+      requestComplexity: { allowInclude: true, allowSubqueries: true },
+    });
+    for (const key of ['requestComplexity.allowInclude', 'requestComplexity.allowSubqueries']) {
+      expect(logSpy)
+        .withContext(key)
+        .not.toHaveBeenCalledWith(
+          jasmine.objectContaining({
+            optionKey: key,
+          })
+        );
+    }
+  });
 });

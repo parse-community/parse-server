@@ -21487,4 +21487,129 @@ describe('Vulnerabilities', () => {
       expect(after.data.code).toBe(Parse.Error.OBJECT_NOT_FOUND);
     });
   });
+
+  describe('(GHSA-x3vp-846m-qmf3) Include and subquery of a class whose beforeFind trigger returns objects', () => {
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+    };
+    const masterKey = { 'X-Parse-Master-Key': 'test' };
+    const includeNotAllowed = {
+      code: Parse.Error.INVALID_QUERY,
+      error: 'Including the objects of pointer fields is not allowed',
+    };
+    let holder;
+
+    const find = (params, extraHeaders = {}) =>
+      request({
+        url: 'http://localhost:8378/1/classes/Holder',
+        headers: { ...headers, ...extraHeaders },
+        qs: params,
+      }).then(
+        response => response.data,
+        error => error.data
+      );
+    const graphQL = query =>
+      fetch('http://localhost:8378/graphql', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Parse-Application-Id': 'test',
+          'X-Parse-Javascript-Key': 'test',
+        },
+        body: JSON.stringify({ query }),
+      }).then(response => response.json());
+    // Subqueries on the class whose trigger returns objects
+    const subqueries = () => {
+      const relatedTo = {
+        $relatedTo: {
+          object: { __type: 'Pointer', className: 'Holder', objectId: holder.id },
+          key: 'vaults',
+        },
+      };
+      const secret = { code: { $regex: '^SEC' } };
+      return {
+        $inQuery: { vault: { $inQuery: { className: 'Vault', where: secret } } },
+        $notInQuery: { vault: { $notInQuery: { className: 'Vault', where: secret } } },
+        $select: {
+          name: { $select: { query: { className: 'Vault', where: secret }, key: 'name' } },
+        },
+        $dontSelect: {
+          name: { $dontSelect: { query: { className: 'Vault', where: secret }, key: 'name' } },
+        },
+        '$inQuery redirected to the class': {
+          vault: {
+            $inQuery: { className: 'Holder', where: relatedTo, redirectClassNameForKey: 'vaults' },
+          },
+        },
+      };
+    };
+
+    beforeEach(async () => {
+      await reconfigureServer({
+        mountGraphQL: true,
+        requestComplexity: { allowInclude: false, allowSubqueries: false },
+      });
+      const visible = new Parse.Object('Vault', { name: 'visible', code: 'PUB-111' });
+      const hidden = new Parse.Object('Vault', { name: 'hidden', code: 'SECRET-777' });
+      await Parse.Object.saveAll([visible, hidden]);
+      holder = new Parse.Object('Holder', { name: 'hidden', vault: hidden });
+      holder.relation('vaults').add([visible, hidden]);
+      await holder.save();
+      // The trigger returns only the visible object
+      Parse.Cloud.beforeFind('Vault', () => [visible]);
+    });
+
+    it('rejects an include of the class without the master key when includes are not allowed', async () => {
+      const options = {
+        include: { include: 'vault' },
+        'include=*': { include: '*' },
+        keys: { keys: 'vault.code' },
+        excludeKeys: { excludeKeys: 'vault.name' },
+      };
+      for (const [context, params] of Object.entries(options)) {
+        expect(await find(params))
+          .withContext(context)
+          .toEqual(includeNotAllowed);
+      }
+    });
+
+    it('rejects a subquery on the class without the master key when subqueries are not allowed', async () => {
+      for (const [context, where] of Object.entries(subqueries())) {
+        expect(await find({ where: JSON.stringify(where) }))
+          .withContext(context)
+          .toEqual({
+            code: Parse.Error.INVALID_QUERY,
+            error: `${context.split(' ')[0]} operator is not allowed`,
+          });
+      }
+    });
+
+    it('rejects an include and a subquery of the class through the GraphQL API without the master key', async () => {
+      const include = await graphQL('{ holders { edges { node { vault { code } } } } }');
+      expect(include.errors?.[0]?.extensions?.code).toBe(Parse.Error.INVALID_QUERY);
+      expect(include.errors?.[0]?.message).toBe(includeNotAllowed.error);
+      const subquery = await graphQL(
+        '{ holders(where: { vault: { have: { code: { equalTo: "SECRET-777" } } } }) { edges { node { name } } } }'
+      );
+      expect(subquery.errors?.[0]?.extensions?.code).toBe(Parse.Error.INVALID_QUERY);
+      expect(subquery.errors?.[0]?.message).toBe('$inQuery operator is not allowed');
+    });
+
+    it('allows a GraphQL query that selects no field of a pointer field when includes are not allowed', async () => {
+      const response = await graphQL('{ holders { edges { node { name } } } }');
+      expect(response.errors).toBeUndefined();
+      expect(response.data.holders.edges.map(edge => edge.node.name)).toEqual(['hidden']);
+    });
+
+    it('allows an include and a subquery with the master key when they are not allowed for clients', async () => {
+      const included = await find({ include: 'vault' }, masterKey);
+      expect(included.results.map(result => result.vault.name)).toEqual(['hidden']);
+      for (const [context, where] of Object.entries(subqueries())) {
+        const response = await find({ where: JSON.stringify(where) }, masterKey);
+        expect(response.results).withContext(context).toBeInstanceOf(Array);
+      }
+    });
+  });
 });

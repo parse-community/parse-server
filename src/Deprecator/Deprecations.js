@@ -87,6 +87,16 @@ module.exports = [
     solution: "Set 'requestComplexity.allowTextSearch' to 'false' to reject the '$text' query operator for requests without the master key, or to 'true' to keep allowing it.",
   },
   {
+    optionKey: 'requestComplexity.allowInclude',
+    changeNewDefault: 'false',
+    solution: "Set 'requestComplexity.allowInclude' to 'false' to reject including the objects that pointer fields point to for requests without the master key or maintenance key, also for queries in Cloud Code without the master key, or to 'true' to keep allowing it.",
+  },
+  {
+    optionKey: 'requestComplexity.allowSubqueries',
+    changeNewDefault: 'false',
+    solution: "Set 'requestComplexity.allowSubqueries' to 'false' to reject the '$inQuery', '$notInQuery', '$select' and '$dontSelect' query operators for requests without the master key or maintenance key, also for queries in Cloud Code without the master key, or to 'true' to keep allowing them.",
+  },
+  {
     optionKey: 'enableProductPurchaseLegacyApi',
     changeNewKey: '',
     resolvedValue: false,
