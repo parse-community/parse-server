@@ -1,3 +1,10 @@
+# [9.13.0-alpha.4](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.3...9.13.0-alpha.4) (2026-12-22)
+
+
+### Bug Fixes
+
+* MongoDB zstd compression uses Node.js library instead of installed `@mongodb-js/zstd` ([#11016](https://github.com/parse-community/parse-server/issues/11016)) ([6b7beb1](https://github.com/parse-community/parse-server/commit/6b7beb1bb7104074e4aa0fda85165e5c0494b7d4))
+
 # [9.13.0-alpha.3](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.2...9.13.0-alpha.3) (2026-12-22)
 
 
