@@ -1,3 +1,10 @@
+# [9.13.0-alpha.3](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.2...9.13.0-alpha.3) (2026-12-22)
+
+
+### Bug Fixes
+
+* Include and subquery bypass the object list that a `beforeFind` trigger returns ([GHSA-x3vp-846m-qmf3](https://github.com/parse-community/parse-server/security/advisories/GHSA-x3vp-846m-qmf3)) ([#11011](https://github.com/parse-community/parse-server/issues/11011)) ([0de7f6a](https://github.com/parse-community/parse-server/commit/0de7f6a8b944c7791088c996b0ec5ccf4dedd3e7))
+
 # [9.13.0-alpha.2](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.1...9.13.0-alpha.2) (2026-12-21)
 
 
