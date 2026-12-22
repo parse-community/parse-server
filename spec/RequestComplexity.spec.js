@@ -131,6 +131,22 @@ describe('request complexity', () => {
       ).toBeRejectedWith(new Error('requestComplexity.allowTextSearch must be a boolean.'));
     });
 
+    it('should reject non-boolean value for allowInclude', async () => {
+      await expectAsync(
+        reconfigureServer({
+          requestComplexity: { allowInclude: 'yes' },
+        })
+      ).toBeRejectedWith(new Error('requestComplexity.allowInclude must be a boolean.'));
+    });
+
+    it('should reject non-boolean value for allowSubqueries', async () => {
+      await expectAsync(
+        reconfigureServer({
+          requestComplexity: { allowSubqueries: 'yes' },
+        })
+      ).toBeRejectedWith(new Error('requestComplexity.allowSubqueries must be a boolean.'));
+    });
+
     it('should reject unknown properties', async () => {
       await expectAsync(
         reconfigureServer({
@@ -166,7 +182,9 @@ describe('request complexity', () => {
       await reconfigureServer({});
       const config = Config.get('test');
       expect(config.requestComplexity).toEqual({
+        allowInclude: true,
         allowRegex: true,
+        allowSubqueries: true,
         allowTextSearch: true,
         batchRequestLimit: -1,
         includeDepth: -1,
@@ -1317,6 +1335,211 @@ describe('request complexity', () => {
       await reconfigureServer({});
       config = Config.get('test');
       expect(await findSubjects(auth.nobody(config))).toEqual(['coffee shop']);
+    });
+  });
+
+  describe('allowInclude', () => {
+    const className = 'IncludeItem';
+    const message = 'Including the objects of pointer fields is not allowed';
+    let config;
+    let item;
+
+    const expectRejected = (authLevel, options, context = '') =>
+      expectAsync(rest.find(config, authLevel, className, {}, options))
+        .withContext(context)
+        .toBeRejectedWith(jasmine.objectContaining({ code: Parse.Error.INVALID_QUERY, message }));
+
+    const findTargetNames = async authLevel => {
+      const response = await rest.find(config, authLevel, className, {}, { include: 'target' });
+      return response.results.map(result => result.target.name);
+    };
+
+    beforeEach(async () => {
+      await reconfigureServer({
+        requestComplexity: { allowInclude: false },
+      });
+      config = Config.get('test');
+      const target = new Parse.Object('IncludeTarget', { name: 'target' });
+      item = new Parse.Object(className, { target, targets: [target], name: 'item' });
+      await item.save(null, { useMasterKey: true });
+    });
+
+    it('should reject include when allowInclude is false (unauthenticated)', async () => {
+      await expectRejected(auth.nobody(config), { include: 'target' });
+    });
+
+    it('should reject include of an array of pointers when allowInclude is false', async () => {
+      await expectRejected(auth.nobody(config), { include: 'targets' });
+    });
+
+    it('should allow include of a field without pointers when allowInclude is false', async () => {
+      // A GraphQL query includes every selected field, also fields that are not pointers
+      const options = { include: 'name,missing' };
+      const response = await rest.find(config, auth.nobody(config), className, {}, options);
+      expect(response.results.map(result => result.name)).toEqual(['item']);
+    });
+
+    it('should reject include when allowInclude is false (authenticated user)', async () => {
+      const user = new Parse.User();
+      user.setUsername('testuser');
+      user.setPassword('testpass');
+      await user.signUp();
+      const userAuth = new auth.Auth({ config, isMaster: false, user });
+      await expectRejected(userAuth, { include: 'target' });
+    });
+
+    it('should reject including all pointer fields when allowInclude is false', async () => {
+      await expectRejected(auth.nobody(config), { include: '*' }, 'include=*');
+      await expectRejected(auth.nobody(config), { includeAll: true }, 'includeAll');
+    });
+
+    it('should reject dot notation in keys and excludeKeys when allowInclude is false', async () => {
+      await expectRejected(auth.nobody(config), { keys: 'target.name' }, 'keys');
+      await expectRejected(auth.nobody(config), { excludeKeys: 'target.name' }, 'excludeKeys');
+    });
+
+    it('should reject include in a get when allowInclude is false', async () => {
+      await expectAsync(
+        rest.get(config, auth.nobody(config), className, item.id, { include: 'target' })
+      ).toBeRejectedWith(jasmine.objectContaining({ code: Parse.Error.INVALID_QUERY, message }));
+    });
+
+    it('should allow keys without dot notation when allowInclude is false', async () => {
+      const options = { keys: 'target' };
+      const response = await rest.find(config, auth.nobody(config), className, {}, options);
+      expect(response.results.map(result => result.target.__type)).toEqual(['Pointer']);
+    });
+
+    it('should allow include when allowInclude is false with master key', async () => {
+      expect(await findTargetNames(auth.master(config))).toEqual(['target']);
+    });
+
+    it('should allow include when allowInclude is false with maintenance key', async () => {
+      expect(await findTargetNames(auth.maintenance(config))).toEqual(['target']);
+    });
+
+    it('should allow include when allowInclude is true', async () => {
+      await reconfigureServer({
+        requestComplexity: { allowInclude: true },
+      });
+      config = Config.get('test');
+      expect(await findTargetNames(auth.nobody(config))).toEqual(['target']);
+    });
+
+    it('should allow include by default when allowInclude is not configured', async () => {
+      await reconfigureServer({});
+      config = Config.get('test');
+      expect(await findTargetNames(auth.nobody(config))).toEqual(['target']);
+    });
+  });
+
+  describe('allowSubqueries', () => {
+    const className = 'SubqueryItem';
+    const targetClassName = 'SubqueryTarget';
+    let config;
+
+    // Each subquery matches the item
+    const subqueries = () => ({
+      $inQuery: {
+        target: { $inQuery: { className: targetClassName, where: { name: 'target' } } },
+      },
+      $notInQuery: {
+        target: { $notInQuery: { className: targetClassName, where: { name: 'other' } } },
+      },
+      $select: {
+        name: { $select: { query: { className: targetClassName, where: {} }, key: 'name' } },
+      },
+      $dontSelect: {
+        name: {
+          $dontSelect: {
+            query: { className: targetClassName, where: { name: 'other' } },
+            key: 'name',
+          },
+        },
+      },
+    });
+
+    const expectRejected = (operator, where, authLevel, options = {}, context = operator) =>
+      expectAsync(rest.find(config, authLevel, className, where, options))
+        .withContext(context)
+        .toBeRejectedWith(
+          jasmine.objectContaining({
+            code: Parse.Error.INVALID_QUERY,
+            message: `${operator} operator is not allowed`,
+          })
+        );
+
+    const expectAllowed = async authLevel => {
+      for (const [operator, where] of Object.entries(subqueries())) {
+        const response = await rest.find(config, authLevel, className, where);
+        expect(response.results.map(result => result.name))
+          .withContext(operator)
+          .toEqual(['target']);
+      }
+    };
+
+    beforeEach(async () => {
+      await reconfigureServer({
+        requestComplexity: { allowSubqueries: false },
+      });
+      config = Config.get('test');
+      const target = new Parse.Object(targetClassName, { name: 'target' });
+      await new Parse.Object(className, { name: 'target', target }).save(null, {
+        useMasterKey: true,
+      });
+    });
+
+    it('should reject each subquery operator when allowSubqueries is false (unauthenticated)', async () => {
+      for (const [operator, where] of Object.entries(subqueries())) {
+        await expectRejected(operator, where, auth.nobody(config));
+      }
+    });
+
+    it('should reject each subquery operator when allowSubqueries is false (authenticated user)', async () => {
+      const user = new Parse.User();
+      user.setUsername('testuser');
+      user.setPassword('testpass');
+      await user.signUp();
+      const userAuth = new auth.Auth({ config, isMaster: false, user });
+      for (const [operator, where] of Object.entries(subqueries())) {
+        await expectRejected(operator, where, userAuth);
+      }
+    });
+
+    it('should reject a subquery inside $or, $and and $nor when allowSubqueries is false', async () => {
+      for (const op of ['$or', '$and', '$nor']) {
+        const where = { [op]: [subqueries().$inQuery, { name: 'exact' }] };
+        await expectRejected('$inQuery', where, auth.nobody(config), {}, op);
+      }
+    });
+
+    it('should reject a count with a subquery when allowSubqueries is false', async () => {
+      await expectRejected('$select', subqueries().$select, auth.nobody(config), {
+        count: 1,
+        limit: 0,
+      });
+    });
+
+    it('should allow subqueries when allowSubqueries is false with master key', async () => {
+      await expectAllowed(auth.master(config));
+    });
+
+    it('should allow subqueries when allowSubqueries is false with maintenance key', async () => {
+      await expectAllowed(auth.maintenance(config));
+    });
+
+    it('should allow subqueries when allowSubqueries is true', async () => {
+      await reconfigureServer({
+        requestComplexity: { allowSubqueries: true },
+      });
+      config = Config.get('test');
+      await expectAllowed(auth.nobody(config));
+    });
+
+    it('should allow subqueries by default when allowSubqueries is not configured', async () => {
+      await reconfigureServer({});
+      config = Config.get('test');
+      await expectAllowed(auth.nobody(config));
     });
   });
 

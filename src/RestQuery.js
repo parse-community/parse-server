@@ -644,6 +644,18 @@ _UnsafeRestQuery.prototype.checkSubqueryDepth = function () {
   }
 };
 
+// Rejects a subquery operator of a request without the master key or maintenance key
+// if subqueries are not allowed
+_UnsafeRestQuery.prototype.validateSubqueryOperator = function (operator) {
+  if (
+    this.config.requestComplexity?.allowSubqueries === false &&
+    !this.auth.isMaster &&
+    !this.auth.isMaintenance
+  ) {
+    throw new Parse.Error(Parse.Error.INVALID_QUERY, `${operator} operator is not allowed`);
+  }
+};
+
 // Replaces a $inQuery clause by running the subquery, if there is an
 // $inQuery clause.
 // The $inQuery clause turns into an $in with values that are just
@@ -655,6 +667,7 @@ _UnsafeRestQuery.prototype.replaceInQuery = async function (
   if (!inQueryObject) {
     return;
   }
+  this.validateSubqueryOperator('$inQuery');
 
   // The inQuery value must have precisely two keys - where and className
   var inQueryValue = inQueryObject['$inQuery'];
@@ -725,6 +738,7 @@ _UnsafeRestQuery.prototype.replaceNotInQuery = async function (
   if (!notInQueryObject) {
     return;
   }
+  this.validateSubqueryOperator('$notInQuery');
 
   // The notInQuery value must have precisely two keys - where and className
   var notInQueryValue = notInQueryObject['$notInQuery'];
@@ -801,6 +815,7 @@ _UnsafeRestQuery.prototype.replaceSelect = async function (
   if (!selectObject) {
     return;
   }
+  this.validateSubqueryOperator('$select');
 
   // The select value must have precisely two keys - query and key
   var selectValue = selectObject['$select'];
@@ -876,6 +891,7 @@ _UnsafeRestQuery.prototype.replaceDontSelect = async function (
   if (!dontSelectObject) {
     return;
   }
+  this.validateSubqueryOperator('$dontSelect');
 
   // The dontSelect value must have precisely two keys - query and key
   var dontSelectValue = dontSelectObject['$dontSelect'];
@@ -1339,6 +1355,14 @@ function includePath(config, auth, response, path, context, restOptions = {}, su
   var pointers = findPointers(response.results, path);
   if (pointers.length == 0) {
     return response;
+  }
+  // Reject including the objects for a request without the master key or maintenance key
+  // if includes are not allowed
+  if (config.requestComplexity?.allowInclude === false && !auth.isMaster && !auth.isMaintenance) {
+    throw new Parse.Error(
+      Parse.Error.INVALID_QUERY,
+      'Including the objects of pointer fields is not allowed'
+    );
   }
   const pointersHash = {};
   for (var pointer of pointers) {
