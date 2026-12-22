@@ -33,6 +33,7 @@ The following is a list of deprecations, according to the [Deprecation Policy](h
 | DEPPS27 | Config option `allowClientRoleCreation` defaults to `false`                                   | [#11005](https://github.com/parse-community/parse-server/pull/11005)   | 9.13.0 (2026)                   | 10.0.0 (2027)                   | deprecated            | -     |
 | DEPPS28 | Config option `requestComplexity.allowInclude` defaults to `false`                            |                                                                        | 9.13.0 (2026)                   | 10.0.0 (2027)                   | deprecated            | -     |
 | DEPPS29 | Config option `requestComplexity.allowSubqueries` defaults to `false`                         |                                                                        | 9.13.0 (2026)                   | 10.0.0 (2027)                   | deprecated            | -     |
+| DEPPS30 | Config option `requestComplexity.allowRelatedTo` defaults to `false`                          |                                                                        | 9.13.0 (2026)                   | 10.0.0 (2027)                   | deprecated            | -     |
 
 [i_deprecation]: ## "The version and date of the deprecation."
 [i_change]: ## "The version and date of the planned change."

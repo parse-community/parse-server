@@ -483,6 +483,10 @@ export interface RequestComplexityOptions {
   :ENV: PARSE_SERVER_REQUEST_COMPLEXITY_ALLOW_SUBQUERIES
   :DEFAULT: true */
   allowSubqueries: ?boolean;
+  /* Whether to allow the `$relatedTo` query operator, which finds the objects that a relation field of a given object links to. The Parse SDKs use it for every query that is created from a relation, for example with `relation.query()`. Set to `false` to reject the operator anywhere in a query of a request without the master key or maintenance key, including a GraphQL selection of a relation field. In a GraphQL mutation, the object is already created, updated or deleted when such a selection in the mutation payload is rejected. The option also applies to a `$relatedTo` operator that a `beforeFind` trigger adds and to queries in Cloud Code without the master key. A query for the objects whose relation field contains a given object is not affected. Default is `true`.
+  :ENV: PARSE_SERVER_REQUEST_COMPLEXITY_ALLOW_RELATED_TO
+  :DEFAULT: true */
+  allowRelatedTo: ?boolean;
   /* Maximum depth of include pointer chains (e.g. `a.b.c` = depth 3). Set to `-1` to disable. Default is `-1`.
   :DEFAULT: -1 */
   includeDepth: ?number;
