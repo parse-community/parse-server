@@ -1479,6 +1479,187 @@ describe('schemas', () => {
     });
   });
 
+  describe('class-level permissions of deleted fields', () => {
+    const schemaRequest = (method, body) =>
+      request({
+        url: 'http://localhost:8378/1/schemas/Team',
+        method,
+        headers: masterKeyHeaders,
+        json: true,
+        body,
+      }).then(response => response.data);
+    const userPointer = { type: 'Pointer', targetClass: '_User' };
+
+    it('removes deleted fields from the class-level permissions', async () => {
+      await schemaRequest('POST', {
+        fields: {
+          secret: { type: 'String' },
+          other: { type: 'String' },
+          owner: userPointer,
+          editor: userPointer,
+        },
+        classLevelPermissions: {
+          find: { requiresAuthentication: true, pointerFields: ['owner', 'editor'] },
+          get: { '*': true },
+          update: { pointerFields: ['owner'] },
+          readUserFields: ['owner', 'editor'],
+          writeUserFields: ['owner'],
+          protectedFields: {
+            '*': ['secret', 'other'],
+            'role:admin': ['secret'],
+            'userField:owner': ['other'],
+            'userField:editor': ['secret'],
+          },
+        },
+      });
+      await schemaRequest('PUT', {
+        fields: { secret: { __op: 'Delete' }, owner: { __op: 'Delete' } },
+      });
+
+      const { classLevelPermissions } = await schemaRequest('GET');
+      expect(classLevelPermissions.find).toEqual({
+        requiresAuthentication: true,
+        pointerFields: ['editor'],
+      });
+      expect(classLevelPermissions.get).toEqual({ '*': true });
+      expect(classLevelPermissions.update).toEqual({ pointerFields: [] });
+      expect(classLevelPermissions.readUserFields).toEqual(['editor']);
+      expect(classLevelPermissions.writeUserFields).toEqual([]);
+      expect(classLevelPermissions.protectedFields).toEqual({
+        '*': ['other'],
+        'role:admin': [],
+        'userField:editor': [],
+      });
+
+      // The returned permissions can be saved again
+      const updated = await schemaRequest('PUT', {
+        classLevelPermissions: { ...classLevelPermissions, count: { '*': true } },
+      });
+      expect(updated.classLevelPermissions.count).toEqual({ '*': true });
+    });
+
+    it('does not open an operation when its only pointer field is deleted', async () => {
+      const user = await Parse.User.signUp('owner', 'password');
+      await schemaRequest('POST', {
+        fields: { owner: userPointer, editor: userPointer },
+        classLevelPermissions: {
+          find: { pointerFields: ['owner'] },
+          get: {},
+          readUserFields: ['editor'],
+        },
+      });
+      await new Parse.Object('Team').save({ owner: user, editor: user }, { useMasterKey: true });
+      expect((await new Parse.Query('Team').find()).length).toBe(1);
+
+      await schemaRequest('PUT', {
+        fields: { owner: { __op: 'Delete' }, editor: { __op: 'Delete' } },
+      });
+      await expectAsync(new Parse.Query('Team').find()).toBeRejectedWith(
+        jasmine.objectContaining({ code: Parse.Error.OPERATION_FORBIDDEN })
+      );
+    });
+
+    for (const [name, classLevelPermissions] of [
+      [
+        'pointerFields',
+        {
+          find: { requiresAuthentication: true, pointerFields: ['owner'], 'role:admin': true },
+          get: { requiresAuthentication: true, pointerFields: ['owner'] },
+          update: { requiresAuthentication: true, pointerFields: ['owner'] },
+        },
+      ],
+      [
+        'readUserFields and writeUserFields',
+        {
+          find: { requiresAuthentication: true, 'role:admin': true },
+          get: { requiresAuthentication: true },
+          update: { requiresAuthentication: true },
+          readUserFields: ['owner'],
+          writeUserFields: ['owner'],
+        },
+      ],
+    ]) {
+      it(`does not open an authenticated operation when the last field of ${name} is deleted`, async () => {
+        const owner = await Parse.User.signUp('owner', 'password');
+        await schemaRequest('POST', {
+          fields: { owner: userPointer, name: { type: 'String' } },
+          classLevelPermissions: {
+            ...classLevelPermissions,
+            create: { requiresAuthentication: true },
+            count: { requiresAuthentication: true, pointerFields: ['owner'], '*': true },
+          },
+        });
+        const team = await new Parse.Object('Team').save({ owner }, { useMasterKey: true });
+        const admin = await Parse.User.signUp('admin', 'password');
+        const role = new Parse.Role('admin', new Parse.ACL());
+        role.getUsers().add(admin);
+        await role.save(null, { useMasterKey: true });
+        await Parse.User.signUp('other', 'password');
+        expect((await new Parse.Query('Team').find()).length).toBe(0);
+
+        await schemaRequest('PUT', { fields: { owner: { __op: 'Delete' } } });
+        const forbidden = jasmine.objectContaining({ code: Parse.Error.OPERATION_FORBIDDEN });
+        await expectAsync(new Parse.Query('Team').find()).toBeRejectedWith(forbidden);
+        await expectAsync(new Parse.Query('Team').get(team.id)).toBeRejectedWith(forbidden);
+        await expectAsync(
+          new Parse.Object('Team', { id: team.id }).save({ name: 'x' })
+        ).toBeRejectedWith(forbidden);
+
+        // Grants that did not depend on the field are kept
+        expect(await new Parse.Query('Team').count()).toBe(1);
+        await new Parse.Object('Team').save({ name: 'new' });
+        await Parse.User.logIn('admin', 'password');
+        expect((await new Parse.Query('Team').find()).length).toBe(2);
+      });
+    }
+
+    it('keeps a permission change that is saved while the field data is deleted', async () => {
+      await schemaRequest('POST', {
+        fields: { secret: { type: 'String' }, other: { type: 'String' } },
+        classLevelPermissions: { protectedFields: { '*': ['secret'] }, find: { '*': true } },
+      });
+      const { adapter } = Config.get('test').database;
+      const deleteFields = adapter.deleteFields.bind(adapter);
+      spyOn(adapter, 'deleteFields').and.callFake(async (className, schema, fieldNames) => {
+        await deleteFields(className, schema, fieldNames);
+        await adapter.setClassLevelPermissions(className, {
+          ...schema.classLevelPermissions,
+          find: {},
+        });
+      });
+      await schemaRequest('PUT', { fields: { secret: { __op: 'Delete' } } });
+      const { classLevelPermissions } = await schemaRequest('GET');
+      expect(classLevelPermissions.find).toEqual({});
+      expect(classLevelPermissions.protectedFields).toEqual({ '*': [] });
+    });
+
+    it('does not keep the deleted field in the schema cache when saving the permissions fails', async () => {
+      await schemaRequest('POST', {
+        fields: { secret: { type: 'String' } },
+        classLevelPermissions: { protectedFields: { '*': ['secret'] } },
+      });
+      const { database } = Config.get('test');
+      const schema = await database.loadSchema();
+      spyOn(database.adapter, 'setClassLevelPermissions').and.rejectWith(new Error('failed'));
+      await expectAsync(schema.deleteFields(['secret'], 'Team', database)).toBeRejected();
+      const { schemaData } = await database.loadSchema();
+      expect(schemaData.Team.fields.secret).toBeUndefined();
+    });
+
+    it('does not write the class-level permissions when they do not contain the deleted field', async () => {
+      await schemaRequest('POST', {
+        fields: { secret: { type: 'String' }, other: { type: 'String' } },
+        classLevelPermissions: { protectedFields: { '*': ['secret'] } },
+      });
+      const { adapter } = Config.get('test').database;
+      const before = (await schemaRequest('GET')).classLevelPermissions;
+      spyOn(adapter, 'setClassLevelPermissions').and.callThrough();
+      await schemaRequest('PUT', { fields: { other: { __op: 'Delete' } } });
+      expect(adapter.setClassLevelPermissions).not.toHaveBeenCalled();
+      expect((await schemaRequest('GET')).classLevelPermissions).toEqual(before);
+    });
+  });
+
   it('will not delete any fields if the additions are invalid', done => {
     const obj = hasAllPODobject();
     obj.save().then(() => {
