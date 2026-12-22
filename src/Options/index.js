@@ -475,6 +475,14 @@ export interface RequestComplexityOptions {
   :ENV: PARSE_SERVER_REQUEST_COMPLEXITY_ALLOW_TEXT_SEARCH
   :DEFAULT: true */
   allowTextSearch: ?boolean;
+  /* Whether to allow including the objects that pointer fields point to. Set to `false` to reject including such an object for requests without the master key or maintenance key, with the `include` option including `include=*` and `includeAll`, with dot notation in `keys` or `excludeKeys`, or with a GraphQL selection of a field of a pointer field, also of only its `id`. In a GraphQL mutation, the write is saved before such a selection in the mutation payload is rejected. This also applies to includes that a `beforeFind` trigger adds and to queries in Cloud Code without the master key. Default is `true`.
+  :ENV: PARSE_SERVER_REQUEST_COMPLEXITY_ALLOW_INCLUDE
+  :DEFAULT: true */
+  allowInclude: ?boolean;
+  /* Whether to allow the `$inQuery`, `$notInQuery`, `$select` and `$dontSelect` query operators, which run a subquery on another class. Set to `false` to reject them anywhere in a query of a request without the master key or maintenance key, including the subqueries that the GraphQL constraints `have`, `haveNot`, `inQueryKey`, `notInQueryKey` and `exists` on a relation field create. This also applies to subqueries that a `beforeFind` trigger adds and to queries in Cloud Code without the master key. Default is `true`.
+  :ENV: PARSE_SERVER_REQUEST_COMPLEXITY_ALLOW_SUBQUERIES
+  :DEFAULT: true */
+  allowSubqueries: ?boolean;
   /* Maximum depth of include pointer chains (e.g. `a.b.c` = depth 3). Set to `-1` to disable. Default is `-1`.
   :DEFAULT: -1 */
   includeDepth: ?number;

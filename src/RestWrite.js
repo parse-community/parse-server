@@ -191,6 +191,9 @@ RestWrite.prototype.execute = function () {
       return this.runDatabaseOperation();
     })
     .then(() => {
+      return this.clearRoleCacheIfNeeded();
+    })
+    .then(() => {
       return this.createSessionTokenIfNeeded();
     })
     .then(() => {
@@ -1773,16 +1776,20 @@ RestWrite.prototype.expandFilesForExistingObjects = async function () {
   }
 };
 
+// Clears the role cache only after a role write succeeded, so that a rejected role write cannot clear the cache
+RestWrite.prototype.clearRoleCacheIfNeeded = function () {
+  if (this.className !== '_Role') {
+    return;
+  }
+  this.config.cacheController.role.clear();
+  if (this.config.liveQueryController) {
+    this.config.liveQueryController.clearCachedRoles(this.auth.user);
+  }
+};
+
 RestWrite.prototype.runDatabaseOperation = function () {
   if (this.response) {
     return;
-  }
-
-  if (this.className === '_Role') {
-    this.config.cacheController.role.clear();
-    if (this.config.liveQueryController) {
-      this.config.liveQueryController.clearCachedRoles(this.auth.user);
-    }
   }
 
   if (this.className === '_User' && this.query && this.auth.isUnauthenticated()) {

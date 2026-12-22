@@ -21282,4 +21282,334 @@ describe('Vulnerabilities', () => {
       });
     }
   });
+
+  describe('(GHSA-3m65-r3cm-m77q) Role write that is rejected', () => {
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+    };
+    const masterHeaders = { ...headers, 'X-Parse-Master-Key': 'test' };
+    const send = async (method, path, body, requestHeaders = headers) => {
+      try {
+        const response = await request({
+          method,
+          url: `${Parse.serverURL}${path}`,
+          headers: requestHeaders,
+          body,
+          json: true,
+        });
+        return { status: response.status, data: response.data };
+      } catch (error) {
+        return { status: error.status, data: error.data };
+      }
+    };
+    const marker = { stored: true };
+    // Entries in the user and role cache that only a cache clear removes
+    const putMarkers = async () => {
+      const { cacheController } = Config.get(Parse.applicationId);
+      await cacheController.user.put('marker', marker);
+      await cacheController.role.put('marker', marker);
+    };
+    const getMarkers = async () => {
+      const { cacheController } = Config.get(Parse.applicationId);
+      return {
+        user: await cacheController.user.get('marker'),
+        role: await cacheController.role.get('marker'),
+      };
+    };
+    const createRole = async (name, acl) => {
+      const role = new Parse.Role(name, acl);
+      await role.save(null, { useMasterKey: true });
+      return role;
+    };
+    const readOnlyAcl = () => {
+      const acl = new Parse.ACL();
+      acl.setPublicReadAccess(true);
+      return acl;
+    };
+
+    it('does not clear the cache on an update of a role without write access', async () => {
+      const role = await createRole('Readable', readOnlyAcl());
+      await putMarkers();
+      const response = await send('PUT', `/roles/${role.id}`, {});
+      expect(response.status).toBe(404);
+      expect(response.data.code).toBe(Parse.Error.OBJECT_NOT_FOUND);
+      expect(await getMarkers()).toEqual({ user: marker, role: marker });
+    });
+
+    it('does not clear the cache on an update of a role that does not exist', async () => {
+      await putMarkers();
+      const response = await send('PUT', '/roles/doesNotExist', {});
+      expect(response.status).toBe(404);
+      expect(response.data.code).toBe(Parse.Error.OBJECT_NOT_FOUND);
+      expect(await getMarkers()).toEqual({ user: marker, role: marker });
+    });
+
+    it('does not clear the cache or the LiveQuery role cache on an update of a role by a user without write access', async () => {
+      const user = await Parse.User.signUp('user', 'password');
+      const role = await createRole('Readable', readOnlyAcl());
+      await putMarkers();
+      const { liveQueryController } = Config.get(Parse.applicationId);
+      const clearCachedRoles = spyOn(liveQueryController, 'clearCachedRoles').and.callThrough();
+      const response = await send('PUT', `/roles/${role.id}`, {}, {
+        ...headers,
+        'X-Parse-Session-Token': user.getSessionToken(),
+      });
+      expect(response.status).toBe(404);
+      expect(response.data.code).toBe(Parse.Error.OBJECT_NOT_FOUND);
+      expect(await getMarkers()).toEqual({ user: marker, role: marker });
+      expect(clearCachedRoles).not.toHaveBeenCalled();
+    });
+
+    it('does not clear the cache on an update of a role with an unresolved ACL', async () => {
+      const role = await createRole('Readable', readOnlyAcl());
+      await putMarkers();
+      const response = await send('PUT', `/roles/${role.id}`, {
+        ACL: { '*unresolved': { read: true } },
+      });
+      expect(response.data.code).toBe(Parse.Error.INVALID_ACL);
+      expect(await getMarkers()).toEqual({ user: marker, role: marker });
+    });
+
+    it('does not clear the cache on a creation of a role with a name that exists', async () => {
+      // Creates the unique index on the role name
+      await reconfigureServer();
+      await createRole('Readable', readOnlyAcl());
+      await putMarkers();
+      const response = await send('POST', '/roles', {
+        name: 'Readable',
+        ACL: { '*': { read: true } },
+      });
+      expect(response.data.code).toBe(Parse.Error.DUPLICATE_VALUE);
+      expect(await getMarkers()).toEqual({ user: marker, role: marker });
+    });
+
+    it('does not clear the cache on an update of a role that the class-level permissions do not allow', async () => {
+      const role = await createRole('Readable', readOnlyAcl());
+      await send(
+        'PUT',
+        '/schemas/_Role',
+        {
+          classLevelPermissions: {
+            find: { '*': true },
+            get: { '*': true },
+            count: { '*': true },
+            create: {},
+            update: {},
+            delete: {},
+            addField: {},
+            protectedFields: { '*': [] },
+          },
+        },
+        masterHeaders
+      );
+      await putMarkers();
+      const response = await send('PUT', `/roles/${role.id}`, {});
+      expect(response.data.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
+      expect(await getMarkers()).toEqual({ user: marker, role: marker });
+    });
+
+    it('does not clear the cache on updates of roles without write access in a batch request', async () => {
+      const role = await createRole('Readable', readOnlyAcl());
+      await putMarkers();
+      const response = await send('POST', '/batch', {
+        requests: [
+          { method: 'PUT', path: `/1/classes/_Role/${role.id}`, body: {} },
+          { method: 'PUT', path: '/1/roles/doesNotExist', body: {} },
+        ],
+      });
+      expect(response.status).toBe(200);
+      expect(response.data.map(result => result.error?.code)).toEqual([
+        Parse.Error.OBJECT_NOT_FOUND,
+        Parse.Error.OBJECT_NOT_FOUND,
+      ]);
+      expect(await getMarkers()).toEqual({ user: marker, role: marker });
+    });
+
+    it('clears the role cache and the LiveQuery role cache after an update of a role by a user with write access', async () => {
+      const user = await Parse.User.signUp('user', 'password');
+      const acl = readOnlyAcl();
+      acl.setWriteAccess(user, true);
+      const role = await createRole('Writable', acl);
+      await putMarkers();
+      const { liveQueryController } = Config.get(Parse.applicationId);
+      const clearCachedRoles = spyOn(liveQueryController, 'clearCachedRoles').and.callThrough();
+      const response = await send('PUT', `/roles/${role.id}`, {}, {
+        ...headers,
+        'X-Parse-Session-Token': user.getSessionToken(),
+      });
+      expect(response.status).toBe(200);
+      expect((await getMarkers()).role).toBeNull();
+      expect(clearCachedRoles).toHaveBeenCalledTimes(1);
+      expect(clearCachedRoles.calls.mostRecent().args[0].id).toBe(user.id);
+    });
+
+    it('clears the role cache after a creation of a role', async () => {
+      await putMarkers();
+      const response = await send(
+        'POST',
+        '/roles',
+        { name: 'Created', ACL: { '*': { read: true } } },
+        masterHeaders
+      );
+      expect(response.status).toBe(201);
+      expect((await getMarkers()).role).toBeNull();
+    });
+
+    it('applies a removal of a user from a role to the next request of the user', async () => {
+      const user = await Parse.User.signUp('member', 'password');
+      const role = new Parse.Role('Reader', new Parse.ACL());
+      role.getUsers().add(user);
+      await role.save(null, { useMasterKey: true });
+      const acl = new Parse.ACL();
+      acl.setRoleReadAccess('Reader', true);
+      const object = new Parse.Object('Secret');
+      object.setACL(acl);
+      await object.save(null, { useMasterKey: true });
+      const sessionHeaders = { ...headers, 'X-Parse-Session-Token': user.getSessionToken() };
+      const before = await send('GET', `/classes/Secret/${object.id}`, undefined, sessionHeaders);
+      expect(before.status).toBe(200);
+      const removal = await send(
+        'PUT',
+        `/roles/${role.id}`,
+        {
+          users: {
+            __op: 'RemoveRelation',
+            objects: [{ __type: 'Pointer', className: '_User', objectId: user.id }],
+          },
+        },
+        masterHeaders
+      );
+      expect(removal.status).toBe(200);
+      const after = await send('GET', `/classes/Secret/${object.id}`, undefined, sessionHeaders);
+      expect(after.status).toBe(404);
+      expect(after.data.code).toBe(Parse.Error.OBJECT_NOT_FOUND);
+    });
+  });
+
+  describe('(GHSA-x3vp-846m-qmf3) Include and subquery of a class whose beforeFind trigger returns objects', () => {
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+    };
+    const masterKey = { 'X-Parse-Master-Key': 'test' };
+    const includeNotAllowed = {
+      code: Parse.Error.INVALID_QUERY,
+      error: 'Including the objects of pointer fields is not allowed',
+    };
+    let holder;
+
+    const find = (params, extraHeaders = {}) =>
+      request({
+        url: 'http://localhost:8378/1/classes/Holder',
+        headers: { ...headers, ...extraHeaders },
+        qs: params,
+      }).then(
+        response => response.data,
+        error => error.data
+      );
+    const graphQL = query =>
+      fetch('http://localhost:8378/graphql', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Parse-Application-Id': 'test',
+          'X-Parse-Javascript-Key': 'test',
+        },
+        body: JSON.stringify({ query }),
+      }).then(response => response.json());
+    // Subqueries on the class whose trigger returns objects
+    const subqueries = () => {
+      const relatedTo = {
+        $relatedTo: {
+          object: { __type: 'Pointer', className: 'Holder', objectId: holder.id },
+          key: 'vaults',
+        },
+      };
+      const secret = { code: { $regex: '^SEC' } };
+      return {
+        $inQuery: { vault: { $inQuery: { className: 'Vault', where: secret } } },
+        $notInQuery: { vault: { $notInQuery: { className: 'Vault', where: secret } } },
+        $select: {
+          name: { $select: { query: { className: 'Vault', where: secret }, key: 'name' } },
+        },
+        $dontSelect: {
+          name: { $dontSelect: { query: { className: 'Vault', where: secret }, key: 'name' } },
+        },
+        '$inQuery redirected to the class': {
+          vault: {
+            $inQuery: { className: 'Holder', where: relatedTo, redirectClassNameForKey: 'vaults' },
+          },
+        },
+      };
+    };
+
+    beforeEach(async () => {
+      await reconfigureServer({
+        mountGraphQL: true,
+        requestComplexity: { allowInclude: false, allowSubqueries: false },
+      });
+      const visible = new Parse.Object('Vault', { name: 'visible', code: 'PUB-111' });
+      const hidden = new Parse.Object('Vault', { name: 'hidden', code: 'SECRET-777' });
+      await Parse.Object.saveAll([visible, hidden]);
+      holder = new Parse.Object('Holder', { name: 'hidden', vault: hidden });
+      holder.relation('vaults').add([visible, hidden]);
+      await holder.save();
+      // The trigger returns only the visible object
+      Parse.Cloud.beforeFind('Vault', () => [visible]);
+    });
+
+    it('rejects an include of the class without the master key when includes are not allowed', async () => {
+      const options = {
+        include: { include: 'vault' },
+        'include=*': { include: '*' },
+        keys: { keys: 'vault.code' },
+        excludeKeys: { excludeKeys: 'vault.name' },
+      };
+      for (const [context, params] of Object.entries(options)) {
+        expect(await find(params))
+          .withContext(context)
+          .toEqual(includeNotAllowed);
+      }
+    });
+
+    it('rejects a subquery on the class without the master key when subqueries are not allowed', async () => {
+      for (const [context, where] of Object.entries(subqueries())) {
+        expect(await find({ where: JSON.stringify(where) }))
+          .withContext(context)
+          .toEqual({
+            code: Parse.Error.INVALID_QUERY,
+            error: `${context.split(' ')[0]} operator is not allowed`,
+          });
+      }
+    });
+
+    it('rejects an include and a subquery of the class through the GraphQL API without the master key', async () => {
+      const include = await graphQL('{ holders { edges { node { vault { code } } } } }');
+      expect(include.errors?.[0]?.extensions?.code).toBe(Parse.Error.INVALID_QUERY);
+      expect(include.errors?.[0]?.message).toBe(includeNotAllowed.error);
+      const subquery = await graphQL(
+        '{ holders(where: { vault: { have: { code: { equalTo: "SECRET-777" } } } }) { edges { node { name } } } }'
+      );
+      expect(subquery.errors?.[0]?.extensions?.code).toBe(Parse.Error.INVALID_QUERY);
+      expect(subquery.errors?.[0]?.message).toBe('$inQuery operator is not allowed');
+    });
+
+    it('allows a GraphQL query that selects no field of a pointer field when includes are not allowed', async () => {
+      const response = await graphQL('{ holders { edges { node { name } } } }');
+      expect(response.errors).toBeUndefined();
+      expect(response.data.holders.edges.map(edge => edge.node.name)).toEqual(['hidden']);
+    });
+
+    it('allows an include and a subquery with the master key when they are not allowed for clients', async () => {
+      const included = await find({ include: 'vault' }, masterKey);
+      expect(included.results.map(result => result.vault.name)).toEqual(['hidden']);
+      for (const [context, where] of Object.entries(subqueries())) {
+        const response = await find({ where: JSON.stringify(where) }, masterKey);
+        expect(response.results).withContext(context).toBeInstanceOf(Array);
+      }
+    });
+  });
 });
