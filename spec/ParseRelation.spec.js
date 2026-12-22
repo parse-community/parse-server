@@ -140,36 +140,30 @@ describe('Parse.Relation testing', () => {
       );
   });
 
-  it('related at ordering optimizations', done => {
-    const ChildObject = Parse.Object.extend('ChildObject');
-    const childObjects = [];
-    for (let i = 0; i < 10; i++) {
-      childObjects.push(new ChildObject({ x: i }));
+  it('filters and sorts related objects before applying skip and limit', async () => {
+    const children = [];
+    for (let x = 0; x < 5; x++) {
+      children.push(await new ChildObject({ x }).save());
     }
+    const parent = new ParentObject();
+    const relation = parent.relation('child');
+    // Add the oldest object last so join order differs from creation order.
+    relation.add(children.slice(1));
+    await parent.save();
+    relation.add(children[0]);
+    await parent.save();
 
-    let parent;
-    let relation;
+    const newest = await relation.query().descending('createdAt').limit(2).find();
+    expect(newest.map(child => child.get('x'))).toEqual([4, 3]);
 
-    Parse.Object.saveAll(childObjects)
-      .then(function () {
-        const ParentObject = Parse.Object.extend('ParentObject');
-        parent = new ParentObject();
-        parent.set('x', 4);
-        relation = parent.relation('child');
-        relation.add(childObjects);
-        return parent.save();
-      })
-      .then(function () {
-        const query = relation.query();
-        query.descending('createdAt');
-        query.skip(1);
-        query.limit(3);
-        return query.find();
-      })
-      .then(function (list) {
-        expect(list.length).toBe(3);
-      })
-      .then(done, done.fail);
+    const page = await relation
+      .query()
+      .lessThan('x', 4)
+      .descending('createdAt')
+      .skip(1)
+      .limit(2)
+      .find();
+    expect(page.map(child => child.get('x'))).toEqual([2, 1]);
   });
 
   it('queries with relations', async () => {
