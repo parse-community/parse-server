@@ -1,3 +1,24 @@
+# [9.13.0-alpha.4](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.3...9.13.0-alpha.4) (2026-12-22)
+
+
+### Bug Fixes
+
+* MongoDB zstd compression uses Node.js library instead of installed `@mongodb-js/zstd` ([#11016](https://github.com/parse-community/parse-server/issues/11016)) ([6b7beb1](https://github.com/parse-community/parse-server/commit/6b7beb1bb7104074e4aa0fda85165e5c0494b7d4))
+
+# [9.13.0-alpha.3](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.2...9.13.0-alpha.3) (2026-12-22)
+
+
+### Bug Fixes
+
+* Include and subquery bypass the object list that a `beforeFind` trigger returns ([GHSA-x3vp-846m-qmf3](https://github.com/parse-community/parse-server/security/advisories/GHSA-x3vp-846m-qmf3)) ([#11011](https://github.com/parse-community/parse-server/issues/11011)) ([0de7f6a](https://github.com/parse-community/parse-server/commit/0de7f6a8b944c7791088c996b0ec5ccf4dedd3e7))
+
+# [9.13.0-alpha.2](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.1...9.13.0-alpha.2) (2026-12-21)
+
+
+### Bug Fixes
+
+* Role write that is rejected can clear the server cache ([GHSA-3m65-r3cm-m77q](https://github.com/parse-community/parse-server/security/advisories/GHSA-3m65-r3cm-m77q)) ([#11007](https://github.com/parse-community/parse-server/issues/11007)) ([c7feb95](https://github.com/parse-community/parse-server/commit/c7feb95fb7929c6c7df6b89cbf699ffd085ec9ab))
+
 # [9.13.0-alpha.1](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.17...9.13.0-alpha.1) (2026-12-21)
 
 
