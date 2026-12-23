@@ -622,6 +622,163 @@ describe('rest query', () => {
       expect(response.data.results[0].meta).toEqual({ title: 'a' });
     });
   });
+
+  describe('requestKeywordDenylist in query conditions', () => {
+    const headers = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+    };
+    const find = (where, { keys, ...options } = {}) =>
+      request({
+        headers: { ...headers, ...keys },
+        url: 'http://localhost:8378/1/classes/TestObject',
+        qs: { where: JSON.stringify(where), ...options },
+      }).then(
+        response => response.data,
+        error => error.data
+      );
+    const prohibited = keyword => ({
+      code: Parse.Error.INVALID_KEY_NAME,
+      error: `Prohibited keyword in request data: ${JSON.stringify(keyword)}.`,
+    });
+    // The computed key is an own key as in parsed JSON; a literal key would set the prototype
+    const proto = value => ({ ['__proto__']: value });
+
+    beforeEach(async () => {
+      await new Parse.Object('TestObject', { name: 'a', title: 'b', meta: { c: 1 } }).save();
+    });
+
+    it('rejects a prohibited keyword in the conditions of a find and a count query', async () => {
+      const code = { _bsontype: 'Code', code: 'return true;' };
+      const subquery = { className: 'TestObject', where: { constructor: 'a' } };
+      for (const [where, keyword] of [
+        [proto('a'), { key: '__proto__' }],
+        [{ constructor: 'a' }, { key: 'constructor' }],
+        [{ 'meta.constructor.name': 'a' }, { key: 'constructor' }],
+        [{ $or: [{ name: 'a' }, proto({ name: 'a' })] }, { key: '__proto__' }],
+        [{ name: { $in: ['a', { constructor: 'a' }] } }, { key: 'constructor' }],
+        [{ name: { $select: { query: subquery, key: 'name' } } }, { key: 'constructor' }],
+        [{ owner: { $inQuery: subquery } }, { key: 'constructor' }],
+        [{ meta: code }, { key: '_bsontype', value: 'Code' }],
+        [{ meta: { $ne: code } }, { key: '_bsontype', value: 'Code' }],
+      ]) {
+        const context = JSON.stringify(where);
+        expect(await find(where))
+          .withContext(context)
+          .toEqual(prohibited(keyword));
+        expect(await find(where, { count: 1, limit: 0 }))
+          .withContext(`count ${context}`)
+          .toEqual(prohibited(keyword));
+      }
+    });
+
+    it('rejects a prohibited keyword with the master key and the maintenance key', async () => {
+      for (const keys of [
+        { 'X-Parse-Master-Key': 'test' },
+        { 'X-Parse-Maintenance-Key': 'testing' },
+      ]) {
+        expect(await find({ constructor: 'a' }, { keys }))
+          .withContext(Object.keys(keys)[0])
+          .toEqual(prohibited({ key: 'constructor' }));
+      }
+    });
+
+    it('rejects a prohibited keyword in a Cloud Code query', async () => {
+      Parse.Cloud.define('query', async ({ params }) => {
+        const query = new Parse.Query('TestObject').equalTo('constructor', 'a');
+        return query[params.method]({ useMasterKey: true });
+      });
+      for (const method of ['find', 'first', 'count']) {
+        await expectAsync(Parse.Cloud.run('query', { method }))
+          .withContext(method)
+          .toBeRejectedWith(
+            new Parse.Error(
+              Parse.Error.INVALID_KEY_NAME,
+              'Prohibited keyword in request data: {"key":"constructor"}.'
+            )
+          );
+      }
+    });
+
+    it('rejects a prohibited keyword before a beforeFind trigger changes the conditions', async () => {
+      const trigger = jasmine.createSpy('trigger').and.callFake(({ query }) => {
+        const copy = Object.assign({}, query.toJSON().where);
+        return query.withJSON({ where: { $and: [copy, { title: 'b' }] } });
+      });
+      Parse.Cloud.beforeFind('TestObject', trigger);
+      expect(await find(proto({ name: 'a' }))).toEqual(prohibited({ key: '__proto__' }));
+      expect(trigger).not.toHaveBeenCalled();
+      expect((await find({ name: 'a' })).results?.length).toBe(1);
+      expect(trigger).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not apply requestKeywordDenylist to a condition that a beforeFind trigger adds', async () => {
+      await reconfigureServer({ requestKeywordDenylist: [{ key: 'title' }] });
+      Parse.Cloud.beforeFind('TestObject', ({ query }) => {
+        query.equalTo('title', 'b');
+      });
+      expect((await find({ name: 'a' })).results?.length).toBe(1);
+      expect(await find({ title: 'b' })).toEqual(prohibited({ key: 'title' }));
+    });
+
+    it('applies a custom requestKeywordDenylist to query conditions', async () => {
+      const key = { key: 'a[K]ey' };
+      const value = { value: 'aValue[123]' };
+      const keyAndValue = { key: 'title', value: '^x' };
+      await reconfigureServer({ requestKeywordDenylist: [key, value, keyAndValue] });
+      expect(await find({ aKey: 'a' })).toEqual(prohibited(key));
+      expect(await find({ name: { $in: ['a', 'aValue1'] } })).toEqual(prohibited(value));
+      expect(await find({ title: 'xyz' })).toEqual(prohibited(keyAndValue));
+      for (const where of [{ title: 'b' }, { name: { $ne: 'xyz' } }, { name: { $ne: 'aKey' } }]) {
+        expect((await find(where)).results?.length)
+          .withContext(JSON.stringify(where))
+          .toBe(1);
+      }
+    });
+
+    it('does not apply requestKeywordDenylist to the lookups of a session, role or include', async () => {
+      const user = await Parse.User.signUp('user', 'password');
+      const session = { 'X-Parse-Session-Token': user.getSessionToken() };
+      const child = new Parse.Role('Child', new Parse.ACL());
+      child.getUsers().add(user);
+      await child.save(null, { useMasterKey: true });
+      const parent = new Parse.Role('Parent', new Parse.ACL());
+      parent.getRoles().add(child);
+      await parent.save(null, { useMasterKey: true });
+      const acl = new Parse.ACL();
+      acl.setRoleReadAccess(parent, true);
+      const other = await new Parse.Object('OtherObject', { name: 'c' }).save();
+      const object = new Parse.Object('TestObject', { name: 'd', other });
+      await object.save({ ACL: acl }, { useMasterKey: true });
+      const requestKeywordDenylist = [
+        'sessionToken',
+        'users',
+        'roles',
+        'objectId',
+        '__type',
+        '\\$',
+      ].map(key => ({ key }));
+      await reconfigureServer({ requestKeywordDenylist });
+      const { results } = await find({ name: 'd' }, { keys: session, include: 'other' });
+      expect(results?.map(result => [result.name, result.other.name])).toEqual([['d', 'c']]);
+      expect(await find({ name: { $ne: 'd' } }, { keys: session })).toEqual(
+        prohibited({ key: '\\$' })
+      );
+    });
+
+    it('allows query conditions without a prohibited keyword', async () => {
+      for (const where of [
+        {},
+        { name: 'a', title: { $exists: true }, 'meta.c': { $gt: 0 } },
+        { $or: [{ name: 'constructor' }, { name: { $regex: '^a' } }] },
+        { name: { $in: ['a', '__proto__', '_bsontype'] } },
+      ]) {
+        expect((await find(where)).results?.length)
+          .withContext(JSON.stringify(where))
+          .toBe(1);
+      }
+    });
+  });
 });
 
 describe('RestQuery.each', () => {

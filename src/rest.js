@@ -15,6 +15,7 @@ var triggers = require('./triggers');
 const Auth = require('./Auth');
 const { enforceRoleSecurity } = require('./SharedRest');
 const { createSanitizedError } = require('./Error');
+const Utils = require('./Utils');
 
 function checkTriggers(className, config, types) {
   return types.some(triggerType => {
@@ -60,6 +61,16 @@ async function runFindTriggers(
         Parse.Error.INVALID_QUERY,
         'Using the explain query parameter requires the master key'
       );
+    }
+  }
+
+  // Reject prohibited keywords in the query conditions before a trigger can change them, because a
+  // copy of the conditions can hide a `__proto__` key
+  if (restWhere) {
+    try {
+      Utils.checkProhibitedKeywords(config, restWhere);
+    } catch (error) {
+      throw new Parse.Error(Parse.Error.INVALID_KEY_NAME, `${error}`);
     }
   }
 
