@@ -64,16 +64,6 @@ async function runFindTriggers(
     }
   }
 
-  // Reject prohibited keywords in the query conditions before a trigger can change them, because a
-  // copy of the conditions can hide a `__proto__` key
-  if (restWhere) {
-    try {
-      Utils.checkProhibitedKeywords(config, restWhere);
-    } catch (error) {
-      throw new Parse.Error(Parse.Error.INVALID_KEY_NAME, `${error}`);
-    }
-  }
-
   // Run beforeFind trigger - may modify query or return objects directly
   let result = await triggers.maybeRunQueryTrigger(
     triggers.Types.beforeFind,
@@ -181,6 +171,21 @@ async function runFindTriggers(
   });
 
   return query.execute();
+}
+
+// Rejects prohibited keywords in the query conditions of a request. A handler that passes conditions
+// of a request to `find` has to call this first. `find` does not check, because the server also uses
+// it with its own conditions, which must not be restricted. For the same reason a request with the
+// master key or maintenance key is not checked: LiveQuery looks up the roles of a user that way.
+function checkWhereKeywords(config, auth, restWhere) {
+  if (!restWhere || auth.isMaster || auth.isMaintenance) {
+    return;
+  }
+  try {
+    Utils.checkProhibitedKeywords(config, restWhere);
+  } catch (error) {
+    throw new Parse.Error(Parse.Error.INVALID_KEY_NAME, `${error}`);
+  }
 }
 
 // Returns a promise for an object with optional keys 'results' and 'count'.
@@ -384,6 +389,7 @@ function handleSessionMissingError(error, className, auth, config) {
 }
 
 module.exports = {
+  checkWhereKeywords,
   create,
   del,
   find,

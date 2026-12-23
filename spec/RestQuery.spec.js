@@ -637,6 +637,15 @@ describe('rest query', () => {
         response => response.data,
         error => error.data
       );
+    const graphQL = async (query, { keys, variables } = {}) => {
+      const response = await request({
+        method: 'POST',
+        headers: { ...headers, ...keys, 'Content-Type': 'application/json' },
+        url: 'http://localhost:8378/graphql',
+        body: JSON.stringify({ query, variables }),
+      }).catch(error => error);
+      return response.data;
+    };
     const prohibited = keyword => ({
       code: Parse.Error.INVALID_KEY_NAME,
       error: `Prohibited keyword in request data: ${JSON.stringify(keyword)}.`,
@@ -670,23 +679,40 @@ describe('rest query', () => {
           .withContext(`count ${context}`)
           .toEqual(prohibited(keyword));
       }
+      const response = await request({
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        url: 'http://localhost:8378/1/classes/TestObject',
+        body: { _method: 'GET', where: JSON.stringify({ constructor: 'a' }) },
+      }).catch(error => error);
+      expect(response.data).toEqual(prohibited({ key: 'constructor' }));
     });
 
-    it('rejects a prohibited keyword with the master key and the maintenance key', async () => {
+    it('rejects a prohibited keyword in the conditions of a GraphQL query', async () => {
+      await reconfigureServer({ mountGraphQL: true, requestKeywordDenylist: [{ key: 'title' }] });
+      const count = where => graphQL(`{ testObjects(where: { ${where} }) { count } }`);
+      expect((await count('name: { equalTo: "a" }')).data).toEqual({ testObjects: { count: 1 } });
+      const { errors } = await count('title: { equalTo: "b" }');
+      expect(errors?.[0].message).toBe(prohibited({ key: 'title' }).error);
+    });
+
+    it('does not apply requestKeywordDenylist to a query with the master key or the maintenance key', async () => {
+      await reconfigureServer({ requestKeywordDenylist: [{ key: 'title' }] });
+      expect(await find({ title: 'b' })).toEqual(prohibited({ key: 'title' }));
       for (const keys of [
         { 'X-Parse-Master-Key': 'test' },
         { 'X-Parse-Maintenance-Key': 'testing' },
       ]) {
-        expect(await find({ constructor: 'a' }, { keys }))
+        expect((await find({ title: 'b' }, { keys })).results?.length)
           .withContext(Object.keys(keys)[0])
-          .toEqual(prohibited({ key: 'constructor' }));
+          .toBe(1);
       }
     });
 
     it('rejects a prohibited keyword in a Cloud Code query', async () => {
       Parse.Cloud.define('query', async ({ params }) => {
         const query = new Parse.Query('TestObject').equalTo('constructor', 'a');
-        return query[params.method]({ useMasterKey: true });
+        return query[params.method]();
       });
       for (const method of ['find', 'first', 'count']) {
         await expectAsync(Parse.Cloud.run('query', { method }))
@@ -764,6 +790,99 @@ describe('rest query', () => {
       expect(await find({ name: { $ne: 'd' } }, { keys: session })).toEqual(
         prohibited({ key: '\\$' })
       );
+    });
+
+    it('does not apply requestKeywordDenylist to the lookup of the current user and session', async () => {
+      const user = await Parse.User.signUp('user', 'password');
+      const session = { 'X-Parse-Session-Token': user.getSessionToken() };
+      await reconfigureServer({
+        mountGraphQL: true,
+        requestKeywordDenylist: [{ key: 'sessionToken' }, { value: user.id }],
+      });
+      const send = options =>
+        request({ headers: { ...headers, ...session }, ...options }).catch(error => error);
+      const url = 'http://localhost:8378/1';
+      expect((await send({ url: `${url}/users/me` })).data.objectId).toBe(user.id);
+      expect((await send({ url: `${url}/sessions/me` })).data.user?.objectId).toBe(user.id);
+      expect((await graphQL('{ viewer { user { objectId } } }', { keys: session })).data).toEqual({
+        viewer: { user: { objectId: user.id } },
+      });
+      expect((await send({ url: `${url}/logout`, method: 'POST' })).data).toEqual({});
+    });
+
+    it('does not apply requestKeywordDenylist to the condition of a GraphQL relation field', async () => {
+      const child = await new Parse.Object('TestObject', { name: 'child' }).save();
+      const parent = new Parse.Object('TestObject', { name: 'parent' });
+      parent.relation('children').add(child);
+      await parent.save();
+      await reconfigureServer({
+        mountGraphQL: true,
+        requestKeywordDenylist: [{ key: 'relatedTo' }, { key: 'title' }],
+      });
+      const children = where =>
+        graphQL(`{ testObject(id: "${parent.id}") { children${where} { edges { node { name } } } } }`);
+      expect((await children('')).data?.testObject).toEqual({
+        children: { edges: [{ node: { name: 'child' } }] },
+      });
+      const { errors } = await children('(where: { title: { equalTo: "b" } })');
+      expect(errors?.[0].message).toBe(prohibited({ key: 'title' }).error);
+    });
+
+    it('uses the checked conditions for every object of a GraphQL relation field', async () => {
+      const parents = [];
+      for (const name of ['parent1', 'parent2']) {
+        const child = new Parse.Object('TestObject', { name: `child of ${name}`, meta: { c: 2 } });
+        const parent = new Parse.Object('TestObject', { name });
+        parent.relation('children').add(await child.save());
+        parents.push(await parent.save());
+      }
+      await reconfigureServer({ mountGraphQL: true });
+      // The objects share the conditions of the variable
+      const { data, errors } = await graphQL(
+        `query ($ids: [ID!], $where: TestObjectWhereInput) {
+          testObjects(where: { objectId: { in: $ids } }, order: [name_ASC]) {
+            edges { node { children(where: $where) { edges { node { name } } } } }
+          }
+        }`,
+        {
+          variables: {
+            ids: parents.map(parent => parent.id),
+            where: { meta: { equalTo: { key: 'c', value: 2 } } },
+          },
+        }
+      );
+      expect(errors).toBeUndefined();
+      expect(data?.testObjects.edges.map(edge => edge.node.children.edges)).toEqual([
+        [{ node: { name: 'child of parent1' } }],
+        [{ node: { name: 'child of parent2' } }],
+      ]);
+    });
+
+    it('does not apply requestKeywordDenylist to the condition that the server adds for a push', async () => {
+      const send = jasmine.createSpy('send').and.resolveTo([]);
+      const push = { adapter: { send, getValidPushTypes: () => ['ios'] } };
+      await reconfigureServer({ push, requestKeywordDenylist: [{ key: 'exists' }] });
+      const installation = { deviceType: 'ios', deviceToken: 'a', installationId: 'b' };
+      await new Parse.Installation(installation).save(null, { useMasterKey: true });
+      const id = await Parse.Push.send({ where: {}, data: { alert: 'a' } }, { useMasterKey: true });
+      let status;
+      while (!['succeeded', 'failed'].includes(status)) {
+        await jasmine.timeout(50);
+        status = (await Parse.Push.getPushStatus(id, { useMasterKey: true })).get('status');
+      }
+      expect(status).toBe('succeeded');
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not apply requestKeywordDenylist to the object ID of a get request', async () => {
+      const { id } = await new Parse.Object('TestObject', { name: 'c' }).save();
+      const url = `http://localhost:8378/1/classes/TestObject/${id}`;
+      for (const keyword of [{ key: 'objectId' }, { key: 'objectId', value: id }, { value: id }]) {
+        await reconfigureServer({ requestKeywordDenylist: [keyword] });
+        const response = await request({ headers, url }).catch(error => error);
+        expect(response.data.name).withContext(JSON.stringify(keyword)).toBe('c');
+        expect(await find({ objectId: id })).toEqual(prohibited(keyword));
+      }
     });
 
     it('allows query conditions without a prohibited keyword', async () => {
