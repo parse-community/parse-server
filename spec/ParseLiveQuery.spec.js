@@ -12,6 +12,43 @@ const validatorFail = () => {
 };
 
 describe('ParseLiveQuery', function () {
+  it('nested sibling snapshot after Increment matches stored data without afterSave', async () => {
+    const obj = await new TestObject().save({ stats: { views: 5, untouched: 'kept' } });
+    const query = new Parse.Query(TestObject);
+    query.equalTo('objectId', obj.id);
+    const subscription = await query.subscribe();
+    try {
+      const updated = new Promise(resolve => subscription.on('update', resolve));
+      await request({
+        method: 'PUT',
+        url: `http://localhost:8378/1/classes/TestObject/${obj.id}`,
+        headers: {
+          'X-Parse-Application-Id': 'test',
+          'X-Parse-Master-Key': 'test',
+          'Content-Type': 'application/json',
+        },
+        body: {
+          'stats.views': { __op: 'Increment', amount: 1 },
+          'stats.title': 'after',
+          'stats.active': false,
+          'stats.metadata': { source: 'rest' },
+        },
+      });
+      const eventObject = await updated;
+      const stored = await new Parse.Query(TestObject).get(obj.id, { useMasterKey: true });
+      expect(stored.get('stats')).toEqual({
+        views: 6,
+        untouched: 'kept',
+        title: 'after',
+        active: false,
+        metadata: { source: 'rest' },
+      });
+      expect(eventObject.get('stats')).toEqual(stored.get('stats'));
+    } finally {
+      await subscription.unsubscribe();
+    }
+  });
+
   beforeEach(() => {
     Parse.CoreManager.getLiveQueryController().setDefaultLiveQueryClient(null);
   });
