@@ -1945,8 +1945,9 @@ class DatabaseController {
         if (Object.prototype.hasOwnProperty.call(query, key)) {
           return this.reduceAndOperation({ $and: [queryClause, query] });
         }
-        // otherwise just add the constaint
-        return Object.assign({}, query, queryClause);
+        // otherwise just add the constraint; unlike `Object.assign`, the spread keeps a `__proto__` key
+        // of the query as an own key, so that `validateQuery` rejects it
+        return { ...query, ...queryClause };
       });
 
       return queries.length === 1 ? queries[0] : this.reduceOrOperation({ $or: queries });
