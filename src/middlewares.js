@@ -13,6 +13,7 @@ import { pathToRegexp } from 'path-to-regexp';
 import RedisStore from 'rate-limit-redis';
 import { createClient } from 'redis';
 import { BlockList, isIPv4 } from 'net';
+import crypto from 'crypto';
 import { createSanitizedHttpError, createSanitizedError } from './Error';
 
 export const DEFAULT_ALLOWED_HEADERS =
@@ -681,6 +682,26 @@ const isInternalRequest = request =>
   request.socket?.remoteAddress === '127.0.0.1' &&
   request.headers?.['x-forwarded-for'] === undefined;
 
+export const getRateLimitRedisPrefix = (route, appId) => {
+  const normalizedMethods = Array.isArray(route.requestMethods)
+    ? [...route.requestMethods].sort()
+    : Utils.isRegExp(route.requestMethods)
+      ? route.requestMethods.toString()
+      : route.requestMethods ?? null;
+  const identity = JSON.stringify({
+    appId: appId ?? null,
+    requestPath: route.requestPath,
+    requestMethods: normalizedMethods,
+    zone: route.zone || RateLimitOptions.zone.default,
+    requestTimeWindow: route.requestTimeWindow,
+    requestCount: route.requestCount,
+    includeMasterKey: Boolean(route.includeMasterKey),
+    includeInternalRequests: Boolean(route.includeInternalRequests),
+  });
+  const hash = crypto.createHash('sha256').update(identity).digest('hex').slice(0, 16);
+  return `rl:${hash}:`;
+};
+
 export const addRateLimit = (route, config, cloud) => {
   if (typeof config === 'string') {
     config = Config.get(config);
@@ -718,6 +739,7 @@ export const addRateLimit = (route, config, cloud) => {
     };
     redisStore.connectionPromise();
     redisStore.store = new RedisStore({
+      prefix: getRateLimitRedisPrefix(route, config?.appId),
       sendCommand: async (...args) => {
         await redisStore.connectionPromise();
         return client.sendCommand(args);
