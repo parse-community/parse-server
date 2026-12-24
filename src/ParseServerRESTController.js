@@ -89,10 +89,14 @@ function ParseServerRESTController(applicationId, router) {
               }
             })
             .catch(error => {
+              // Only inspect batch item errors when an array was rejected; rethrow adapter errors intact
               if (
-                error &&
+                Array.isArray(error) &&
                 error.find(
-                  errorItem => typeof errorItem.error === 'object' && errorItem.error.code === 251
+                  errorItem =>
+                    errorItem?.error &&
+                    typeof errorItem.error === 'object' &&
+                    errorItem.error.code === 251
                 ) &&
                 transactionRetries > 0
               ) {

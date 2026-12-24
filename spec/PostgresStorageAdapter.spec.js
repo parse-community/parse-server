@@ -597,6 +597,98 @@ describe_only_db('postgres')('PostgresStorageAdapter', () => {
     expect(indexes.find(index => index.indexname === 'name_idx')).toBeUndefined();
     await dropTable(adapter._client, className);
   });
+
+  describe('transactional session', () => {
+    it('aborts a transactional session cleanly and rolls back writes', async () => {
+      const className = 'TxAbortTest';
+      const schema = {
+        fields: {
+          objectId: { type: 'String' },
+          key: { type: 'String' },
+        },
+      };
+      await dropTable(adapter._client, className);
+      await adapter.createClass(className, schema);
+      const session = await adapter.createTransactionalSession();
+
+      const pendingWrite = adapter.createObject(
+        className,
+        schema,
+        { objectId: 'txObj1', key: 'rolledBackValue' },
+        session
+      );
+      await expectAsync(adapter.abortTransactionalSession(session)).toBeResolved();
+      await expectAsync(pendingWrite).toBeResolved();
+
+      const rows = await adapter.find(className, schema, {}, {});
+      expect(rows).toEqual([]);
+    });
+
+    it('aborts cleanly even when a query inside the transaction already failed in SQL', async () => {
+      const className = 'TxSqlFailTest';
+      const schema = {
+        fields: {
+          objectId: { type: 'String' },
+          key: { type: 'String' },
+        },
+      };
+      await dropTable(adapter._client, className);
+      await adapter.createClass(className, schema);
+      const session = await adapter.createTransactionalSession();
+
+      const firstWrite = adapter.createObject(
+        className,
+        schema,
+        { objectId: 'dupId', key: 'first' },
+        session
+      );
+      const duplicateWrite = adapter.createObject(
+        className,
+        schema,
+        { objectId: 'dupId', key: 'second' },
+        session
+      );
+
+      await expectAsync(firstWrite).toBeResolved();
+      await expectAsync(duplicateWrite).toBeRejected();
+      await expectAsync(adapter.abortTransactionalSession(session)).toBeResolved();
+
+      const rows = await adapter.find(className, schema, {}, {});
+      expect(rows).toEqual([]);
+    });
+
+    it('aborts an empty transactional session cleanly', async () => {
+      const session = await adapter.createTransactionalSession();
+      await expectAsync(adapter.abortTransactionalSession(session)).toBeResolved();
+    });
+
+    it('re-throws when rollback itself fails during abortTransactionalSession', async () => {
+      let rejectResult;
+      const fakeSession = {
+        batch: [],
+        reject: () => rejectResult(new Error('rollback failed')),
+        result: new Promise((...args) => {
+          rejectResult = args[1];
+        }),
+      };
+      await expectAsync(adapter.abortTransactionalSession(fakeSession)).toBeRejectedWithError(
+        'rollback failed'
+      );
+    });
+
+    it('rejects createTransactionalSession when tx fails before entering callback', async () => {
+      const txSpy = spyOn(adapter._client, 'tx').and.callFake(() =>
+        Promise.reject(new Error('connect failed'))
+      );
+      try {
+        await expectAsync(adapter.createTransactionalSession()).toBeRejectedWithError(
+          'connect failed'
+        );
+      } finally {
+        txSpy.and.callThrough();
+      }
+    });
+  });
 });
 
 describe_only_db('postgres')('PostgresStorageAdapter shutdown', () => {

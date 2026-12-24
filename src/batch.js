@@ -196,11 +196,15 @@ async function handleBatch(router, req) {
           }
         })
         .catch(error => {
+          // Guard against errors carrying a non-array `response` property
           if (
             error &&
-            error.response &&
+            Array.isArray(error.response) &&
             error.response.find(
-              errorItem => typeof errorItem.error === 'object' && errorItem.error.code === 251
+              errorItem =>
+                errorItem?.error &&
+                typeof errorItem.error === 'object' &&
+                errorItem.error.code === 251
             ) &&
             transactionRetries > 0
           ) {

@@ -2083,18 +2083,24 @@ class DatabaseController {
     if (!this._transactionalSession) {
       throw new Error('There is no transactional session to commit');
     }
-    return this.adapter.commitTransactionalSession(this._transactionalSession).then(() => {
-      this._transactionalSession = null;
-    });
+    return Promise.resolve()
+      .then(() => this.adapter.commitTransactionalSession(this._transactionalSession))
+      .finally(() => {
+        // Always clear session so failed commits do not leave a stale session on the controller
+        this._transactionalSession = null;
+      });
   }
 
   abortTransactionalSession() {
     if (!this._transactionalSession) {
       throw new Error('There is no transactional session to abort');
     }
-    return this.adapter.abortTransactionalSession(this._transactionalSession).then(() => {
-      this._transactionalSession = null;
-    });
+    return Promise.resolve()
+      .then(() => this.adapter.abortTransactionalSession(this._transactionalSession))
+      .finally(() => {
+        // Always clear session so failed rollbacks do not leave a stale session on the controller
+        this._transactionalSession = null;
+      });
   }
 
   // TODO: create indexes on first creation of a _User object. Otherwise it's impossible to

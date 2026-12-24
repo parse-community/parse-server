@@ -275,6 +275,10 @@ describe('ParseServerRESTController', () => {
           fail();
         } catch (error) {
           expect(error).toBeDefined();
+          expect(Array.isArray(error)).toBe(true);
+          expect(error.length).toBe(18);
+          expect(error[0].success.objectId).toBeDefined();
+          expect(error[1].error.code).toBe(Parse.Error.INCORRECT_TYPE);
           const query = new Parse.Query('MyObject');
           const results = await query.find();
           expect(results.length).toBe(0);
@@ -492,6 +496,82 @@ describe('ParseServerRESTController', () => {
         expect(myObject2DBCalls > 0).toEqual(true);
         expect(myObject3DBCalls % 2).toEqual(0);
         expect(myObject3DBCalls > 0).toEqual(true);
+      });
+
+      it('re-throws non-array commit error without throwing error.find TypeError', async () => {
+        const myObject = new Parse.Object('MyObject');
+        await myObject.save({ key: 'stringField' });
+        await myObject.destroy();
+
+        const Config = require('../lib/Config');
+        const config = Config.get(Parse.applicationId);
+        const origAbort = config.database.adapter.abortTransactionalSession.bind(
+          config.database.adapter
+        );
+        spyOn(config.database.adapter, 'commitTransactionalSession').and.callFake(async session => {
+          await origAbort(session);
+          throw new Error('commit failed');
+        });
+
+        await expectAsync(
+          RESTController.request(
+            'POST',
+            'batch',
+            {
+              requests: [{ method: 'POST', path: '/1/classes/MyObject', body: { key: 'value1' } }],
+              transaction: true,
+            },
+            {},
+            config
+          )
+        ).toBeRejectedWithError('commit failed');
+        expect(config.database._transactionalSession).toBeNull();
+      });
+
+      it('clears transactional session on rollback and allows another transactional batch on the same config', async () => {
+        const myObject = new Parse.Object('MyObject');
+        await myObject.save({ key: 'stringField' });
+        await myObject.destroy();
+
+        const Config = require('../lib/Config');
+        const config = Config.get(Parse.applicationId);
+
+        let caught;
+        try {
+          await RESTController.request(
+            'POST',
+            'batch',
+            {
+              requests: [
+                { method: 'POST', path: '/1/classes/MyObject', body: { key: 'value1' } },
+                { method: 'POST', path: '/1/classes/MyObject', body: { key: 10 } },
+              ],
+              transaction: true,
+            },
+            {},
+            config
+          );
+          fail('should fail');
+        } catch (error) {
+          caught = error;
+        }
+        expect(Array.isArray(caught)).toBe(true);
+        expect(config.database._transactionalSession).toBeNull();
+
+        const ok = await RESTController.request(
+          'POST',
+          'batch',
+          {
+            requests: [{ method: 'POST', path: '/1/classes/MyObject', body: { key: 'value2' } }],
+            transaction: true,
+          },
+          {},
+          config
+        );
+        expect(ok.length).toBe(1);
+        expect(ok[0].success.objectId).toBeDefined();
+        const results = await new Parse.Query('MyObject').find();
+        expect(results.map(r => r.get('key'))).toEqual(['value2']);
       });
     });
   }
