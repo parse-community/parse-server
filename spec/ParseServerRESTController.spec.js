@@ -573,6 +573,52 @@ describe('ParseServerRESTController', () => {
         const results = await new Parse.Query('MyObject').find();
         expect(results.map(r => r.get('key'))).toEqual(['value2']);
       });
+
+      it('aborts transactional session when direct-access sub-request dispatch throws synchronously', async () => {
+        const myObject = new Parse.Object('MyObject');
+        await myObject.save({ key: 'stringField' });
+        await myObject.destroy();
+
+        const Config = require('../lib/Config');
+        const config = Config.get(Parse.applicationId);
+        const abortSpy = spyOn(config.database, 'abortTransactionalSession').and.callThrough();
+
+        await expectAsync(
+          RESTController.request(
+            'POST',
+            'batch',
+            {
+              requests: [
+                { method: 'POST', path: '/1/classes/MyObject', body: { key: 'value1' } },
+                { method: 'POST', path: 123, body: {} },
+              ],
+              transaction: true,
+            },
+            {},
+            config
+          )
+        ).toBeRejectedWithError(TypeError);
+
+        expect(abortSpy).toHaveBeenCalledTimes(1);
+        await expectAsync(abortSpy.calls.first().returnValue).toBeResolved();
+        expect(config.database._transactionalSession).toBeNull();
+        const results = await new Parse.Query('MyObject').find();
+        expect(results.length).toBe(0);
+
+        const ok = await RESTController.request(
+          'POST',
+          'batch',
+          {
+            requests: [{ method: 'POST', path: '/1/classes/MyObject', body: { key: 'value2' } }],
+            transaction: true,
+          },
+          {},
+          config
+        );
+        expect(ok.length).toBe(1);
+        const saved = await new Parse.Query('MyObject').find();
+        expect(saved.map(r => r.get('key'))).toEqual(['value2']);
+      });
     });
   }
 

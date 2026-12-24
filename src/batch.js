@@ -157,27 +157,39 @@ async function handleBatch(router, req) {
       initialPromise = req.config.database.createTransactionalSession();
     }
 
-    return initialPromise.then(() => {
-      const promises = req.body?.requests.map(restRequest => {
-        const routablePath = makeRoutablePath(restRequest.path);
+    return initialPromise.then(async () => {
+      const promises = [];
+      try {
+        for (const restRequest of req.body?.requests || []) {
+          const routablePath = makeRoutablePath(restRequest.path);
 
-        // Construct a request that we can send to a handler
-        const request = {
-          body: restRequest.body,
-          config: req.config,
-          auth: req.auth,
-          info: req.info,
-        };
+          // Construct a request that we can send to a handler
+          const request = {
+            body: restRequest.body,
+            config: req.config,
+            auth: req.auth,
+            info: req.info,
+          };
 
-        return router.tryRouteRequest(restRequest.method, routablePath, request).then(
-          response => {
-            return { success: response.response };
-          },
-          error => {
-            return { error: { code: error.code, error: error.message } };
-          }
-        );
-      });
+          promises.push(
+            router.tryRouteRequest(restRequest.method, routablePath, request).then(
+              response => {
+                return { success: response.response };
+              },
+              error => {
+                return { error: { code: error.code, error: error.message } };
+              }
+            )
+          );
+        }
+      } catch (error) {
+        if (req.body?.transaction === true) {
+          // Settle already-dispatched sub-requests before aborting so none write outside the tx
+          await Promise.allSettled(promises);
+          await req.config.database.abortTransactionalSession().catch(() => {});
+        }
+        throw error;
+      }
 
       return Promise.all(promises)
         .then(results => {
