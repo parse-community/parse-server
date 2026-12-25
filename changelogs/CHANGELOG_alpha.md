@@ -1,3 +1,59 @@
+# [9.13.0-alpha.7](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.6...9.13.0-alpha.7) (2026-12-24)
+
+
+### Bug Fixes
+
+* Login with auth data fails without create permission on the `_User` class ([#11023](https://github.com/parse-community/parse-server/issues/11023)) ([ee1b965](https://github.com/parse-community/parse-server/commit/ee1b9657293b10a5d82d5b0424099a54fb219818))
+
+# [9.13.0-alpha.6](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.5...9.13.0-alpha.6) (2026-12-24)
+
+
+### Bug Fixes
+
+* Query with a crafted key bypasses pointer permissions and protected fields ([GHSA-94mf-rrch-cwmc](https://github.com/parse-community/parse-server/security/advisories/GHSA-94mf-rrch-cwmc)) ([#11021](https://github.com/parse-community/parse-server/issues/11021)) ([45ba1b1](https://github.com/parse-community/parse-server/commit/45ba1b1047dc28f63082161b97461c2c5a72d13b))
+
+# [9.13.0-alpha.5](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.4...9.13.0-alpha.5) (2026-12-22)
+
+
+### Bug Fixes
+
+* Relation query bypasses the `beforeFind` trigger of the owning object's class ([GHSA-wf5f-gj9p-3m4h](https://github.com/parse-community/parse-server/security/advisories/GHSA-wf5f-gj9p-3m4h)) ([#11019](https://github.com/parse-community/parse-server/issues/11019)) ([ed2798a](https://github.com/parse-community/parse-server/commit/ed2798aa8e9bf4a91338a707e4157afcae6d343c))
+
+# [9.13.0-alpha.4](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.3...9.13.0-alpha.4) (2026-12-22)
+
+
+### Bug Fixes
+
+* MongoDB zstd compression uses Node.js library instead of installed `@mongodb-js/zstd` ([#11016](https://github.com/parse-community/parse-server/issues/11016)) ([6b7beb1](https://github.com/parse-community/parse-server/commit/6b7beb1bb7104074e4aa0fda85165e5c0494b7d4))
+
+# [9.13.0-alpha.3](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.2...9.13.0-alpha.3) (2026-12-22)
+
+
+### Bug Fixes
+
+* Include and subquery bypass the object list that a `beforeFind` trigger returns ([GHSA-x3vp-846m-qmf3](https://github.com/parse-community/parse-server/security/advisories/GHSA-x3vp-846m-qmf3)) ([#11011](https://github.com/parse-community/parse-server/issues/11011)) ([0de7f6a](https://github.com/parse-community/parse-server/commit/0de7f6a8b944c7791088c996b0ec5ccf4dedd3e7))
+
+# [9.13.0-alpha.2](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.1...9.13.0-alpha.2) (2026-12-21)
+
+
+### Bug Fixes
+
+* Role write that is rejected can clear the server cache ([GHSA-3m65-r3cm-m77q](https://github.com/parse-community/parse-server/security/advisories/GHSA-3m65-r3cm-m77q)) ([#11007](https://github.com/parse-community/parse-server/issues/11007)) ([c7feb95](https://github.com/parse-community/parse-server/commit/c7feb95fb7929c6c7df6b89cbf699ffd085ec9ab))
+
+# [9.13.0-alpha.1](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.17...9.13.0-alpha.1) (2026-12-21)
+
+
+### Features
+
+* Add option `allowClientRoleCreation` to disallow role creation by clients ([#11005](https://github.com/parse-community/parse-server/issues/11005)) ([c9daf48](https://github.com/parse-community/parse-server/commit/c9daf48b4bf2457970d85830be65734bd9ef73d1))
+
+## [9.12.1-alpha.17](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.16...9.12.1-alpha.17) (2026-12-20)
+
+
+### Bug Fixes
+
+* Array operation with many values can block the event loop ([GHSA-qpq8-9589-f9p9](https://github.com/parse-community/parse-server/security/advisories/GHSA-qpq8-9589-f9p9)) ([#11003](https://github.com/parse-community/parse-server/issues/11003)) ([3b5ce2d](https://github.com/parse-community/parse-server/commit/3b5ce2d3057fd72938d7f3338137a2dbf3563dc5))
+
 ## [9.12.1-alpha.16](https://github.com/parse-community/parse-server/compare/9.12.1-alpha.15...9.12.1-alpha.16) (2026-12-19)
 
 

@@ -87,6 +87,21 @@ module.exports = [
     solution: "Set 'requestComplexity.allowTextSearch' to 'false' to reject the '$text' query operator for requests without the master key, or to 'true' to keep allowing it.",
   },
   {
+    optionKey: 'requestComplexity.allowInclude',
+    changeNewDefault: 'false',
+    solution: "Set 'requestComplexity.allowInclude' to 'false' to reject including the objects that pointer fields point to for requests without the master key or maintenance key, also for queries in Cloud Code without the master key, or to 'true' to keep allowing it.",
+  },
+  {
+    optionKey: 'requestComplexity.allowSubqueries',
+    changeNewDefault: 'false',
+    solution: "Set 'requestComplexity.allowSubqueries' to 'false' to reject the '$inQuery', '$notInQuery', '$select' and '$dontSelect' query operators for requests without the master key or maintenance key, also for queries in Cloud Code without the master key, or to 'true' to keep allowing them.",
+  },
+  {
+    optionKey: 'requestComplexity.allowRelatedTo',
+    changeNewDefault: 'false',
+    solution: "Set 'requestComplexity.allowRelatedTo' to 'false' to reject the '$relatedTo' query operator, which the Parse SDKs use for every query that is created from a relation, for requests without the master key or maintenance key, also for queries in Cloud Code without the master key, or to 'true' to keep allowing it.",
+  },
+  {
     optionKey: 'enableProductPurchaseLegacyApi',
     changeNewKey: '',
     resolvedValue: false,
@@ -127,5 +142,10 @@ module.exports = [
     optionKey: 'enableLiveQueryClassLevelPermissionRoles',
     changeNewDefault: 'true',
     solution: "Set 'enableLiveQueryClassLevelPermissionRoles' to 'true' to include the subscriber's roles when LiveQuery evaluates Class Level Permissions, so that a CLP granting 'find' or 'get' to 'role:<RoleName>' applies to LiveQuery subscriptions the same way it applies to the equivalent REST query. Set to 'false' to keep the current behavior where such a subscription is rejected even for members of that role.",
+  },
+  {
+    optionKey: 'allowClientRoleCreation',
+    changeNewDefault: 'false',
+    solution: "Set 'allowClientRoleCreation' to 'false' to allow creating roles only with the master key or maintenance key. Set to 'true' to keep the current behavior where the class-level permissions of the _Role class decide whether a client can create a role; in that case, restrict the 'create' class-level permission of the _Role class.",
   },
 ];

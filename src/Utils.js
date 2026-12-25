@@ -405,18 +405,37 @@ class Utils {
    * @returns {Boolean} True if a match was found, false otherwise.
    */
   static objectContainsKeyValue(obj, key, value) {
-    const isMatch = (a, b) => (typeof a === 'string' && new RegExp(b).test(a)) || a === b;
-    const isKeyMatch = k => isMatch(k, key);
-    const isValueMatch = v => isMatch(v, value);
+    // Compile a pattern on its first use instead of for every key and value; unlike `test`, `search`
+    // ignores the position that a regular expression with the flag `g` keeps
+    const matcher = pattern => {
+      let regExp;
+      return a =>
+        (typeof a === 'string' && a.search((regExp ??= new RegExp(pattern))) >= 0) || a === pattern;
+    };
+    const isKeyMatch = matcher(key);
+    const isValueMatch = matcher(value);
+    // The keys of an array are its indexes, which a pattern of only letters and `_` cannot match
+    const ignoreIndexes = typeof key === 'string' && /^[a-z_]+$/i.test(key);
     const stack = [obj];
-    const seen = new WeakSet();
+    // Recorded objects are not scanned again, so that the scan ends if data contains itself and stays
+    // short if data contains an object many times, for example from a GraphQL variable. Only about
+    // one object per 64 scanned items is recorded, as a record of all takes longer than the scan.
+    const seen = new Set();
+    let scannedSinceRecord = 0;
     while (stack.length > 0) {
       const current = stack.pop();
       if (seen.has(current)) {
         continue;
       }
-      seen.add(current);
-      for (const [k, v] of Object.entries(current)) {
+      const isList = ignoreIndexes && Array.isArray(current);
+      const items = isList ? Object.values(current) : Object.keys(current);
+      scannedSinceRecord += items.length + 1;
+      if (scannedSinceRecord >= 64) {
+        seen.add(current);
+        scannedSinceRecord = 0;
+      }
+      for (const item of items) {
+        const [k, v] = isList ? [undefined, item] : [item, current[item]];
         if (key !== undefined && value === undefined && isKeyMatch(k)) {
           return true;
         } else if (key === undefined && value !== undefined && isValueMatch(v)) {

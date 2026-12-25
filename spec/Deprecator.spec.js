@@ -302,4 +302,84 @@ describe('Deprecator', () => {
       })
     );
   });
+
+  it('registers a deprecation entry for allowClientRoleCreation', () => {
+    const Deprecations = require('../lib/Deprecator/Deprecations');
+    const entry = Deprecations.find(d => d.optionKey === 'allowClientRoleCreation');
+    expect(entry).toBeDefined();
+    expect(entry.changeNewDefault).toBe('false');
+    expect(entry.solution).toContain('allowClientRoleCreation');
+  });
+
+  it('logs deprecation for allowClientRoleCreation when not set', async () => {
+    const logSpy = spyOn(Deprecator, '_logOption').and.callFake(() => {});
+
+    await reconfigureServer();
+    expect(logSpy).toHaveBeenCalledWith(
+      jasmine.objectContaining({
+        optionKey: 'allowClientRoleCreation',
+        changeNewDefault: 'false',
+      })
+    );
+  });
+
+  it('does not log deprecation for allowClientRoleCreation when explicitly set', async () => {
+    const logSpy = spyOn(Deprecator, '_logOption').and.callFake(() => {});
+
+    await reconfigureServer({ allowClientRoleCreation: true });
+    expect(logSpy).not.toHaveBeenCalledWith(
+      jasmine.objectContaining({
+        optionKey: 'allowClientRoleCreation',
+      })
+    );
+  });
+
+  const queryFeatureKeys = [
+    'requestComplexity.allowInclude',
+    'requestComplexity.allowSubqueries',
+    'requestComplexity.allowRelatedTo',
+  ];
+
+  it('registers deprecation entries for the requestComplexity options for includes, subqueries and relation queries', () => {
+    const Deprecations = require('../lib/Deprecator/Deprecations');
+    for (const key of queryFeatureKeys) {
+      const entry = Deprecations.find(d => d.optionKey === key);
+      expect(entry).withContext(key).toBeDefined();
+      expect(entry.changeNewDefault).withContext(key).toBe('false');
+      expect(entry.solution).withContext(key).toContain(key);
+    }
+  });
+
+  it('logs deprecation for the requestComplexity options for includes, subqueries and relation queries when not set', async () => {
+    const logSpy = spyOn(Deprecator, '_logOption').and.callFake(() => {});
+
+    await reconfigureServer();
+    for (const key of queryFeatureKeys) {
+      expect(logSpy)
+        .withContext(key)
+        .toHaveBeenCalledWith(
+          jasmine.objectContaining({
+            optionKey: key,
+            changeNewDefault: 'false',
+          })
+        );
+    }
+  });
+
+  it('does not log deprecation for the requestComplexity options for includes, subqueries and relation queries when explicitly set', async () => {
+    const logSpy = spyOn(Deprecator, '_logOption').and.callFake(() => {});
+
+    await reconfigureServer({
+      requestComplexity: { allowInclude: true, allowSubqueries: true, allowRelatedTo: true },
+    });
+    for (const key of queryFeatureKeys) {
+      expect(logSpy)
+        .withContext(key)
+        .not.toHaveBeenCalledWith(
+          jasmine.objectContaining({
+            optionKey: key,
+          })
+        );
+    }
+  });
 });

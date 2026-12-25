@@ -187,6 +187,17 @@ class CheckGroupServerConfig extends CheckGroup {
           }
         },
       }),
+      new Check({
+        title: 'Client role creation disabled',
+        warning:
+          'Clients may be allowed to create roles, depending on the class-level permissions of the _Role class. A client could create a role with a name that a class-level permission or ACL references but that no existing role has, and receive the permissions granted to that name.',
+        solution: "Change Parse Server configuration to 'allowClientRoleCreation: false'.",
+        check: () => {
+          if (config.allowClientRoleCreation || config.allowClientRoleCreation == null) {
+            throw 1;
+          }
+        },
+      }),
     ];
   }
 }

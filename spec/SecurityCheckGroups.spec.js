@@ -32,6 +32,7 @@ describe('Security Check Groups', () => {
       config.masterKey = 'aMoreSecur3Passwor7!';
       config.security.enableCheckLog = false;
       config.allowClientClassCreation = false;
+      config.allowClientRoleCreation = false;
       config.enableInsecureAuthAdapters = false;
       config.graphQLPublicIntrospection = false;
       config.mountPlayground = false;
@@ -60,12 +61,14 @@ describe('Security Check Groups', () => {
       expect(group.checks()[9].checkState()).toBe(CheckState.success);
       expect(group.checks()[10].checkState()).toBe(CheckState.success);
       expect(group.checks()[11].checkState()).toBe(CheckState.success);
+      expect(group.checks()[13].checkState()).toBe(CheckState.success);
     });
 
     it('checks fail correctly', async () => {
       config.masterKey = 'insecure';
       config.security.enableCheckLog = true;
       config.allowClientClassCreation = true;
+      config.allowClientRoleCreation = true;
       config.enableInsecureAuthAdapters = true;
       config.graphQLPublicIntrospection = true;
       config.mountPlayground = true;
@@ -97,6 +100,7 @@ describe('Security Check Groups', () => {
       expect(group.checks()[9].checkState()).toBe(CheckState.fail);
       expect(group.checks()[10].checkState()).toBe(CheckState.fail);
       expect(group.checks()[11].checkState()).toBe(CheckState.fail);
+      expect(group.checks()[13].checkState()).toBe(CheckState.fail);
     });
 
     it_only_db('mongo')('checks succeed correctly (MongoDB specific)', async () => {
