@@ -21919,4 +21919,496 @@ describe('Vulnerabilities', () => {
       }
     });
   });
+
+  describe('(GHSA-xhxg-xrq9-866m) Array operation in a write and in its response for a caller without read access', () => {
+    const headers = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+      'Content-Type': 'application/json',
+    };
+    // A body that is text is sent as it is, so that a value such as -0 arrives as written
+    const send = async (method, path, body, extraHeaders) => {
+      const start = Date.now();
+      const response = await request({
+        method,
+        url: `${Parse.serverURL}${path}`,
+        headers: { ...headers, ...extraHeaders },
+        body: typeof body === 'string' ? body : JSON.stringify(body),
+      }).catch(e => e);
+      return { status: response.status, data: response.data, elapsed: Date.now() - start };
+    };
+    const create = async (path, body) => {
+      const response = await send('POST', path, body);
+      expect(response.status).toBe(201);
+      return response.data;
+    };
+    // The object as it is stored
+    const stored = async objectId =>
+      (await send('GET', `/classes/Item/${objectId}`, undefined, { 'X-Parse-Master-Key': 'test' }))
+        .data;
+    // An ACL without read access, which the request sets on the object that it writes
+    const ACL = { '*': { write: true } };
+    const addUnique = objects => ({ __op: 'AddUnique', objects });
+    const many = {
+      strings: () => Array.from({ length: 100000 }, (_, i) => `value${i}`),
+      objects: () => Array.from({ length: 20000 }, (_, i) => ({ index: i })),
+    };
+
+    for (const kind of ['strings', 'objects']) {
+      it(`updates an object with an AddUnique of many ${kind} on a dot notation key in time`, async () => {
+        const objects = many[kind]();
+        const { objectId } = await create('/classes/Item', {});
+        const response = await send('PUT', `/classes/Item/${objectId}`, {
+          'field.items': addUnique(objects),
+          ACL,
+        });
+        expect(response.status).toBe(200);
+        expect(response.data.field.items.length).toBe(objects.length);
+        expect(response.elapsed).toBeLessThan(2000);
+      });
+    }
+
+    it('creates an object with an AddUnique of many strings on a dot notation key in time', async () => {
+      const objects = many.strings();
+      const response = await send('POST', '/classes/Item', {
+        'field.items': addUnique(objects),
+        ACL,
+      });
+      expect(response.status).toBe(201);
+      expect(response.data.field.items.length).toBe(objects.length);
+      expect(response.elapsed).toBeLessThan(2000);
+    });
+
+    it('creates an object with an AddUnique of many strings on a pointer permission field in time', async () => {
+      const schema = new Parse.Schema('SharedItem');
+      schema.addArray('readers');
+      schema.setCLP({
+        find: {},
+        get: {},
+        count: {},
+        create: { '*': true },
+        update: {},
+        delete: {},
+        addField: {},
+        readUserFields: ['readers'],
+      });
+      await schema.save();
+      const { sessionToken } = await create('/users', { username: 'user', password: 'password' });
+      const response = await send(
+        'POST',
+        '/classes/SharedItem',
+        { readers: addUnique(many.strings()) },
+        { 'X-Parse-Session-Token': sessionToken }
+      );
+      expect(response.status).toBe(201);
+      expect(response.data).toEqual({
+        objectId: jasmine.any(String),
+        createdAt: jasmine.any(String),
+      });
+      expect(response.elapsed).toBeLessThan(2000);
+    });
+
+    // PostgreSQL stores the operation of a dot notation key as it is written, also if its objects
+    // are not an array
+    it_only_db('postgres')(
+      'updates an object with an AddUnique of a value that is not an array on a dot notation key in time',
+      async () => {
+        const { objectId } = await create('/classes/Item', {});
+        let elapsed = 0;
+        for (const objects of [{ length: 1000000000 }, 'value']) {
+          const response = await send('PUT', `/classes/Item/${objectId}`, {
+            'field.items': addUnique(objects),
+            ACL,
+          });
+          const context = JSON.stringify(objects);
+          expect(response.status).withContext(context).toBe(200);
+          expect(response.data)
+            .withContext(context)
+            .toEqual({ updatedAt: jasmine.any(String), field: { items: objects } });
+          elapsed += response.elapsed;
+        }
+        expect(elapsed).toBeLessThan(2000);
+      }
+    );
+
+    // Writes an array and the keys below it by a caller who cannot read the object; PostgreSQL
+    // accepts such keys in an update, MongoDB in a create
+    const writeBelowArray = async keys => {
+      const body = { 'field.items': addUnique([1]), ...keys, ACL };
+      if (process.env.PARSE_SERVER_TEST_DB === 'postgres') {
+        const { objectId } = await create('/classes/Item', {});
+        return send('PUT', `/classes/Item/${objectId}`, body);
+      }
+      return send('POST', '/classes/Item', body);
+    };
+
+    for (const [name, [keys, items]] of Object.entries({
+      'sets the length': [{ 'field.items.length': 200000000 }, { length: 200000000 }],
+      'sets an element at a large index': [{ 'field.items.200000000': 2 }, { 200000000: 2 }],
+    })) {
+      it(`returns a response in time for a dot notation key that ${name} of an array of the request`, async () => {
+        const response = await writeBelowArray(keys);
+        expect(response.data.field).toEqual({ items });
+        expect(response.elapsed).toBeLessThan(2000);
+      });
+    }
+
+    for (const [name, [keys, items]] of Object.entries({
+      'sets a negative length': [{ 'field.items.length': -1 }, { length: -1 }],
+      'sets a key below the length': [{ 'field.items.length.key': 1 }, { length: { key: 1 } }],
+    })) {
+      it(`returns a response for a dot notation key that ${name} of an array of the request`, async () => {
+        const response = await writeBelowArray(keys);
+        expect(response.data.field).toEqual({ items });
+      });
+    }
+
+    it_only_db('mongo')(
+      'creates an object with a dot notation key that sets the length of an array value of the request in time',
+      async () => {
+        // The response is built from the request only if it has a field, which the Increment gives it
+        const response = await send('POST', '/classes/Item', {
+          count: { __op: 'Increment', amount: 1 },
+          'field.items': [1],
+          'field.items.length': 200000000,
+          ACL,
+        });
+        expect(response.data).toEqual({
+          objectId: jasmine.any(String),
+          createdAt: jasmine.any(String),
+          field: { items: { length: 200000000 } },
+        });
+        expect(response.elapsed).toBeLessThan(2000);
+      }
+    );
+
+    for (const trigger of ['no trigger', 'beforeSave', 'afterSave']) {
+      it(`stores each value of an AddUnique once in a create and in an update with ${trigger}`, async () => {
+        if (trigger !== 'no trigger') {
+          Parse.Cloud[trigger]('Item', () => {});
+        }
+        const tags = addUnique(['x', 'x', 'y']);
+        const created = await create('/classes/Item', { tags });
+        const { objectId } = await create('/classes/Item', {});
+        const updated = await send('PUT', `/classes/Item/${objectId}`, { tags });
+        expect(created.tags).toEqual(['x', 'y']);
+        expect((await stored(created.objectId)).tags).toEqual(['x', 'y']);
+        // The order of the values after an update is the order of the database
+        expect(updated.data.tags).toEqual(jasmine.arrayWithExactContents(['x', 'y']));
+        expect((await stored(objectId)).tags).toEqual(jasmine.arrayWithExactContents(['x', 'y']));
+      });
+    }
+
+    it('stores each value once that a beforeSave trigger adds with an AddUnique', async () => {
+      Parse.Cloud.beforeSave('Item', ({ object }) => {
+        object.addAllUnique('tags', [{ a: 1, b: 2 }, { a: 1, b: 2 }, { b: 2, a: 1 }]);
+      });
+      const { objectId } = await create('/classes/Item', {});
+      expect((await stored(objectId)).tags).toEqual([{ a: 1, b: 2 }]);
+    });
+
+    it('stores each value once in an update with an AddUnique of objects with their keys in another order', async () => {
+      const { objectId } = await create('/classes/Item', {});
+      const response = await send(
+        'PUT',
+        `/classes/Item/${objectId}`,
+        '{"tags":{"__op":"AddUnique","objects":[{"a":1,"b":2},{"b":2,"a":1}]}}'
+      );
+      expect(response.status).toBe(200);
+      expect(response.data.tags).toEqual([{ a: 1, b: 2 }]);
+      expect((await stored(objectId)).tags).toEqual([{ a: 1, b: 2 }]);
+    });
+
+    it('returns each value once for an AddUnique of objects with their keys in another order on a dot notation key', async () => {
+      const { objectId } = await create('/classes/Item', {});
+      const response = await send(
+        'PUT',
+        `/classes/Item/${objectId}`,
+        '{"field.items":{"__op":"AddUnique","objects":[{"a":1,"b":2},{"b":2,"a":1}]},"ACL":{"*":{"write":true}}}'
+      );
+      expect(response.status).toBe(200);
+      expect(response.data.field.items).toEqual([{ a: 1, b: 2 }]);
+    });
+
+    it('returns each value once for an AddUnique of objects that differ in the sign of a zero on a dot notation key', async () => {
+      const { objectId } = await create('/classes/Item', {});
+      const response = await send(
+        'PUT',
+        `/classes/Item/${objectId}`,
+        '{"field.items":{"__op":"AddUnique","objects":[{"n":0},{"n":-0},{"n":-0}]},"ACL":{"*":{"write":true}}}'
+      );
+      expect(response.status).toBe(200);
+      expect(response.data.field.items).toEqual([{ n: 0 }]);
+    });
+
+    it('updates an object with an AddUnique of many arrays that differ in the signs of their zeros on a dot notation key in time', async () => {
+      // Every sign pattern of 14 zeros
+      const count = 2 ** 14;
+      const objects = Array.from(
+        { length: count },
+        (_, i) => `[${Array.from({ length: 14 }, (_, bit) => ((i >> bit) & 1 ? '-0' : '0'))}]`
+      );
+      const { objectId } = await create('/classes/Item', {});
+      const response = await send(
+        'PUT',
+        `/classes/Item/${objectId}`,
+        `{"field.items":{"__op":"AddUnique","objects":[${objects}]},"ACL":{"*":{"write":true}}}`
+      );
+      expect(response.status).toBe(200);
+      expect(response.data.field.items.length).toBe(1);
+      expect(response.elapsed).toBeLessThan(2000);
+    });
+
+    it('updates an object with an AddUnique of many arrays that differ in numbers that are not finite on a dot notation key in time', async () => {
+      // Every pattern of null and a number that is not finite in 14 places
+      const count = 2 ** 14;
+      const objects = Array.from(
+        { length: count },
+        (_, i) => `[${Array.from({ length: 14 }, (_, bit) => ((i >> bit) & 1 ? '1e999' : 'null'))}]`
+      );
+      const { objectId } = await create('/classes/Item', {});
+      const response = await send(
+        'PUT',
+        `/classes/Item/${objectId}`,
+        `{"field.items":{"__op":"AddUnique","objects":[${objects}]},"ACL":{"*":{"write":true}}}`
+      );
+      expect(response.status).toBe(200);
+      expect(response.data.field.items.length).toBe(count);
+      expect(response.elapsed).toBeLessThan(2000);
+    });
+
+    // Server code can pass values that have no JSON text, which cannot be compared
+    it('writes an AddUnique of values without a JSON text as it writes an array of them', async () => {
+      const auth = require('../lib/Auth');
+      const rest = require('../lib/rest');
+      const config = Config.get('test');
+      const objects = () => [{ a: 1n }, { a: 1n }];
+      // The number of values that are stored, or the error of the write
+      const write = tags =>
+        rest.create(config, auth.master(config), 'Item', { tags }).then(
+          async ({ response }) => (await stored(response.objectId)).tags.length,
+          error => error.message
+        );
+      expect(await write(addUnique(objects()))).toBe(await write(objects()));
+    });
+
+    it('rejects a create with an AddUnique of a value that is not an array', async () => {
+      const response = await send('POST', '/classes/Item', { tags: addUnique('value') });
+      expect(response.status).toBe(400);
+      expect(response.data).toEqual({
+        code: Parse.Error.INVALID_JSON,
+        error: 'objects to add must be an array',
+      });
+    });
+
+    // The values of an AddUnique as JSON text, and the values that a create stores for them
+    const long = 'x'.repeat(2000);
+    const repeated = {
+      'strings in a mixed order': ['"b","a","b","c","a"', ['b', 'a', 'c']],
+      'equal numbers': ['1,1.0,1e0', [1]],
+      'zero and negative zero': ['0,-0', [0]],
+      'null values': ['null,null', [null]],
+      'a value and the string of its text': [
+        '1,"1",true,"true",null,"null"',
+        [1, '1', true, 'true', null, 'null'],
+      ],
+      'a number and the repeated string of its text': ['1,"1","1"', [1, '1']],
+      'equal objects': ['{"a":1,"b":2},{"a":1,"b":2}', [{ a: 1, b: 2 }]],
+      'objects with their keys in another order': ['{"a":1,"b":2},{"b":2,"a":1}', [{ a: 1, b: 2 }]],
+      'nested objects with their keys in another order': [
+        '{"a":{"b":1,"c":[{"d":2,"e":3}]}},{"a":{"c":[{"e":3,"d":2}],"b":1}}',
+        [{ a: { b: 1, c: [{ d: 2, e: 3 }] } }],
+      ],
+      'pointers with their keys in another order': [
+        '{"__type":"Pointer","className":"Other","objectId":"id"},' +
+          '{"objectId":"id","className":"Other","__type":"Pointer"}',
+        [{ __type: 'Pointer', className: 'Other', objectId: 'id' }],
+      ],
+      'objects that differ in a value': [
+        '{"a":1,"b":2},{"b":3,"a":1}',
+        [
+          { a: 1, b: 2 },
+          { a: 1, b: 3 },
+        ],
+      ],
+      'equal arrays': ['[1,2],[1,2]', [[1, 2]]],
+      'arrays of objects with their keys in another order': [
+        '[{"a":1,"b":2}],[{"b":2,"a":1}]',
+        [[{ a: 1, b: 2 }]],
+      ],
+      'arrays with their elements in another order': [
+        '[1,2],[2,1]',
+        [
+          [1, 2],
+          [2, 1],
+        ],
+      ],
+      'equal objects with a null value': ['{"a":null},{"a":null}', [{ a: null }]],
+      // A number that is not finite is read back as null
+      'null and a number that is not finite': ['null,1e999', [null, null]],
+      'objects that differ in a number that is not finite': [
+        '{"a":null},{"a":1e999}',
+        [{ a: null }, { a: null }],
+      ],
+      'arrays that differ in a number that is not finite': ['[null],[1e999]', [[null], [null]]],
+      'objects that differ in the sign of a number that is not finite': [
+        '{"a":1e999},{"a":-1e999}',
+        [{ a: null }, { a: null }],
+      ],
+      // A zero and a negative zero are one value
+      'objects that differ in the sign of a zero': ['{"n":0},{"n":-0},{"n":-0}', [{ n: 0 }]],
+      'arrays that differ in the sign of a zero': ['[0],[-0],[-0]', [[0]]],
+      'arrays that differ in the place of a negative zero': [
+        '[0,-0],[-0,0],[0,-0],[-0,0]',
+        [[0, 0]],
+      ],
+      'arrays of objects that differ in the sign of a zero': [
+        '[{"n":0}],[{"n":-0}]',
+        [[{ n: 0 }]],
+      ],
+      'nested objects that differ in the sign of a zero and in the order of their keys': [
+        '{"a":{"b":0,"c":[1,-0]}},{"a":{"c":[1,0],"b":-0}},{"a":{"b":0,"c":[1,0]}}',
+        [{ a: { b: 0, c: [1, 0] } }],
+      ],
+      'objects that differ in the sign of a zero and in another value': [
+        '{"a":0,"b":1},{"a":-0,"b":2},{"a":-0,"b":1}',
+        [
+          { a: 0, b: 1 },
+          { a: 0, b: 2 },
+        ],
+      ],
+      'objects in a mixed order': [
+        '{"n":0},{"n":1},{"n":2},{"n":0},{"n":1},{"n":2}',
+        [{ n: 0 }, { n: 1 }, { n: 2 }],
+      ],
+      'equal long strings': [`"${long}a","${long}a"`, [`${long}a`]],
+      'long strings that differ in their last character': [
+        `"${long}a","${long}b"`,
+        [`${long}a`, `${long}b`],
+      ],
+    };
+    for (const [name, [objects, expected]] of Object.entries(repeated)) {
+      it(`stores each value once in a create with an AddUnique of ${name}`, async () => {
+        const { objectId } = await create(
+          '/classes/Item',
+          `{"tags":{"__op":"AddUnique","objects":[${objects}]}}`
+        );
+        expect((await stored(objectId)).tags).toEqual(expected);
+      });
+    }
+
+    // PostgreSQL does not store a string with a lone surrogate
+    it_only_db('mongo')(
+      'returns each value once for an AddUnique of long strings that differ in a lone surrogate on a dot notation key',
+      async () => {
+        const { objectId } = await create('/classes/Item', {});
+        const response = await send(
+          'PUT',
+          `/classes/Item/${objectId}`,
+          `{"field.items":{"__op":"AddUnique","objects":["${long}\\ud800","${long}\\ud801","${long}\\ud801"]},"ACL":{"*":{"write":true}}}`
+        );
+        expect(response.status).toBe(200);
+        expect(response.data.field.items).toEqual([`${long}\ud800`, `${long}\ud801`]);
+      }
+    );
+  });
+
+  describe('(GHSA-xhxg-xrq9-866m) Limits for the data of a write', () => {
+    const headers = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+      'Content-Type': 'application/json',
+    };
+    const send = async (method, path, body, extraHeaders) => {
+      const start = Date.now();
+      const response = await request({
+        method,
+        url: `${Parse.serverURL}${path}`,
+        headers: { ...headers, ...extraHeaders },
+        body: typeof body === 'string' ? body : JSON.stringify(body),
+      }).catch(e => e);
+      return { status: response.status, data: response.data, elapsed: Date.now() - start };
+    };
+    // The number of stored objects; a count without a condition is an estimate on PostgreSQL
+    const count = async () => (await new Parse.Query('Item').find({ useMasterKey: true })).length;
+    const list = (length, element) => Array.from({ length }, (_, i) => element(i)).join(',');
+    // A limit for each option, and a request body as JSON text whose data exceeds it
+    const limits = { dataDepth: 100, dataArrayLength: 10000, dataObjectKeys: 10000, dataEntries: 100000 };
+    const bodies = {
+      dataDepth: () => `{"items":[${list(100, () => '['.repeat(2500) + ']'.repeat(2500))}]}`,
+      dataArrayLength: () =>
+        `{"items":{"__op":"AddUnique","objects":[${list(200000, i => `{"a":${i}}`)}]}}`,
+      dataObjectKeys: () => `{"item":{${list(200000, i => `"key${i}":1`)}}}`,
+      dataEntries: () =>
+        `{${list(20, field => `"items${field}":[${list(10000, i => `{"a":${i}}`)}]`)}}`,
+    };
+
+    for (const option of Object.keys(limits)) {
+      it(`rejects data beyond ${option} in time and stores nothing`, async () => {
+        await reconfigureServer({ requestComplexity: { [option]: limits[option] } });
+        const response = await send('POST', '/classes/Item', bodies[option]());
+        expect(response.status).toBe(400);
+        expect(response.data.code).toBe(Parse.Error.OBJECT_TOO_LARGE);
+        expect(response.elapsed).toBeLessThan(2000);
+        expect(await count()).toBe(0);
+      });
+    }
+
+    describe('with every limit set to 1', () => {
+      const data = { a: 1, list: [[1, 2]] };
+
+      beforeEach(() =>
+        reconfigureServer({
+          requestComplexity: { dataDepth: 1, dataArrayLength: 1, dataObjectKeys: 1, dataEntries: 1 },
+        })
+      );
+
+      it('rejects a create and an update', async () => {
+        const item = await new Parse.Object('Item').save(null, { useMasterKey: true });
+        for (const [method, path] of [
+          ['POST', '/classes/Item'],
+          ['PUT', `/classes/Item/${item.id}`],
+        ]) {
+          const response = await send(method, path, data);
+          expect(response.status).withContext(method).toBe(400);
+          expect(response.data.code).withContext(method).toBe(Parse.Error.OBJECT_TOO_LARGE);
+        }
+        expect(await count()).toBe(1);
+      });
+
+      it('rejects each request of a batch on its own', async () => {
+        const response = await send('POST', '/batch', {
+          requests: [
+            { method: 'POST', path: '/1/classes/Item', body: data },
+            { method: 'POST', path: '/1/classes/Item', body: { a: 1 } },
+          ],
+        });
+        expect(response.status).toBe(200);
+        expect(response.data[0].error.code).toBe(Parse.Error.OBJECT_TOO_LARGE);
+        expect(response.data[1].success.objectId).toEqual(jasmine.any(String));
+      });
+
+      it('rejects a save in Cloud Code without the master key', async () => {
+        Parse.Cloud.define('save', ({ params }) =>
+          new Parse.Object('Item').save(data, { useMasterKey: params.useMasterKey })
+        );
+        await expectAsync(Parse.Cloud.run('save', { useMasterKey: false })).toBeRejectedWith(
+          jasmine.objectContaining({ code: Parse.Error.OBJECT_TOO_LARGE })
+        );
+        await expectAsync(Parse.Cloud.run('save', { useMasterKey: true })).toBeResolved();
+      });
+
+      it('applies no limit with the master key or the maintenance key', async () => {
+        for (const key of [{ 'X-Parse-Master-Key': 'test' }, { 'X-Parse-Maintenance-Key': 'testing' }]) {
+          const response = await send('POST', '/classes/Item', data, key);
+          expect(response.status).withContext(Object.keys(key)[0]).toBe(201);
+        }
+      });
+    });
+
+    it('applies no limit by default', async () => {
+      const response = await send('POST', '/classes/Item', `{"items":[${list(20000, i => i)}]}`);
+      expect(response.status).toBe(201);
+    });
+  });
 });

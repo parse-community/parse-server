@@ -772,6 +772,30 @@ module.exports.RequestComplexityOptions = {
     action: parsers.numberParser('batchRequestLimit'),
     default: -1,
   },
+  dataArrayLength: {
+    env: 'PARSE_SERVER_REQUEST_COMPLEXITY_DATA_ARRAY_LENGTH',
+    help: 'Maximum number of elements of an array in the data of a create or update request, including the values of an `Add`, `AddUnique` or `Remove` operation. Set to `-1` to disable. Default is `-1`.',
+    action: parsers.numberParser('dataArrayLength'),
+    default: -1,
+  },
+  dataDepth: {
+    env: 'PARSE_SERVER_REQUEST_COMPLEXITY_DATA_DEPTH',
+    help: 'Maximum nesting depth of the data of a create or update request, where the data is the first level and each nested object or array adds one. Set to `-1` to disable. Default is `-1`.',
+    action: parsers.numberParser('dataDepth'),
+    default: -1,
+  },
+  dataEntries: {
+    env: 'PARSE_SERVER_REQUEST_COMPLEXITY_DATA_ENTRIES',
+    help: 'Maximum number of keys and array elements in the data of a create or update request, counted through all nesting levels. For example, each pointer in an array counts as 4 entries: the array element and the 3 keys of the pointer. Set to `-1` to disable. Default is `-1`.',
+    action: parsers.numberParser('dataEntries'),
+    default: -1,
+  },
+  dataObjectKeys: {
+    env: 'PARSE_SERVER_REQUEST_COMPLEXITY_DATA_OBJECT_KEYS',
+    help: 'Maximum number of keys of an object in the data of a create or update request, including the data itself. Set to `-1` to disable. Default is `-1`.',
+    action: parsers.numberParser('dataObjectKeys'),
+    default: -1,
+  },
   graphQLDepth: {
     env: 'PARSE_SERVER_REQUEST_COMPLEXITY_GRAPHQL_DEPTH',
     help: 'Maximum depth of GraphQL field selections. Set to `-1` to disable. Default is `-1`.',
