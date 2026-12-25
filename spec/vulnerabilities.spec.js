@@ -21612,4 +21612,311 @@ describe('Vulnerabilities', () => {
       }
     });
   });
+
+  describe('(GHSA-wf5f-gj9p-3m4h) Relation query of an object whose class has a beforeFind trigger', () => {
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+    };
+    const notAllowed = {
+      code: Parse.Error.INVALID_QUERY,
+      error: '$relatedTo operator is not allowed',
+    };
+    let member;
+    let team;
+
+    const find = (className, where, extraHeaders = {}) =>
+      request({
+        url: `http://localhost:8378/1/classes/${className}`,
+        headers: { ...headers, ...extraHeaders },
+        qs: { where: JSON.stringify(where) },
+      }).then(
+        response => response.data,
+        error => error.data
+      );
+    const relatedTo = () => ({
+      $relatedTo: {
+        object: { __type: 'Pointer', className: 'Team', objectId: team.id },
+        key: 'members',
+      },
+    });
+
+    beforeEach(async () => {
+      await reconfigureServer({ requestComplexity: { allowRelatedTo: false } });
+      member = new Parse.Object('Member', { name: 'member' });
+      const other = new Parse.Object('Member', { name: 'other' });
+      await Parse.Object.saveAll([member, other]);
+      team = new Parse.Object('Team', { name: 'team' });
+      team.relation('members').add(member);
+      await team.save();
+      await new Parse.Object('Badge', { name: 'badge', member }).save();
+      // Clients cannot read the object that has the relation
+      Parse.Cloud.beforeFind('Team', () => {}, { requireMaster: true });
+    });
+
+    it('rejects a relation query without the master key when relation queries are not allowed', async () => {
+      expect((await find('Team', {})).code).toBe(Parse.Error.VALIDATION_ERROR);
+      const wheres = {
+        relation: relatedTo(),
+        'relation and object ID': { ...relatedTo(), objectId: member.id },
+        $or: { $or: [relatedTo(), { name: 'none' }] },
+        $and: { $and: [relatedTo()] },
+        $nor: { $nor: [relatedTo()] },
+      };
+      for (const [context, where] of Object.entries(wheres)) {
+        expect(await find('Member', where))
+          .withContext(context)
+          .toEqual(notAllowed);
+      }
+    });
+
+    it('rejects a relation query in a subquery without the master key when relation queries are not allowed', async () => {
+      const query = { className: 'Member', where: relatedTo() };
+      const wheres = {
+        $inQuery: { member: { $inQuery: query } },
+        $notInQuery: { member: { $notInQuery: query } },
+        $select: { name: { $select: { query, key: 'name' } } },
+        $dontSelect: { name: { $dontSelect: { query, key: 'name' } } },
+      };
+      for (const [context, where] of Object.entries(wheres)) {
+        expect(await find('Badge', where))
+          .withContext(context)
+          .toEqual(notAllowed);
+      }
+    });
+
+    it('rejects a relation query of the SDK without the master key when relation queries are not allowed', async () => {
+      const query = team.relation('members').query();
+      expect(query.className).toBe('Member');
+      await expectAsync(query.find()).toBeRejectedWith(
+        new Parse.Error(notAllowed.code, notAllowed.error)
+      );
+    });
+
+    it('allows a relation query with the master key and the maintenance key when relation queries are not allowed for clients', async () => {
+      for (const key of [
+        { 'X-Parse-Master-Key': 'test' },
+        { 'X-Parse-Maintenance-Key': 'testing' },
+      ]) {
+        const response = await find('Member', relatedTo(), key);
+        expect(response.results.map(result => result.name))
+          .withContext(Object.keys(key)[0])
+          .toEqual(['member']);
+      }
+    });
+  });
+
+  describe('(GHSA-94mf-rrch-cwmc) Query with a "__proto__" key on a class with pointer permissions', () => {
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+    };
+    const invalidKeyName = {
+      code: Parse.Error.INVALID_KEY_NAME,
+      error: 'Invalid key name: __proto__',
+    };
+    // Permissions that limit a query to the objects that point to the user
+    const permissions = {
+      ReadUserFields: { find: {}, count: {}, readUserFields: ['owner'] },
+      PointerFields: { find: { pointerFields: ['owner'] }, count: { pointerFields: ['owner'] } },
+      TwoFields: { find: {}, count: {}, readUserFields: ['owner', 'editor'] },
+      ArrayField: { find: {}, count: {}, readUserFields: ['members'] },
+    };
+    // The computed key is an own key as in parsed JSON; a literal key would set the prototype
+    const proto = constraints => ({ ['__proto__']: constraints });
+    let other;
+    let user;
+
+    const send = (options, keys = { 'X-Parse-Session-Token': user.getSessionToken() }) =>
+      request({ ...options, headers: { ...headers, ...keys } }).then(
+        response => response.data,
+        error => error.data
+      );
+    const find = (className, where, { keys, ...options } = {}) =>
+      send(
+        {
+          url: `${Parse.serverURL}/classes/${className}`,
+          qs: { where: JSON.stringify(where), ...options },
+        },
+        keys
+      );
+    const count = (className, where) => find(className, where, { count: 1, limit: 0 });
+
+    beforeEach(async () => {
+      // The default denylist already rejects the key before the query is processed
+      await reconfigureServer({ requestKeywordDenylist: [] });
+      other = await Parse.User.signUp('other', 'password');
+      user = await Parse.User.signUp('user', 'password');
+      for (const [className, permission] of Object.entries(permissions)) {
+        const schema = new Parse.Schema(className)
+          .addPointer('owner', '_User')
+          .addPointer('editor', '_User')
+          .addArray('members')
+          .addString('name')
+          .addString('secret');
+        schema.setCLP({ ...permission, protectedFields: { '*': ['secret'] } });
+        await schema.save();
+        const objects = [other, user].map(owner => {
+          const name = owner.getUsername();
+          const pointer = owner.toPointer();
+          return new Parse.Object(className, {
+            owner: pointer,
+            editor: pointer,
+            members: [pointer],
+            name,
+            secret: name,
+          });
+        });
+        await Parse.Object.saveAll(objects, { useMasterKey: true });
+      }
+    });
+
+    it('rejects the key in a find and a count query', async () => {
+      const wheres = {
+        'stored pointer field': proto({ _p_owner: { $exists: true } }),
+        'pointer field': proto({ owner: other.toPointer() }),
+        'protected field': proto({ secret: { $regex: '^user' } }),
+        $where: proto({ $where: 'return true;' }),
+        $or: proto({ $or: [{ name: 'other' }, { secret: 'user' }] }),
+        'next to another key': { name: 'user', ...proto({ secret: 'user' }) },
+        nested: proto(proto({ secret: 'user' })),
+      };
+      for (const className of Object.keys(permissions)) {
+        for (const [context, where] of Object.entries(wheres)) {
+          expect(await find(className, where))
+            .withContext(`find ${className}, ${context}`)
+            .toEqual(invalidKeyName);
+          expect(await count(className, where))
+            .withContext(`count ${className}, ${context}`)
+            .toEqual(invalidKeyName);
+        }
+      }
+    });
+
+    it('rejects the key in a query that is sent in a POST request or a batch request', async () => {
+      const where = proto({ _p_owner: { $exists: true } });
+      const post = await send({
+        method: 'POST',
+        url: `${Parse.serverURL}/classes/ReadUserFields`,
+        body: JSON.stringify({ _method: 'GET', where }),
+      });
+      expect(post).toEqual(invalidKeyName);
+      const batch = await send({
+        method: 'POST',
+        url: `${Parse.serverURL}/batch`,
+        body: JSON.stringify({
+          requests: [{ method: 'GET', path: '/1/classes/ReadUserFields', body: { where } }],
+        }),
+      });
+      expect(batch).toEqual([{ error: invalidKeyName }]);
+    });
+
+    it('rejects the key in a subquery', async () => {
+      const documents = await new Parse.Query('ReadUserFields').find({ useMasterKey: true });
+      await Parse.Object.saveAll(
+        documents.map(document => new Parse.Object('Note', { name: document.get('name'), document }))
+      );
+      const query = { className: 'ReadUserFields', where: proto({ _p_owner: { $exists: true } }) };
+      const wheres = {
+        $inQuery: { document: { $inQuery: query } },
+        $notInQuery: { document: { $notInQuery: query } },
+        $select: { name: { $select: { query, key: 'name' } } },
+        $dontSelect: { name: { $dontSelect: { query, key: 'name' } } },
+      };
+      for (const [context, where] of Object.entries(wheres)) {
+        expect(await find('Note', where))
+          .withContext(context)
+          .toEqual(invalidKeyName);
+      }
+    });
+
+    it('rejects the key in a query for users', async () => {
+      const schema = await new Parse.Schema('_User').get();
+      await new Parse.Schema('_User')
+        .addPointer('manager', '_User')
+        .setCLP({
+          ...schema.classLevelPermissions,
+          find: { pointerFields: ['manager'] },
+          protectedFields: { '*': ['email'] },
+        })
+        .update();
+      const acl = new Parse.ACL();
+      acl.setPublicReadAccess(true);
+      await other.save(
+        { manager: user.toPointer(), email: 'other@example.com', ACL: acl },
+        { useMasterKey: true }
+      );
+      const response = await find('_User', {});
+      expect(response.results.map(result => [result.username, result.email])).toEqual([
+        ['other', undefined],
+      ]);
+      const where = proto({ objectId: user.id, _id: { $exists: true } });
+      expect(await find('_User', where)).toEqual(invalidKeyName);
+    });
+
+    it('rejects a regular expression in the key when regular expressions are not allowed', async () => {
+      await reconfigureServer({
+        requestComplexity: { allowRegex: false },
+        requestKeywordDenylist: [],
+      });
+      const notAllowed = {
+        code: Parse.Error.INVALID_QUERY,
+        error: '$regex operator is not allowed',
+      };
+      const constraint = { name: { $regex: '^user' } };
+      expect(await find('ReadUserFields', constraint)).toEqual(notAllowed);
+      expect(await find('ReadUserFields', proto(constraint))).toEqual(notAllowed);
+    });
+
+    it('rejects the key with the master key and the maintenance key', async () => {
+      const where = proto({ _p_owner: { $exists: true } });
+      for (const keys of [
+        { 'X-Parse-Master-Key': 'test' },
+        { 'X-Parse-Maintenance-Key': 'testing' },
+      ]) {
+        expect(await find('ReadUserFields', where, { keys }))
+          .withContext(Object.keys(keys)[0])
+          .toEqual(invalidKeyName);
+      }
+    });
+
+    it('rejects the key with the default `requestKeywordDenylist`', async () => {
+      await reconfigureServer();
+      for (const className of Object.keys(permissions)) {
+        expect(await find(className, proto({ _p_owner: { $exists: true } })))
+          .withContext(className)
+          .toEqual({
+            code: Parse.Error.INVALID_KEY_NAME,
+            error: 'Prohibited keyword in request data: {"key":"__proto__"}.',
+          });
+      }
+    });
+
+    it('returns only the objects that point to the user for a query without the key', async () => {
+      for (const className of Object.keys(permissions)) {
+        for (const [name, names] of [
+          [undefined, ['user']],
+          ['user', ['user']],
+          ['other', []],
+        ]) {
+          const context = `${className}, ${name}`;
+          const { results } = await find(className, { name });
+          expect(results.map(result => result.name))
+            .withContext(context)
+            .toEqual(names);
+          expect(results.some(result => 'secret' in result))
+            .withContext(context)
+            .toBeFalse();
+          expect((await count(className, { name })).count)
+            .withContext(context)
+            .toBe(names.length);
+        }
+        expect((await find(className, {}, { keys: {} })).results)
+          .withContext(`${className}, without a session`)
+          .toEqual([]);
+      }
+    });
+  });
 });

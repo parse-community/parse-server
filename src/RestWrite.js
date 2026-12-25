@@ -151,6 +151,9 @@ RestWrite.prototype.execute = function () {
       return this.validateAuthData();
     })
     .then(() => {
+      return this.dropLoginFields();
+    })
+    .then(() => {
       return this.checkRestrictedFields();
     })
     .then(() => {
@@ -437,7 +440,8 @@ RestWrite.prototype.runBeforeLoginTrigger = async function (userData) {
 };
 
 RestWrite.prototype.setRequiredFieldsIfNeeded = function () {
-  if (this.data) {
+  // A login with auth data creates no object that takes default values or needs required fields
+  if (this.data && !this.storage.loginResponse) {
     return this.validSchemaController.getAllClasses().then(allClasses => {
       const schema = allClasses.find(oneClass => oneClass.className === this.className);
       const setRequiredFieldIfNeeded = (fieldName, setDefault) => {
@@ -810,6 +814,15 @@ RestWrite.prototype.handleAuthData = async function (authData) {
   }
 };
 
+// A login with auth data stores only the auth data of the request, which handleAuthData has
+// done. The other fields of the request are dropped, so that no later step validates them,
+// adds them to the schema or passes them to a trigger or to LiveQuery.
+RestWrite.prototype.dropLoginFields = function () {
+  if (this.storage.loginResponse) {
+    this.data = { objectId: this.data.objectId, authData: this.data.authData };
+  }
+};
+
 // Rejects internal fields in client-supplied data
 RestWrite.prototype.checkInternalFields = function () {
   if (this.auth.isMaster || this.auth.isMaintenance) {
@@ -838,7 +851,8 @@ RestWrite.prototype.checkRestrictedFields = async function () {
 
 // Validates the create or update class-level permission before schema validation
 RestWrite.prototype.validateWritePermission = async function () {
-  if (this.auth.isMaster || this.auth.isMaintenance) {
+  // A login with auth data creates no object, so it needs no create permission
+  if (this.storage.loginResponse || this.auth.isMaster || this.auth.isMaintenance) {
     return;
   }
   const schemaController = await this.config.database.loadSchema();
