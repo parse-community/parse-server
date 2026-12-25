@@ -17874,14 +17874,6 @@ describe('Vulnerabilities', () => {
 
       for (const [name, body] of Object.entries({
         'in an array operation': { list: { __op: 'Add', objects: [{ ...pointer, [key]: null }] } },
-        'in an array operation that is also a file': {
-          list: {
-            __type: 'File',
-            name: 'file.txt',
-            __op: 'Add',
-            objects: [{ ...pointer, [key]: null }],
-          },
-        },
         'in an object': { box: { inner: { ...pointer, [key]: null } } },
         'at a dot notation key': { 'f.p': { ...pointer, [key]: null } },
         'given as an object': { obj: { ...pointer, __type: 'Object', [key]: null } },
@@ -17905,6 +17897,26 @@ describe('Vulnerabilities', () => {
           expect(longest[0]).toBeLessThan(2);
         });
       }
+
+      it('rejects such a pointer in an array operation that is also a file in time when the class has a beforeSave trigger', async () => {
+        await create({ list: [], box: {}, f: {}, obj: pointer, ptr: pointer });
+        let calls = 0;
+        Parse.Cloud.beforeSave('Item', () => {
+          calls++;
+        });
+        const response = await send('POST', '/classes/Item', {
+          list: {
+            __type: 'File',
+            name: 'file.txt',
+            __op: 'Add',
+            objects: [{ ...pointer, [key]: null }],
+          },
+        });
+        expect(response.status).toBe(400);
+        expect(response.data.code).toBe(Parse.Error.INVALID_NESTED_KEY);
+        expect(response.elapsed).toBeLessThan(2000);
+        expect(calls).toBe(0);
+      });
 
       it('does not set the dot notation key of such a pointer on the object that a beforeSave trigger gets', async () => {
         const fields = [];
@@ -22409,6 +22421,473 @@ describe('Vulnerabilities', () => {
     it('applies no limit by default', async () => {
       const response = await send('POST', '/classes/Item', `{"items":[${list(20000, i => i)}]}`);
       expect(response.status).toBe(201);
+    });
+  });
+
+  describe('(GHSA-q66x-x45g-6mr8) Typed value with an operation key in a write', () => {
+    const headers = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+      'Content-Type': 'application/json',
+    };
+    const masterKey = { 'X-Parse-Master-Key': 'test' };
+    const nestedKeyError = {
+      code: Parse.Error.INVALID_NESTED_KEY,
+      error: "Nested keys should not be named '__op'",
+    };
+    const send = async (method, path, body, extraHeaders) => {
+      const response = await request({
+        method,
+        url: `${Parse.serverURL}${path}`,
+        headers: { ...headers, ...extraHeaders },
+        body: JSON.stringify(body),
+      }).catch(e => e);
+      return { status: response.status, data: response.data };
+    };
+    const create = async (fields, className = 'Item') =>
+      (await send('POST', `/classes/${className}`, fields, masterKey)).data.objectId;
+    const get = async path => (await send('GET', path, undefined, masterKey)).data;
+    const signUp = async username =>
+      (await send('POST', '/users', { username, password: 'password' })).data;
+    const sessionToken = user => ({ 'X-Parse-Session-Token': user.sessionToken });
+    // A value of each type that is sent as an object with a type
+    const typedValues = {
+      Bytes: { __type: 'Bytes', base64: 'AA==' },
+      Date: { __type: 'Date', iso: '2020-01-01T00:00:00.000Z' },
+      Pointer: { __type: 'Pointer', className: 'Other', objectId: 'abc' },
+      GeoPoint: { __type: 'GeoPoint', latitude: 1, longitude: 2 },
+      File: { __type: 'File', name: 'file.txt' },
+      Polygon: { __type: 'Polygon', coordinates: [[0, 0], [0, 1], [1, 1], [1, 0], [0, 0]] },
+    };
+    const bytes = typedValues.Bytes;
+    // An update with a typed value that has the keys of an operation on the key `data.x`
+    const update = (name, value = bytes) => ({ 'data.x': { ...value, __op: name, arg: 'other' } });
+    // The headers of a user, of the master key and of the maintenance key
+    const credentials = async () => ({
+      'session token': sessionToken(await signUp('user')),
+      'master key': masterKey,
+      'maintenance key': { 'X-Parse-Maintenance-Key': 'testing' },
+    });
+
+    describe('update', () => {
+      let objectId;
+
+      beforeEach(async () => {
+        objectId = await create({ data: { x: 'a' }, other: 'b' });
+      });
+
+      // A request is handled in the process of the specs
+      afterEach(() => {
+        delete Object.prototype['data.x'];
+        delete Object['data.x'];
+      });
+
+      const expectUnchanged = async () => {
+        const item = await get(`/classes/Item/${objectId}`);
+        expect(item.data).toEqual({ x: 'a' });
+        expect(item.other).toBe('b');
+        expect(item.updatedAt).toBe(item.createdAt);
+      };
+
+      for (const [type, value] of Object.entries(typedValues)) {
+        it(`rejects a ${type} value with an operation key on a dot notation key`, async () => {
+          const response = await send('PUT', `/classes/Item/${objectId}`, update('$rename', value));
+          expect(response.status).toBe(400);
+          expect(response.data).toEqual(nestedKeyError);
+          await expectUnchanged();
+        });
+      }
+
+      it('rejects an operation key whose value is not a string', async () => {
+        for (const name of [['$rename'], [['$rename']], 1, null]) {
+          const response = await send('PUT', `/classes/Item/${objectId}`, update(name));
+          expect(response.status).withContext(JSON.stringify(name)).toBe(400);
+          expect(response.data).withContext(JSON.stringify(name)).toEqual(nestedKeyError);
+        }
+        await expectUnchanged();
+      });
+
+      it('rejects the value on a key without a dot', async () => {
+        const date = typedValues.Date;
+        const id = await create({ date });
+        for (const name of ['Delete', 'Increment', 'Unknown']) {
+          const response = await send('PUT', `/classes/Item/${id}`, {
+            date: { ...date, iso: '2021-01-01T00:00:00.000Z', __op: name, amount: 1 },
+          });
+          expect(response.status).withContext(name).toBe(400);
+          expect(response.data).withContext(name).toEqual(nestedKeyError);
+        }
+        expect((await get(`/classes/Item/${id}`)).date).toEqual(date);
+      });
+
+      it('rejects the value with a session token, the master key and the maintenance key', async () => {
+        for (const [name, key] of Object.entries(await credentials())) {
+          const response = await send('PUT', `/classes/Item/${objectId}`, update('$rename'), key);
+          expect(response.status).withContext(name).toBe(400);
+          expect(response.data).withContext(name).toEqual(nestedKeyError);
+        }
+        await expectUnchanged();
+      });
+
+      it('rejects the value in a request of a batch', async () => {
+        const response = await send('POST', '/batch', {
+          requests: [
+            { method: 'PUT', path: `/1/classes/Item/${objectId}`, body: update('$rename') },
+          ],
+        });
+        expect(response.status).toBe(200);
+        expect(response.data[0].error).toEqual(nestedKeyError);
+        await expectUnchanged();
+      });
+
+      it('rejects the value as a parameter of the config', async () => {
+        const params = { x: 'a', other: 'b' };
+        const stored = await send('PUT', '/config', { params }, masterKey);
+        expect(stored.status).toBe(200);
+        const response = await send(
+          'PUT',
+          '/config',
+          { params: { x: { ...bytes, __op: '$rename', arg: 'params.other' } } },
+          masterKey
+        );
+        expect(response.status).toBe(400);
+        expect(response.data).toEqual(nestedKeyError);
+        expect((await get('/config')).params).toEqual(params);
+      });
+
+      it('rejects a relation value with an operation key', async () => {
+        const other = await create({}, 'Other');
+        const response = await send('PUT', `/classes/Item/${objectId}`, {
+          others: {
+            __type: 'Relation',
+            className: 'Other',
+            __op: 'AddRelation',
+            objects: [{ __type: 'Pointer', className: 'Other', objectId: other }],
+          },
+        });
+        expect(response.status).toBe(400);
+        expect(response.data).toEqual(nestedKeyError);
+        await expectUnchanged();
+      });
+
+      it('rejects the value as a Batch operation and in a Batch operation', async () => {
+        const cases = [
+          { 'data.x': { ...bytes, __op: 'Batch', ops: [] } },
+          { others: { __op: 'Batch', ops: [{ ...bytes, __op: 'AddRelation', objects: [] }] } },
+        ];
+        for (const fields of cases) {
+          const response = await send('PUT', `/classes/Item/${objectId}`, fields);
+          expect(response.status).withContext(JSON.stringify(fields)).toBe(400);
+          expect(response.data).withContext(JSON.stringify(fields)).toEqual(nestedKeyError);
+        }
+        await expectUnchanged();
+      });
+
+      it('rejects the value on a class with an afterSave trigger and does not run the trigger', async () => {
+        let calls = 0;
+        Parse.Cloud.afterSave('Item', () => {
+          calls++;
+        });
+        for (const name of ['$rename', ['$rename']]) {
+          const response = await send('PUT', `/classes/Item/${objectId}`, update(name));
+          expect(response.status).withContext(JSON.stringify(name)).toBe(400);
+          expect(response.data).withContext(JSON.stringify(name)).toEqual(nestedKeyError);
+        }
+        expect(calls).toBe(0);
+        await expectUnchanged();
+      });
+
+      it('rejects an operation key whose value is not a string on a class with a beforeSave trigger before the trigger runs', async () => {
+        let calls = 0;
+        Parse.Cloud.beforeSave('Item', () => {
+          calls++;
+        });
+        const response = await send('PUT', `/classes/Item/${objectId}`, update(['$rename']));
+        expect(response.status).toBe(400);
+        expect(response.data).toEqual(nestedKeyError);
+        expect(calls).toBe(0);
+        await expectUnchanged();
+      });
+
+      it('does not set a property on a built-in object', async () => {
+        for (const name of ['__proto__', ['__proto__'], 'constructor']) {
+          const response = await send('PUT', `/classes/Item/${objectId}`, update(name));
+          const changed = [Object.prototype, Object].some(object => Object.hasOwn(object, 'data.x'));
+          // Removed before the next request, which would be handled with the property
+          delete Object.prototype['data.x'];
+          delete Object['data.x'];
+          expect(changed).withContext(JSON.stringify(name)).toBe(false);
+          expect(response.status).withContext(JSON.stringify(name)).toBe(400);
+          expect(response.data).withContext(JSON.stringify(name)).toEqual(nestedKeyError);
+        }
+        await expectUnchanged();
+      });
+
+      it('does not let a user take the name of another role', async () => {
+        const administrators = await send(
+          'POST',
+          '/roles',
+          { name: 'Administrators', ACL: {} },
+          masterKey
+        );
+        expect(administrators.status).toBe(201);
+        const secret = await create(
+          { ACL: { 'role:Administrators': { read: true, write: true } } },
+          'Secret'
+        );
+        expect((await get(`/classes/Secret/${secret}`)).objectId).toBe(secret);
+        const user = (
+          await send('POST', '/users', {
+            authData: { anonymous: { id: '00000000-0000-4000-8000-000000000000' } },
+          })
+        ).data;
+        const role = await send(
+          'POST',
+          '/roles',
+          {
+            name: 'Other',
+            ACL: { [user.objectId]: { read: true, write: true } },
+            users: {
+              __op: 'AddRelation',
+              objects: [{ __type: 'Pointer', className: '_User', objectId: user.objectId }],
+            },
+            data: { x: [['Administrators']] },
+          },
+          sessionToken(user)
+        );
+        expect(role.status).toBe(201);
+
+        const response = await send(
+          'PUT',
+          `/roles/${role.data.objectId}`,
+          { 'data.x': { ...bytes, __op: '$rename', arg: 'name' } },
+          sessionToken(user)
+        );
+        expect(response.status).toBe(400);
+        expect(response.data).toEqual(nestedKeyError);
+        expect((await get(`/roles/${role.data.objectId}`)).name).toBe('Other');
+        const read = await send('GET', `/classes/Secret/${secret}`, undefined, sessionToken(user));
+        expect(read.status).toBe(404);
+      });
+
+      it('does not let a user set the user of the own session', async () => {
+        const other = await signUp('other');
+        const user = await signUp('user');
+        const session = await send('GET', '/sessions/me', undefined, sessionToken(user));
+        const path = `/sessions/${session.data.objectId}`;
+        const stored = await send(
+          'PUT',
+          path,
+          { data: { x: `_User$${other.objectId}` } },
+          sessionToken(user)
+        );
+        expect(stored.status).toBe(200);
+
+        const response = await send(
+          'PUT',
+          path,
+          { 'data.x': { ...bytes, __op: '$rename', arg: '_p_user' } },
+          sessionToken(user)
+        );
+        expect(response.status).toBe(400);
+        expect(response.data).toEqual(nestedKeyError);
+        // The session is read from the database again
+        await Config.get(Parse.applicationId).cacheController.clear();
+        const me = await send('GET', '/users/me', undefined, sessionToken(user));
+        expect(me.data.objectId).toBe(user.objectId);
+      });
+
+      it('does not let a user log in as another user', async () => {
+        const other = await signUp('other');
+        const user = await signUp('user');
+        const path = `/users/${user.objectId}`;
+        const stored = await send('PUT', path, { data: { x: other.objectId } }, sessionToken(user));
+        expect(stored.status).toBe(200);
+
+        const response = await send(
+          'PUT',
+          path,
+          { 'data.x': { ...bytes, __op: '$rename', arg: 'objectId' } },
+          sessionToken(user)
+        );
+        expect(response.status).toBe(400);
+        expect(response.data).toEqual(nestedKeyError);
+        const login = await send('POST', '/login', { username: 'user', password: 'password' });
+        expect(login.status).toBe(200);
+        expect(login.data.objectId).toBe(user.objectId);
+      });
+    });
+
+    describe('create', () => {
+      const pointer = { __type: 'Pointer', className: '_User', objectId: 'abc' };
+      const cases = {
+        'a Pointer value with an Add operation': { ...pointer, __op: 'Add', objects: [1] },
+        'a Date value with an Increment operation': {
+          ...typedValues.Date,
+          __op: 'Increment',
+          amount: 1,
+        },
+        'a GeoPoint value with an AddUnique operation': {
+          ...typedValues.GeoPoint,
+          __op: 'AddUnique',
+          objects: [1],
+        },
+        'a File value with a Remove operation': { ...typedValues.File, __op: 'Remove', objects: [1] },
+        'a Bytes value with a Delete operation': { ...bytes, __op: 'Delete' },
+      };
+      const expectNothingStored = async (className = 'Item') => {
+        const found = await send('GET', `/classes/${className}`, undefined, masterKey);
+        expect(found.status).toBe(200);
+        expect(found.data.results).toEqual([]);
+      };
+
+      for (const [name, value] of Object.entries(cases)) {
+        it(`rejects ${name}`, async () => {
+          const response = await send('POST', '/classes/Item', { field: value });
+          expect(response.status).toBe(400);
+          expect(response.data).toEqual(nestedKeyError);
+          await expectNothingStored();
+        });
+      }
+
+      it('rejects the value on a dot notation key', async () => {
+        const response = await send('POST', '/classes/Item', update('$rename'));
+        expect(response.status).toBe(400);
+        expect(response.data).toEqual(nestedKeyError);
+        await expectNothingStored();
+      });
+
+      describe('operation with a "$ne" key', () => {
+        // The value of the key is a typed value, the other keys are those of an operation
+        const operation = { __op: 'Add', objects: [1], $ne: pointer };
+
+        it('stores the value of the operation in a field of its type', async () => {
+          const response = await send('POST', '/classes/Item', { field: operation });
+          expect(response.status).toBe(201);
+          expect((await get('/schemas/Item')).fields.field).toEqual({ type: 'Array' });
+          const found = await send('GET', '/classes/Item', undefined, masterKey);
+          expect(found.status).toBe(200);
+          expect(found.data.results.map(item => item.field)).toEqual([[1]]);
+        });
+
+        it('rejects the operation on a field of the type of the typed value', async () => {
+          const objectId = await create({ field: pointer });
+          const response = await send('POST', '/classes/Item', { field: operation });
+          expect(response.status).toBe(400);
+          expect(response.data.code).toBe(Parse.Error.INCORRECT_TYPE);
+          const found = await send('GET', '/classes/Item', undefined, masterKey);
+          expect(found.status).toBe(200);
+          expect(found.data.results.map(item => item.objectId)).toEqual([objectId]);
+        });
+
+        it('rejects the operation on sign-up for a field of the type of the typed value', async () => {
+          const user = await signUp('other');
+          const stored = await send(
+            'PUT',
+            `/users/${user.objectId}`,
+            { field: pointer },
+            sessionToken(user)
+          );
+          expect(stored.status).toBe(200);
+          const response = await send('POST', '/users', {
+            username: 'user',
+            password: 'password',
+            field: operation,
+          });
+          expect(response.status).toBe(400);
+          expect(response.data.code).toBe(Parse.Error.INCORRECT_TYPE);
+          const found = await send('GET', '/classes/_User', undefined, masterKey);
+          expect(found.status).toBe(200);
+          expect(found.data.results.map(item => item.objectId)).toEqual([user.objectId]);
+        });
+      });
+
+      it('rejects the value with a session token, the master key and the maintenance key', async () => {
+        for (const [name, key] of Object.entries(await credentials())) {
+          const response = await send('POST', '/classes/Item', { field: Object.values(cases)[0] }, key);
+          expect(response.status).withContext(name).toBe(400);
+          expect(response.data).withContext(name).toEqual(nestedKeyError);
+        }
+        await expectNothingStored();
+      });
+
+      it('rejects the value in a request of a batch', async () => {
+        const response = await send('POST', '/batch', {
+          requests: [
+            { method: 'POST', path: '/1/classes/Item', body: { field: Object.values(cases)[0] } },
+          ],
+        });
+        expect(response.status).toBe(200);
+        expect(response.data[0].error).toEqual(nestedKeyError);
+        await expectNothingStored();
+      });
+
+      it('rejects the value on sign-up', async () => {
+        const response = await send('POST', '/users', {
+          username: 'user',
+          password: 'password',
+          field: Object.values(cases)[0],
+        });
+        expect(response.status).toBe(400);
+        expect(response.data).toEqual(nestedKeyError);
+        await expectNothingStored('_User');
+      });
+    });
+
+    it_only_db('mongo')('stores the value as data in an update of the storage adapter', async () => {
+      const objectId = await create({ data: { x: 'a' }, other: 'b' });
+      const { database } = Config.get(Parse.applicationId);
+      const schema = await (await database.loadSchema()).getOneSchema('Item');
+      for (const name of ['$rename', ['$rename'], '__proto__']) {
+        const value = { ...bytes, __op: name, arg: 'other' };
+        let changed;
+        try {
+          await database.adapter.findOneAndUpdate('Item', schema, { objectId }, { 'data.x': value });
+          changed = Object.hasOwn(Object.prototype, 'data.x');
+        } finally {
+          delete Object.prototype['data.x'];
+        }
+        expect(changed).withContext(JSON.stringify(name)).toBe(false);
+        const item = await get(`/classes/Item/${objectId}`);
+        expect(item.data).withContext(JSON.stringify(name)).toEqual({ x: value });
+        expect(item.other).withContext(JSON.stringify(name)).toBe('b');
+      }
+    });
+
+    describe('value that is a typed value or an operation', () => {
+      for (const [type, value] of Object.entries(typedValues)) {
+        it(`stores a ${type} value of a dot notation key`, async () => {
+          const objectId = await create({ data: { a: 1 } });
+          const response = await send('PUT', `/classes/Item/${objectId}`, { 'data.x': value });
+          expect(response.status).toBe(200);
+          const { data } = await get(`/classes/Item/${objectId}`);
+          expect(data.a).toBe(1);
+          expect(data.x).toEqual(jasmine.objectContaining(value));
+        });
+      }
+
+      it('applies the operations of dot notation keys', async () => {
+        const objectId = await create({ data: { count: 1, old: 1 } });
+        const response = await send('PUT', `/classes/Item/${objectId}`, {
+          'data.count': { __op: 'Increment', amount: 2 },
+          'data.old': { __op: 'Delete' },
+        });
+        expect(response.status).toBe(200);
+        expect((await get(`/classes/Item/${objectId}`)).data).toEqual({ count: 3 });
+      });
+
+      it('applies an operation whose objects are typed values', async () => {
+        const pointer = { __type: 'Pointer', className: 'Other', objectId: await create({}, 'Other') };
+        const objectId = await create({ list: [] });
+        const response = await send('PUT', `/classes/Item/${objectId}`, {
+          list: { __op: 'Add', objects: [pointer, typedValues.Date] },
+          others: { __op: 'AddRelation', objects: [pointer] },
+        });
+        expect(response.status).toBe(200);
+        const item = await get(`/classes/Item/${objectId}`);
+        expect(item.list).toEqual([pointer, typedValues.Date]);
+        expect(item.others).toEqual({ __type: 'Relation', className: 'Other' });
+      });
     });
   });
 });
