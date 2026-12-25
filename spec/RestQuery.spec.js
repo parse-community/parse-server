@@ -658,6 +658,7 @@ describe('rest query', () => {
 
     it('treats inherited member names in keys and excludeKeys like any unknown field', async () => {
       for (const params of [
+        { keys: 'valueOf' },
         { keys: 'valueOf.x.y' },
         { keys: 'meta.hasOwnProperty.x' },
         { excludeKeys: 'valueOf.x.y' },
