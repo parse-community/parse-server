@@ -22770,6 +22770,13 @@ describe('Vulnerabilities', () => {
           expect(found.data.results.map(item => item.field)).toEqual([[1]]);
         });
 
+        it('rejects a value that has only the "$ne" key', async () => {
+          const response = await send('POST', '/classes/Item', { field: { $ne: pointer } });
+          expect(response.status).toBe(400);
+          expect(response.data.code).toBe(Parse.Error.INVALID_NESTED_KEY);
+          await expectNothingStored();
+        });
+
         it('rejects the operation on a field of the type of the typed value', async () => {
           const objectId = await create({ field: pointer });
           const response = await send('POST', '/classes/Item', { field: operation });
