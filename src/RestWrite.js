@@ -48,25 +48,66 @@ const keysInOrder = (key, value) => {
   );
 };
 
+// Whether two values are the same but for the sign of a zero, which util.isDeepStrictEqual
+// tells apart and the database does not. Looks into plain arrays and plain objects only; any
+// other object is the same as itself alone.
+const sameButForZeroSign = (a, b) => {
+  if (a === b) {
+    return true;
+  }
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
+    return false;
+  }
+  const prototype = Object.getPrototypeOf(a);
+  if (prototype !== Object.getPrototypeOf(b) || Array.isArray(a) !== Array.isArray(b)) {
+    return false;
+  }
+  if (Array.isArray(a)) {
+    if (prototype !== Array.prototype || a.length !== b.length) {
+      return false;
+    }
+    for (let i = 0; i < a.length; i++) {
+      if (!sameButForZeroSign(a[i], b[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (prototype !== Object.prototype && prototype !== null) {
+    return false;
+  }
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every(key => Object.hasOwn(b, key) && sameButForZeroSign(a[key], b[key]))
+  );
+};
+
 // The values without the repeated ones, the first of each. The time grows with the size of the
 // values and not with the square of their number: a key finds the earlier value that a value
 // may repeat, which is the first letter of its type and its text for a value that is no object,
 // and its JSON text with the keys in order for an object. The two values then decide, since one
-// text can stand for different values; of such values, only the first is found again.
+// text can stand for different values, such as an array of null and an array of a number that
+// is not finite; of such values, only the first is found again. A zero and a negative zero are
+// one value.
 const uniqueValues = values => {
   const first = new Map();
   return values.filter(value => {
     const isObject = value !== null && typeof value === 'object';
     let key = isObject ? JSON.stringify(value, keysInOrder) : `${(typeof value)[0]}${value}`;
     if (key.length > maxKeyLength) {
-      key = `#${crypto.hash('sha256', key, 'base64')}`;
+      // The digest is taken of the UTF-8 form of a key, which is the same for every lone
+      // surrogate, so a key with one is written as a JSON text first, which names it
+      key = `#${crypto.hash('sha256', key.isWellFormed() ? key : JSON.stringify(key), 'base64')}`;
     }
     if (!first.has(key)) {
       first.set(key, value);
       return true;
     }
     const earlier = first.get(key);
-    return !(isObject ? util.isDeepStrictEqual(earlier, value) : earlier === value);
+    return !(isObject
+      ? util.isDeepStrictEqual(earlier, value) || sameButForZeroSign(earlier, value)
+      : earlier === value);
   });
 };
 

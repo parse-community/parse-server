@@ -22130,6 +22130,53 @@ describe('Vulnerabilities', () => {
       expect(response.data.field.items).toEqual([{ a: 1, b: 2 }]);
     });
 
+    it('returns each value once for an AddUnique of objects that differ in the sign of a zero on a dot notation key', async () => {
+      const { objectId } = await create('/classes/Item', {});
+      const response = await send(
+        'PUT',
+        `/classes/Item/${objectId}`,
+        '{"field.items":{"__op":"AddUnique","objects":[{"n":0},{"n":-0},{"n":-0}]},"ACL":{"*":{"write":true}}}'
+      );
+      expect(response.status).toBe(200);
+      expect(response.data.field.items).toEqual([{ n: 0 }]);
+    });
+
+    it('updates an object with an AddUnique of many arrays that differ in the signs of their zeros on a dot notation key in time', async () => {
+      // Every sign pattern of 14 zeros
+      const count = 2 ** 14;
+      const objects = Array.from(
+        { length: count },
+        (_, i) => `[${Array.from({ length: 14 }, (_, bit) => ((i >> bit) & 1 ? '-0' : '0'))}]`
+      );
+      const { objectId } = await create('/classes/Item', {});
+      const response = await send(
+        'PUT',
+        `/classes/Item/${objectId}`,
+        `{"field.items":{"__op":"AddUnique","objects":[${objects}]},"ACL":{"*":{"write":true}}}`
+      );
+      expect(response.status).toBe(200);
+      expect(response.data.field.items.length).toBe(1);
+      expect(response.elapsed).toBeLessThan(2000);
+    });
+
+    it('updates an object with an AddUnique of many arrays that differ in numbers that are not finite on a dot notation key in time', async () => {
+      // Every pattern of null and a number that is not finite in 14 places
+      const count = 2 ** 14;
+      const objects = Array.from(
+        { length: count },
+        (_, i) => `[${Array.from({ length: 14 }, (_, bit) => ((i >> bit) & 1 ? '1e999' : 'null'))}]`
+      );
+      const { objectId } = await create('/classes/Item', {});
+      const response = await send(
+        'PUT',
+        `/classes/Item/${objectId}`,
+        `{"field.items":{"__op":"AddUnique","objects":[${objects}]},"ACL":{"*":{"write":true}}}`
+      );
+      expect(response.status).toBe(200);
+      expect(response.data.field.items.length).toBe(count);
+      expect(response.elapsed).toBeLessThan(2000);
+    });
+
     // Server code can pass values that have no JSON text, which cannot be compared
     it('writes an AddUnique of values without a JSON text as it writes an array of them', async () => {
       const auth = require('../lib/Auth');
@@ -22204,6 +22251,36 @@ describe('Vulnerabilities', () => {
         [{ a: null }, { a: null }],
       ],
       'arrays that differ in a number that is not finite': ['[null],[1e999]', [[null], [null]]],
+      'objects that differ in the sign of a number that is not finite': [
+        '{"a":1e999},{"a":-1e999}',
+        [{ a: null }, { a: null }],
+      ],
+      // A zero and a negative zero are one value
+      'objects that differ in the sign of a zero': ['{"n":0},{"n":-0},{"n":-0}', [{ n: 0 }]],
+      'arrays that differ in the sign of a zero': ['[0],[-0],[-0]', [[0]]],
+      'arrays that differ in the place of a negative zero': [
+        '[0,-0],[-0,0],[0,-0],[-0,0]',
+        [[0, 0]],
+      ],
+      'arrays of objects that differ in the sign of a zero': [
+        '[{"n":0}],[{"n":-0}]',
+        [[{ n: 0 }]],
+      ],
+      'nested objects that differ in the sign of a zero and in the order of their keys': [
+        '{"a":{"b":0,"c":[1,-0]}},{"a":{"c":[1,0],"b":-0}},{"a":{"b":0,"c":[1,0]}}',
+        [{ a: { b: 0, c: [1, 0] } }],
+      ],
+      'objects that differ in the sign of a zero and in another value': [
+        '{"a":0,"b":1},{"a":-0,"b":2},{"a":-0,"b":1}',
+        [
+          { a: 0, b: 1 },
+          { a: 0, b: 2 },
+        ],
+      ],
+      'objects in a mixed order': [
+        '{"n":0},{"n":1},{"n":2},{"n":0},{"n":1},{"n":2}',
+        [{ n: 0 }, { n: 1 }, { n: 2 }],
+      ],
       'equal long strings': [`"${long}a","${long}a"`, [`${long}a`]],
       'long strings that differ in their last character': [
         `"${long}a","${long}b"`,
@@ -22219,6 +22296,21 @@ describe('Vulnerabilities', () => {
         expect((await stored(objectId)).tags).toEqual(expected);
       });
     }
+
+    // PostgreSQL does not store a string with a lone surrogate
+    it_only_db('mongo')(
+      'returns each value once for an AddUnique of long strings that differ in a lone surrogate on a dot notation key',
+      async () => {
+        const { objectId } = await create('/classes/Item', {});
+        const response = await send(
+          'PUT',
+          `/classes/Item/${objectId}`,
+          `{"field.items":{"__op":"AddUnique","objects":["${long}\\ud800","${long}\\ud801","${long}\\ud801"]},"ACL":{"*":{"write":true}}}`
+        );
+        expect(response.status).toBe(200);
+        expect(response.data.field.items).toEqual([`${long}\ud800`, `${long}\ud801`]);
+      }
+    );
   });
 
   describe('(GHSA-xhxg-xrq9-866m) Limits for the data of a write', () => {
