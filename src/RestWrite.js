@@ -11,6 +11,7 @@ var passwordCrypto = require('./password');
 var Parse = require('parse/node');
 var triggers = require('./triggers');
 const util = require('util');
+const crypto = require('crypto');
 import RestQuery from './RestQuery';
 import _ from 'lodash';
 import logger from './logger';
@@ -28,6 +29,60 @@ const arrayOperations = ['Add', 'AddUnique', 'Remove'];
 
 // Array positions that the dot notation keys of a write may skip
 const maxSkippedArrayPositions = 10000;
+
+// A key of the values of an operation that is longer than this is replaced by its digest, which
+// keeps the keys short. Measured for the string values that fill a body of 20 MB: the digests
+// take 0.1 s at this length and less for longer values, and a shorter key is cheaper to keep.
+const maxKeyLength = 1024;
+
+// The entries of an object in the order of their keys, which gives objects with the same
+// entries the same JSON text, in whatever order their keys were written
+const keysInOrder = (key, value) => {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return value;
+  }
+  return Object.fromEntries(
+    Object.keys(value)
+      .sort()
+      .map(name => [name, value[name]])
+  );
+};
+
+// The values without the repeated ones, the first of each. The time grows with the size of the
+// values and not with the square of their number: a key finds the earlier value that a value
+// may repeat, which is the first letter of its type and its text for a value that is no object,
+// and its JSON text with the keys in order for an object. The two values then decide, since one
+// text can stand for different values; of such values, only the first is found again.
+const uniqueValues = values => {
+  const first = new Map();
+  return values.filter(value => {
+    const isObject = value !== null && typeof value === 'object';
+    let key = isObject ? JSON.stringify(value, keysInOrder) : `${(typeof value)[0]}${value}`;
+    if (key.length > maxKeyLength) {
+      key = `#${crypto.hash('sha256', key, 'base64')}`;
+    }
+    if (!first.has(key)) {
+      first.set(key, value);
+      return true;
+    }
+    const earlier = first.get(key);
+    return !(isObject ? util.isDeepStrictEqual(earlier, value) : earlier === value);
+  });
+};
+
+// Leaves each value of an AddUnique of the data once
+const deduplicateAddUnique = data => {
+  for (const value of Object.values(data)) {
+    if (value?.__op === 'AddUnique' && Array.isArray(value.objects)) {
+      try {
+        value.objects = uniqueValues(value.objects);
+      } catch {
+        // The values stay as they are if they cannot be compared, for example if one of them
+        // has no JSON text or is nested deeper than the stack allows
+      }
+    }
+  }
+};
 
 // What the routines of a trigger object know of its write: the keys that the request
 // writes with an array operation, whether the write has its response, and whether a key
@@ -104,6 +159,8 @@ function RestWrite(config, auth, className, query, data, originalData, context, 
   // copy
   this.query = structuredClone(query);
   this.data = structuredClone(data);
+  // An AddUnique adds each of its values once, also to a new object and in the response
+  deduplicateAddUnique(this.data);
   // The client's dot notation keys and computed operations, before triggers change the data
   this.requestOperations = Object.keys(this.data)
     .filter(key => key.includes('.') || computedOperations.includes(this.data[key]?.__op))
@@ -383,6 +440,8 @@ RestWrite.prototype.runBeforeSaveTrigger = function () {
     })
     .then(response => {
       if (response && response.object) {
+        // The trigger can add values to an AddUnique
+        deduplicateAddUnique(response.object);
         this.storage.fieldsChangedByTrigger = _.reduce(
           response.object,
           (result, value, key) => {
@@ -2943,10 +3002,10 @@ const appliedToEmpty = value => {
   switch (value?.__op) {
     case 'Increment':
       return value.amount;
+    // The values of the request, those of an AddUnique as deduplicateAddUnique left them
     case 'Add':
-      return value.objects;
     case 'AddUnique':
-      return _.uniqWith(value.objects, util.isDeepStrictEqual);
+      return value.objects;
     case 'Remove':
       return [];
     default:
@@ -2982,7 +3041,12 @@ RestWrite.prototype._setRequestPaths = function (response) {
     }
     let container = response;
     for (const segment of segments.slice(0, -1)) {
-      if (!hasOwn(container, segment) || !isContainer(container[segment])) {
+      // An array is a value of another key of the request, and no parent of this key
+      if (
+        !hasOwn(container, segment) ||
+        !isContainer(container[segment]) ||
+        Array.isArray(container[segment])
+      ) {
         container[segment] = {};
       }
       container = container[segment];
