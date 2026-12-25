@@ -809,6 +809,132 @@ describe('ParseLiveQuery', function () {
     await object.save();
   });
 
+  it('can subscribe with select and watch when a beforeSubscribe trigger exists', async () => {
+    const hook = {
+      beforeSubscribe(request) {
+        expect(request.query.toJSON().keys).toBe('yolo,baz');
+        expect(request.query.toJSON().watch).toBe('yolo,baz');
+      },
+    };
+    spyOn(hook, 'beforeSubscribe').and.callThrough();
+    Parse.Cloud.beforeSubscribe('TestObject', hook.beforeSubscribe);
+    const object = new TestObject();
+    await object.save();
+
+    const query = new Parse.Query(TestObject);
+    query.equalTo('objectId', object.id);
+    query.select('yolo', 'baz');
+    query.watch('yolo', 'baz');
+    const subscription = await query.subscribe();
+    expect(hook.beforeSubscribe).toHaveBeenCalledTimes(1);
+
+    const updates = [];
+    const updated = new Promise(resolve => {
+      subscription.on('update', object => {
+        updates.push(object);
+        resolve();
+      });
+    });
+    await object.save({ foo: 'bar' });
+    await object.save({ baz: 'abc' });
+    await updated;
+    expect(updates.length).toBe(1);
+    expect(updates[0].get('foo')).toBeUndefined();
+    expect(updates[0].get('baz')).toBe('abc');
+  });
+
+  it('can handle watch beforeSubscribe query', async () => {
+    Parse.Cloud.beforeSubscribe(TestObject, request => {
+      request.query.watch('yolo');
+    });
+    const object = new TestObject();
+    await object.save();
+
+    const query = new Parse.Query(TestObject);
+    query.equalTo('objectId', object.id);
+    query.watch('baz');
+    const subscription = await query.subscribe();
+
+    const updates = [];
+    const updated = new Promise(resolve => {
+      subscription.on('update', object => {
+        updates.push(object);
+        resolve();
+      });
+    });
+    await object.save({ foo: 'bar' });
+    await object.save({ yolo: 'abc' });
+    await updated;
+    expect(updates.length).toBe(1);
+    expect(updates[0].get('yolo')).toBe('abc');
+  });
+
+  it('keeps a select with no fields when a beforeSubscribe trigger exists', async () => {
+    Parse.Cloud.beforeSubscribe(TestObject, () => {});
+    const object = new TestObject();
+    await object.save();
+
+    const query = new Parse.Query(TestObject);
+    query.equalTo('objectId', object.id);
+    query.select();
+    const subscription = await query.subscribe();
+    const updated = new Promise(resolve => subscription.on('update', resolve));
+    await object.save({ foo: 'bar' });
+    const updatedObject = await updated;
+    expect(updatedObject.id).toBe(object.id);
+    expect(updatedObject.get('foo')).toBeUndefined();
+  });
+
+  it('can handle select with no fields in beforeSubscribe query', async () => {
+    Parse.Cloud.beforeSubscribe(TestObject, request => {
+      request.query.select();
+    });
+    const object = new TestObject();
+    await object.save();
+
+    const query = new Parse.Query(TestObject);
+    query.equalTo('objectId', object.id);
+    const subscription = await query.subscribe();
+    const updated = new Promise(resolve => subscription.on('update', resolve));
+    await object.save({ foo: 'bar' });
+    const updatedObject = await updated;
+    expect(updatedObject.id).toBe(object.id);
+    expect(updatedObject.get('foo')).toBeUndefined();
+  });
+
+  it('rejects watch on a protected field when a beforeSubscribe trigger exists', async () => {
+    await reconfigureServer({
+      liveQuery: { classNames: ['Test'] },
+      startLiveQueryServer: true,
+      verbose: false,
+      silent: true,
+    });
+    Parse.Cloud.beforeSubscribe('Test', () => {});
+    const obj = new Parse.Object('Test');
+    obj.set('secret', 'abc');
+    obj.set('public', 'abc');
+    await obj.save();
+    const config = Config.get(Parse.applicationId);
+    const schemaController = await config.database.loadSchema();
+    await schemaController.updateClass(
+      'Test',
+      {},
+      {
+        get: { '*': true },
+        find: { '*': true },
+        update: { '*': true },
+        protectedFields: {
+          '*': ['secret'],
+        },
+      }
+    );
+    const query = new Parse.Query('Test');
+    query.watch('public', 'secret');
+    await expectAsync(query.subscribe()).toBeRejectedWith(
+      new Parse.Error(Parse.Error.OPERATION_FORBIDDEN, 'Permission denied')
+    );
+  });
+
   it('LiveQuery with ACL', async () => {
     await reconfigureServer({
       liveQuery: {

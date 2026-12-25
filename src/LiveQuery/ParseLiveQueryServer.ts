@@ -1224,12 +1224,27 @@ class ParseLiveQueryServer {
           request.user = auth.user;
         }
 
+        // A subscription request holds `keys` and `watch` as arrays, while the SDK
+        // query JSON holds them as comma-separated strings
+        const { keys, watch, ...queryJSON } = request.query;
         const parseQuery = new Parse.Query(className);
-        parseQuery.withJSON(request.query);
+        parseQuery.withJSON(queryJSON);
+        if (keys) {
+          parseQuery.select(keys);
+        }
+        if (watch) {
+          parseQuery.watch(watch);
+        }
         request.query = parseQuery;
         await runTrigger(trigger, `beforeSubscribe.${className}`, request, auth);
 
         const query = request.query.toJSON();
+        // Convert back as the SDK LiveQuery client does
+        for (const field of ['keys', 'watch']) {
+          if (typeof query[field] === 'string') {
+            query[field] = query[field].split(',');
+          }
+        }
         request.query = query;
       }
 
