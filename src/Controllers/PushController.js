@@ -4,6 +4,7 @@ import RestWrite from '../RestWrite';
 import { master } from '../Auth';
 import { pushStatusHandler } from '../StatusHandler';
 import { applyDeviceTokenExists } from '../Push/utils';
+import { logger } from '../logger';
 
 export class PushController {
   sendPush(body = {}, where = {}, config, auth, onPushStatusSaved = () => {}, now = new Date()) {
@@ -106,7 +107,9 @@ export class PushController {
             { objectId: audienceId },
             updateAudience
           );
-          write.execute();
+          write.execute().catch(err => {
+            logger.error(`Failed to update push audience ${audienceId}: ${err.message || err}`);
+          });
         }
         // Don't wait for the audience update promise to resolve.
         return Promise.resolve();
