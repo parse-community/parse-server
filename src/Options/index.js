@@ -513,6 +513,18 @@ export interface RequestComplexityOptions {
   /* Maximum number of sub-requests in a single batch request. Set to `-1` to disable. Default is `-1`.
   :DEFAULT: -1 */
   batchRequestLimit: ?number;
+  /* Maximum nesting depth of the data of a create or update request, where the data is the first level and each nested object or array adds one. Set to `-1` to disable. Default is `-1`.
+  :DEFAULT: -1 */
+  dataDepth: ?number;
+  /* Maximum number of elements of an array in the data of a create or update request, including the values of an `Add`, `AddUnique` or `Remove` operation. Set to `-1` to disable. Default is `-1`.
+  :DEFAULT: -1 */
+  dataArrayLength: ?number;
+  /* Maximum number of keys of an object in the data of a create or update request, including the data itself. Set to `-1` to disable. Default is `-1`.
+  :DEFAULT: -1 */
+  dataObjectKeys: ?number;
+  /* Maximum number of keys and array elements in the data of a create or update request, counted through all nesting levels. For example, each pointer in an array counts as 4 entries: the array element and the 3 keys of the pointer. Set to `-1` to disable. Default is `-1`.
+  :DEFAULT: -1 */
+  dataEntries: ?number;
 }
 
 export interface InstallationOptions {

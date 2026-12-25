@@ -22220,4 +22220,103 @@ describe('Vulnerabilities', () => {
       });
     }
   });
+
+  describe('(GHSA-xhxg-xrq9-866m) Limits for the data of a write', () => {
+    const headers = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+      'Content-Type': 'application/json',
+    };
+    const send = async (method, path, body, extraHeaders) => {
+      const start = Date.now();
+      const response = await request({
+        method,
+        url: `${Parse.serverURL}${path}`,
+        headers: { ...headers, ...extraHeaders },
+        body: typeof body === 'string' ? body : JSON.stringify(body),
+      }).catch(e => e);
+      return { status: response.status, data: response.data, elapsed: Date.now() - start };
+    };
+    // The number of stored objects; a count without a condition is an estimate on PostgreSQL
+    const count = async () => (await new Parse.Query('Item').find({ useMasterKey: true })).length;
+    const list = (length, element) => Array.from({ length }, (_, i) => element(i)).join(',');
+    // A limit for each option, and a request body as JSON text whose data exceeds it
+    const limits = { dataDepth: 100, dataArrayLength: 10000, dataObjectKeys: 10000, dataEntries: 100000 };
+    const bodies = {
+      dataDepth: () => `{"items":[${list(100, () => '['.repeat(2500) + ']'.repeat(2500))}]}`,
+      dataArrayLength: () =>
+        `{"items":{"__op":"AddUnique","objects":[${list(200000, i => `{"a":${i}}`)}]}}`,
+      dataObjectKeys: () => `{"item":{${list(200000, i => `"key${i}":1`)}}}`,
+      dataEntries: () =>
+        `{${list(20, field => `"items${field}":[${list(10000, i => `{"a":${i}}`)}]`)}}`,
+    };
+
+    for (const option of Object.keys(limits)) {
+      it(`rejects data beyond ${option} in time and stores nothing`, async () => {
+        await reconfigureServer({ requestComplexity: { [option]: limits[option] } });
+        const response = await send('POST', '/classes/Item', bodies[option]());
+        expect(response.status).toBe(400);
+        expect(response.data.code).toBe(Parse.Error.OBJECT_TOO_LARGE);
+        expect(response.elapsed).toBeLessThan(2000);
+        expect(await count()).toBe(0);
+      });
+    }
+
+    describe('with every limit set to 1', () => {
+      const data = { a: 1, list: [[1, 2]] };
+
+      beforeEach(() =>
+        reconfigureServer({
+          requestComplexity: { dataDepth: 1, dataArrayLength: 1, dataObjectKeys: 1, dataEntries: 1 },
+        })
+      );
+
+      it('rejects a create and an update', async () => {
+        const item = await new Parse.Object('Item').save(null, { useMasterKey: true });
+        for (const [method, path] of [
+          ['POST', '/classes/Item'],
+          ['PUT', `/classes/Item/${item.id}`],
+        ]) {
+          const response = await send(method, path, data);
+          expect(response.status).withContext(method).toBe(400);
+          expect(response.data.code).withContext(method).toBe(Parse.Error.OBJECT_TOO_LARGE);
+        }
+        expect(await count()).toBe(1);
+      });
+
+      it('rejects each request of a batch on its own', async () => {
+        const response = await send('POST', '/batch', {
+          requests: [
+            { method: 'POST', path: '/1/classes/Item', body: data },
+            { method: 'POST', path: '/1/classes/Item', body: { a: 1 } },
+          ],
+        });
+        expect(response.status).toBe(200);
+        expect(response.data[0].error.code).toBe(Parse.Error.OBJECT_TOO_LARGE);
+        expect(response.data[1].success.objectId).toEqual(jasmine.any(String));
+      });
+
+      it('rejects a save in Cloud Code without the master key', async () => {
+        Parse.Cloud.define('save', ({ params }) =>
+          new Parse.Object('Item').save(data, { useMasterKey: params.useMasterKey })
+        );
+        await expectAsync(Parse.Cloud.run('save', { useMasterKey: false })).toBeRejectedWith(
+          jasmine.objectContaining({ code: Parse.Error.OBJECT_TOO_LARGE })
+        );
+        await expectAsync(Parse.Cloud.run('save', { useMasterKey: true })).toBeResolved();
+      });
+
+      it('applies no limit with the master key or the maintenance key', async () => {
+        for (const key of [{ 'X-Parse-Master-Key': 'test' }, { 'X-Parse-Maintenance-Key': 'testing' }]) {
+          const response = await send('POST', '/classes/Item', data, key);
+          expect(response.status).withContext(Object.keys(key)[0]).toBe(201);
+        }
+      });
+    });
+
+    it('applies no limit by default', async () => {
+      const response = await send('POST', '/classes/Item', `{"items":[${list(20000, i => i)}]}`);
+      expect(response.status).toBe(201);
+    });
+  });
 });

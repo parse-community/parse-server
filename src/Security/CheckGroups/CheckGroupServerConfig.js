@@ -137,7 +137,7 @@ class CheckGroupServerConfig extends CheckGroup {
       new Check({
         title: 'Request complexity limits enabled',
         warning:
-          'One or more request complexity limits are disabled, which may allow denial-of-service attacks through deeply nested or excessively broad queries.',
+          'One or more request complexity limits are disabled, which may allow denial-of-service attacks through deeply nested or excessively broad queries and write data.',
         solution:
           "Ensure all properties in 'requestComplexity' are set to positive integers. Set to '-1' only if you have other mitigations in place.",
         check: () => {
@@ -145,7 +145,7 @@ class CheckGroupServerConfig extends CheckGroup {
           if (!rc) {
             throw 1;
           }
-          const values = [rc.includeDepth, rc.includeCount, rc.subqueryDepth, rc.queryDepth, rc.graphQLDepth, rc.graphQLFields, rc.batchRequestLimit];
+          const values = [rc.includeDepth, rc.includeCount, rc.subqueryDepth, rc.queryDepth, rc.graphQLDepth, rc.graphQLFields, rc.batchRequestLimit, rc.dataDepth, rc.dataArrayLength, rc.dataObjectKeys, rc.dataEntries];
           if (values.some(v => v === -1)) {
             throw 1;
           }

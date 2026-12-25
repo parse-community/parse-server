@@ -382,4 +382,45 @@ describe('Deprecator', () => {
         );
     }
   });
+
+  const dataLimitDefaults = {
+    'requestComplexity.dataDepth': '100',
+    'requestComplexity.dataArrayLength': '10000',
+    'requestComplexity.dataObjectKeys': '10000',
+    'requestComplexity.dataEntries': '100000',
+  };
+
+  it('registers deprecation entries for the requestComplexity options for the data of a write', () => {
+    const Deprecations = require('../lib/Deprecator/Deprecations');
+    for (const [key, changeNewDefault] of Object.entries(dataLimitDefaults)) {
+      const entry = Deprecations.find(d => d.optionKey === key);
+      expect(entry).withContext(key).toBeDefined();
+      expect(entry.changeNewDefault).withContext(key).toBe(changeNewDefault);
+      expect(entry.solution).withContext(key).toContain(key);
+    }
+  });
+
+  it('logs deprecation for the requestComplexity options for the data of a write when not set', async () => {
+    const logSpy = spyOn(Deprecator, '_logOption').and.callFake(() => {});
+
+    await reconfigureServer();
+    for (const [key, changeNewDefault] of Object.entries(dataLimitDefaults)) {
+      expect(logSpy)
+        .withContext(key)
+        .toHaveBeenCalledWith(jasmine.objectContaining({ optionKey: key, changeNewDefault }));
+    }
+  });
+
+  it('does not log deprecation for the requestComplexity options for the data of a write when explicitly set', async () => {
+    const logSpy = spyOn(Deprecator, '_logOption').and.callFake(() => {});
+
+    await reconfigureServer({
+      requestComplexity: { dataDepth: -1, dataArrayLength: -1, dataObjectKeys: -1, dataEntries: -1 },
+    });
+    for (const key of Object.keys(dataLimitDefaults)) {
+      expect(logSpy)
+        .withContext(key)
+        .not.toHaveBeenCalledWith(jasmine.objectContaining({ optionKey: key }));
+    }
+  });
 });

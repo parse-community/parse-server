@@ -84,6 +84,91 @@ const deduplicateAddUnique = data => {
   }
 };
 
+// The deepest level at which the check of the data of a write still enters a value when no
+// depth limit is set. The copy of the data that follows the check gives up far earlier,
+// measured at about 2,600 nested objects and 3,900 nested arrays, and the way down to this
+// level takes about 12 MB.
+const maxCheckedDataDepth = 100000;
+
+// Rejects the data of a write that exceeds a limit of the requestComplexity options, in one
+// pass that ends at the first limit that is exceeded. The data is the first nesting level,
+// and every key and every array element is an entry.
+const validateDataComplexity = (data, config, auth) => {
+  const {
+    dataDepth = -1,
+    dataArrayLength = -1,
+    dataObjectKeys = -1,
+    dataEntries = -1,
+  } = config.requestComplexity || {};
+  if (
+    auth.isMaster ||
+    auth.isMaintenance ||
+    data === null ||
+    typeof data !== 'object' ||
+    (dataDepth === -1 && dataArrayLength === -1 && dataObjectKeys === -1 && dataEntries === -1)
+  ) {
+    return;
+  }
+  const exceeds = (count, limit) => limit !== -1 && count > limit;
+  const reject = message => {
+    throw new Parse.Error(Parse.Error.OBJECT_TOO_LARGE, message);
+  };
+  // The values from the data down to the one whose children are visited, each with its keys
+  // and the position of its next key
+  const path = [];
+  const pathKeys = [];
+  const pathPositions = [];
+  const onPath = new Set();
+  let entries = 0;
+  const enter = value => {
+    const isArray = Array.isArray(value);
+    const keys = isArray ? value : Object.keys(value);
+    if (isArray && exceeds(keys.length, dataArrayLength)) {
+      reject(
+        `Number of array elements (${keys.length}) exceeds maximum allowed (${dataArrayLength})`
+      );
+    }
+    if (!isArray && exceeds(keys.length, dataObjectKeys)) {
+      reject(`Number of object keys (${keys.length}) exceeds maximum allowed (${dataObjectKeys})`);
+    }
+    entries += keys.length;
+    if (exceeds(entries, dataEntries)) {
+      reject(`Number of keys and array elements exceeds maximum allowed (${dataEntries})`);
+    }
+    path.push(value);
+    pathKeys.push(keys);
+    pathPositions.push(0);
+    onPath.add(value);
+  };
+  enter(data);
+  while (path.length > 0) {
+    const last = path.length - 1;
+    const value = path[last];
+    const keys = pathKeys[last];
+    if (pathPositions[last] === keys.length) {
+      onPath.delete(path.pop());
+      pathKeys.pop();
+      pathPositions.pop();
+      continue;
+    }
+    const key = keys[pathPositions[last]++];
+    const child = keys === value ? key : value[key];
+    if (child === null || typeof child !== 'object') {
+      continue;
+    }
+    // Data that contains itself has no end and cannot be written, which a later step finds
+    if (onPath.has(child)) {
+      return;
+    }
+    if (exceeds(path.length + 1, dataDepth)) {
+      reject(`Data nesting depth exceeds maximum allowed depth of ${dataDepth}`);
+    }
+    if (dataDepth !== -1 || path.length < maxCheckedDataDepth) {
+      enter(child);
+    }
+  }
+};
+
 // What the routines of a trigger object know of its write: the keys that the request
 // writes with an array operation, whether the write has its response, and whether a key
 // that skips too many array positions is rejected
@@ -129,6 +214,9 @@ function RestWrite(config, auth, className, query, data, originalData, context, 
   if (action) {
     this.runOptions.action = action;
   }
+
+  // Before anything reads or copies the data
+  validateDataComplexity(data, config, auth);
 
   if (!query) {
     if (this.config.allowCustomObjectId) {
