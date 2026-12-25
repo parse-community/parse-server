@@ -6,7 +6,8 @@ var batch = require('./batch'),
   Parse = require('parse/node').Parse,
   { parse } = require('graphql'),
   path = require('path'),
-  fs = require('fs');
+  fs = require('fs'),
+  { pathToFileURL } = require('url');
 
 import { ParseServerOptions, LiveQueryServerOptions } from './Options';
 import { setRegexTimeout } from './LiveQuery/QueryTools';
@@ -194,7 +195,8 @@ class ParseServer {
             json = require(process.env.npm_package_json);
           }
           if (process.env.npm_package_type === 'module' || json?.type === 'module') {
-            await import(path.resolve(process.cwd(), cloud));
+            // import() takes a URL; on Windows an absolute path is not one
+            await import(pathToFileURL(path.resolve(process.cwd(), cloud)).href);
           } else {
             require(path.resolve(process.cwd(), cloud));
           }
