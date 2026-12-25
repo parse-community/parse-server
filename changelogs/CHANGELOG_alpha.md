@@ -1,3 +1,10 @@
+# [9.13.0-alpha.8](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.7...9.13.0-alpha.8) (2026-12-25)
+
+
+### Bug Fixes
+
+* Object write with large or deeply nested data can block the event loop ([GHSA-xhxg-xrq9-866m](https://github.com/parse-community/parse-server/security/advisories/GHSA-xhxg-xrq9-866m)) ([#11025](https://github.com/parse-community/parse-server/issues/11025)) ([b88a14f](https://github.com/parse-community/parse-server/commit/b88a14f2b6b4152e1bdacc49d8e38c6e3dadb027))
+
 # [9.13.0-alpha.7](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.6...9.13.0-alpha.7) (2026-12-24)
 
 
