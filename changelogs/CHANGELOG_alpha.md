@@ -1,3 +1,10 @@
+# [9.13.0-alpha.9](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.8...9.13.0-alpha.9) (2026-12-26)
+
+
+### Bug Fixes
+
+* Object update with a dot notation key allows update operator injection on MongoDB ([GHSA-q66x-x45g-6mr8](https://github.com/parse-community/parse-server/security/advisories/GHSA-q66x-x45g-6mr8)) ([#11028](https://github.com/parse-community/parse-server/issues/11028)) ([ad3ed15](https://github.com/parse-community/parse-server/commit/ad3ed156a1e53059f0b4adb14be7c965f2d5c8c9))
+
 # [9.13.0-alpha.8](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.7...9.13.0-alpha.8) (2026-12-25)
 
 
