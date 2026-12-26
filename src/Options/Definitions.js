@@ -574,7 +574,7 @@ module.exports.ParseServerOptions = {
   },
   requestKeywordDenylist: {
     env: 'PARSE_SERVER_REQUEST_KEYWORD_DENYLIST',
-    help: 'An array of keys and values that are prohibited in database read and write requests to prevent potential security vulnerabilities. It is possible to specify only a key (`{"key":"..."}`), only a value (`{"value":"..."}`) or a key-value pair (`{"key":"...","value":"..."}`). The specification can use the following types: `boolean`, `numeric` or `string`, where `string` will be interpreted as a regex notation. Request data is deep-scanned for matching definitions to detect also any nested occurrences. Defaults are patterns that are likely to be used in malicious requests. Setting this option will override the default patterns.',
+    help: 'An array of keys and values that are prohibited in database read and write requests to prevent potential security vulnerabilities. It is possible to specify only a key (`{"key":"..."}`), only a value (`{"value":"..."}`) or a key-value pair (`{"key":"...","value":"..."}`). The specification can use the following types: `boolean`, `numeric` or `string`, where `string` will be interpreted as a regex notation. Request data is deep-scanned for matching definitions to detect also any nested occurrences. The conditions of a query are not scanned if the request is made with the master key or maintenance key. Defaults are patterns that are likely to be used in malicious requests. Setting this option will override the default patterns.',
     action: parsers.arrayParser,
     default: [
       {
@@ -748,6 +748,12 @@ module.exports.RequestComplexityOptions = {
     action: parsers.booleanParser,
     default: true,
   },
+  allowRelatedTo: {
+    env: 'PARSE_SERVER_REQUEST_COMPLEXITY_ALLOW_RELATED_TO',
+    help: 'Whether to allow the `$relatedTo` query operator, which finds the objects that a relation field of a given object links to. The Parse SDKs use it for every query that is created from a relation, for example with `relation.query()`. Set to `false` to reject the operator anywhere in a query of a request without the master key or maintenance key, including a GraphQL selection of a relation field. In a GraphQL mutation, the object is already created, updated or deleted when such a selection in the mutation payload is rejected. The option also applies to a `$relatedTo` operator that a `beforeFind` trigger adds and to queries in Cloud Code without the master key. A query for the objects whose relation field contains a given object is not affected. Default is `true`.',
+    action: parsers.booleanParser,
+    default: true,
+  },
   allowSubqueries: {
     env: 'PARSE_SERVER_REQUEST_COMPLEXITY_ALLOW_SUBQUERIES',
     help: 'Whether to allow the `$inQuery`, `$notInQuery`, `$select` and `$dontSelect` query operators, which run a subquery on another class. Set to `false` to reject them anywhere in a query of a request without the master key or maintenance key, including the subqueries that the GraphQL constraints `have`, `haveNot`, `inQueryKey`, `notInQueryKey` and `exists` on a relation field create. This also applies to subqueries that a `beforeFind` trigger adds and to queries in Cloud Code without the master key. Default is `true`.',
@@ -764,6 +770,30 @@ module.exports.RequestComplexityOptions = {
     env: 'PARSE_SERVER_REQUEST_COMPLEXITY_BATCH_REQUEST_LIMIT',
     help: 'Maximum number of sub-requests in a single batch request. Set to `-1` to disable. Default is `-1`.',
     action: parsers.numberParser('batchRequestLimit'),
+    default: -1,
+  },
+  dataArrayLength: {
+    env: 'PARSE_SERVER_REQUEST_COMPLEXITY_DATA_ARRAY_LENGTH',
+    help: 'Maximum number of elements of an array in the data of a create or update request, including the values of an `Add`, `AddUnique` or `Remove` operation. Set to `-1` to disable. Default is `-1`.',
+    action: parsers.numberParser('dataArrayLength'),
+    default: -1,
+  },
+  dataDepth: {
+    env: 'PARSE_SERVER_REQUEST_COMPLEXITY_DATA_DEPTH',
+    help: 'Maximum nesting depth of the data of a create or update request, where the data is the first level and each nested object or array adds one. Set to `-1` to disable. Default is `-1`.',
+    action: parsers.numberParser('dataDepth'),
+    default: -1,
+  },
+  dataEntries: {
+    env: 'PARSE_SERVER_REQUEST_COMPLEXITY_DATA_ENTRIES',
+    help: 'Maximum number of keys and array elements in the data of a create or update request, counted through all nesting levels. For example, each pointer in an array counts as 4 entries: the array element and the 3 keys of the pointer. Set to `-1` to disable. Default is `-1`.',
+    action: parsers.numberParser('dataEntries'),
+    default: -1,
+  },
+  dataObjectKeys: {
+    env: 'PARSE_SERVER_REQUEST_COMPLEXITY_DATA_OBJECT_KEYS',
+    help: 'Maximum number of keys of an object in the data of a create or update request, including the data itself. Set to `-1` to disable. Default is `-1`.',
+    action: parsers.numberParser('dataObjectKeys'),
     default: -1,
   },
   graphQLDepth: {

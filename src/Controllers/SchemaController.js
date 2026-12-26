@@ -1687,9 +1687,7 @@ function getObjectType(obj): ?(SchemaField | string) {
     }
     throw new Parse.Error(Parse.Error.INCORRECT_TYPE, 'This is not a valid ' + obj.__type);
   }
-  if (obj['$ne']) {
-    return getObjectType(obj['$ne']);
-  }
+  // An operation has the type of the value that it writes, also if it has a `$ne` key
   if (obj.__op) {
     switch (obj.__op) {
       case 'Increment':
@@ -1711,6 +1709,9 @@ function getObjectType(obj): ?(SchemaField | string) {
       default:
         throw 'unexpected op: ' + obj.__op;
     }
+  }
+  if (obj['$ne']) {
+    return getObjectType(obj['$ne']);
   }
   return 'Object';
 }
