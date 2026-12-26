@@ -74,7 +74,7 @@ if (process.env.PARSE_SERVER_DATABASE_ADAPTER) {
     collectionPrefix: 'test_',
   });
 } else {
-  databaseURI = mongoURI;
+  databaseURI = process.env.PARSE_SERVER_TEST_DATABASE_URI || mongoURI;
   databaseAdapter = new MongoStorageAdapter({
     uri: databaseURI,
     collectionPrefix: 'test_',
@@ -93,7 +93,7 @@ let filesAdapter;
 on_db(
   'mongo',
   () => {
-    filesAdapter = new GridFSBucketAdapter(mongoURI);
+    filesAdapter = new GridFSBucketAdapter(databaseURI || mongoURI);
   },
   () => {
     filesAdapter = new FSAdapter();
@@ -205,7 +205,7 @@ const reconfigureServer = async (changedConfiguration = {}) => {
   defaultConfiguration.databaseAdapter = databaseAdapter;
   global.databaseAdapter = databaseAdapter;
   if (filesAdapter instanceof GridFSBucketAdapter) {
-    defaultConfiguration.filesAdapter = new GridFSBucketAdapter(mongoURI);
+    defaultConfiguration.filesAdapter = new GridFSBucketAdapter(databaseURI || mongoURI);
   }
   if (process.env.PARSE_SERVER_TEST_CACHE === 'redis') {
     defaultConfiguration.cacheAdapter = new RedisCacheAdapter();
