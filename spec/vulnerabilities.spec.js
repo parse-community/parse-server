@@ -22897,4 +22897,529 @@ describe('Vulnerabilities', () => {
       });
     });
   });
+
+  describe('(GHSA-gxf4-jwxj-c68g) Email address change that starts no email verification', () => {
+    const headers = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+      'Content-Type': 'application/json',
+    };
+    const masterKey = { 'X-Parse-Master-Key': 'test' };
+    const maintenanceKey = { 'X-Parse-Maintenance-Key': 'testing' };
+    let sendVerificationEmail;
+    const configure = options => {
+      sendVerificationEmail = jasmine.createSpy('sendVerificationEmail');
+      return reconfigureServer({
+        appName: 'test',
+        publicServerURL: Parse.serverURL,
+        emailAdapter: {
+          sendVerificationEmail,
+          sendPasswordResetEmail: () => Promise.resolve(),
+          sendMail: () => {},
+        },
+        ...options,
+      });
+    };
+    const send = async (method, path, body, extraHeaders) => {
+      const response = await request({
+        method,
+        url: `${Parse.serverURL}${path}`,
+        headers: { ...headers, ...extraHeaders },
+        body: JSON.stringify(body),
+      }).catch(e => e);
+      return { status: response.status, data: response.data };
+    };
+    const sessionToken = user => ({ 'X-Parse-Session-Token': user.sessionToken });
+    const signUp = async username =>
+      (await send('POST', '/users', {
+        username,
+        password: 'password',
+        email: `${username}@example.com`,
+      })).data;
+    // The stored user with its internal fields
+    const stored = async user =>
+      (await send('GET', `/classes/_User/${user.objectId}`, undefined, maintenanceKey)).data;
+    // An update that the server accepts
+    const update = async (user, body, credentials = sessionToken(user)) => {
+      const response = await send('PUT', `/users/${user.objectId}`, body, credentials);
+      expect(response.status).toBe(200);
+    };
+    const openLink = token =>
+      request({
+        url: `${Parse.serverURL}/apps/test/verify_email?token=${token}`,
+        followRedirects: false,
+      }).catch(e => e);
+    // The credentials that can write the email address of a user
+    const credentials = {
+      'session token': undefined,
+      'master key': masterKey,
+      'maintenance key': maintenanceKey,
+    };
+    const privileged = ['master key', 'maintenance key'];
+    // The values that remove the email address
+    const removals = { 'a delete operation': { __op: 'Delete' }, 'an empty string': '', null: null };
+
+    describe('with email verification', () => {
+      beforeEach(() => configure({ verifyUserEmails: true }));
+
+      // Signs up a user and opens the verification link
+      const signUpVerified = async username => {
+        const user = await signUp(username);
+        await openLink((await stored(user))._email_verify_token);
+        expect((await stored(user)).emailVerified).toBe(true);
+        return user;
+      };
+      // An update after which no verification email is sent; the email is sent after the response
+      const updateWithoutEmail = async (user, body) => {
+        sendVerificationEmail.calls.reset();
+        await update(user, body);
+        await jasmine.timeout();
+        expect(sendVerificationEmail).not.toHaveBeenCalled();
+      };
+      // The auth data of the request, built for the user
+      const authData = {
+        'a provider that is not linked': () => ({ x: null }),
+        'the anonymous provider and another provider': () => ({ anonymous: null, x: null }),
+        'a linked provider as stored': async user => {
+          const myoauth = { id: '12345', access_token: '12345' };
+          await update(user, { authData: { myoauth } });
+          return { myoauth };
+        },
+      };
+
+      for (const [name, build] of Object.entries(authData)) {
+        it(`resets the verified state on an email change with the auth data of ${name}`, async () => {
+          const user = await signUpVerified('user');
+          await updateWithoutEmail(user, {
+            email: 'other@example.com',
+            authData: await build(user),
+          });
+          const { email, emailVerified, _email_verify_token: token } = await stored(user);
+          expect(email).toBe('other@example.com');
+          expect(emailVerified).toBe(false);
+          expect(token).toBeUndefined();
+        });
+      }
+
+      for (const name of privileged) {
+        it(`resets the verified state on an email change with auth data by the ${name}`, async () => {
+          const user = await signUpVerified('user');
+          await update(user, { email: 'other@example.com', authData: { x: null } }, credentials[name]);
+          const { email, emailVerified } = await stored(user);
+          expect(email).toBe('other@example.com');
+          expect(emailVerified).toBe(false);
+        });
+      }
+
+      it('keeps an unset verified state unset on an email change with auth data', async () => {
+        const myoauth = { id: '12345', access_token: '12345' };
+        const user = (await send('POST', '/users', { email: 'user@example.com', authData: { myoauth } }))
+          .data;
+        expect((await stored(user)).emailVerified).toBeUndefined();
+        await update(user, { email: 'other@example.com', authData: { myoauth } });
+        const { email, emailVerified } = await stored(user);
+        expect(email).toBe('other@example.com');
+        expect(emailVerified).toBeUndefined();
+      });
+
+      it('resets the verified state on an email change with auth data when the class has a beforeSave trigger', async () => {
+        const user = await signUpVerified('user');
+        Parse.Cloud.beforeSave(Parse.User, ({ object }) => {
+          object.set('name', 'name');
+        });
+        await update(user, { email: 'other@example.com', authData: { x: null } });
+        const { email, emailVerified, name } = await stored(user);
+        expect(email).toBe('other@example.com');
+        expect(emailVerified).toBe(false);
+        expect(name).toBe('name');
+      });
+
+      it('refuses the login after an email change with auth data', async () => {
+        await configure({ verifyUserEmails: true, preventLoginWithUnverifiedEmail: true });
+        const user = await signUpVerified('user');
+        const logIn = () => send('POST', '/login', { username: 'user', password: 'password' });
+        const session = (await logIn()).data;
+        expect(session.sessionToken).toBeDefined();
+        await update(user, { email: 'other@example.com', authData: { x: null } }, sessionToken(session));
+        const { status, data } = await logIn();
+        expect(status).toBe(400);
+        expect(data.code).toBe(Parse.Error.EMAIL_NOT_FOUND);
+      });
+
+      it('does not verify the address with a link that was sent to an earlier address', async () => {
+        const user = await signUpVerified('user');
+        await update(user, { email: 'second@example.com' });
+        const { _email_verify_token: token } = await stored(user);
+        expect(token).toBeDefined();
+        await update(user, { email: 'other@example.com', authData: { x: null } });
+        await openLink(token);
+        const { email, emailVerified } = await stored(user);
+        expect(email).toBe('other@example.com');
+        expect(emailVerified).toBe(false);
+      });
+
+      it('discards the pending token and its expiry on an email change with auth data', async () => {
+        await configure({ verifyUserEmails: true, emailVerifyTokenValidityDuration: 60 });
+        const user = await signUp('user');
+        const before = await stored(user);
+        expect(before._email_verify_token).toBeDefined();
+        expect(before._email_verify_token_expires_at).toBeDefined();
+        await update(user, { email: 'other@example.com', authData: { x: null } });
+        const after = await stored(user);
+        expect(after.emailVerified).toBe(false);
+        expect(after._email_verify_token).toBeUndefined();
+        expect(after._email_verify_token_expires_at).toBeUndefined();
+      });
+
+      describe('and a verification function', () => {
+        let verify;
+
+        beforeEach(async () => {
+          verify = true;
+          await configure({ verifyUserEmails: () => verify });
+        });
+
+        it('resets the verified state on an email change that the function declines', async () => {
+          const user = await signUpVerified('user');
+          verify = false;
+          await updateWithoutEmail(user, { email: 'other@example.com' });
+          const { email, emailVerified, _email_verify_token: token } = await stored(user);
+          expect(email).toBe('other@example.com');
+          expect(emailVerified).toBe(false);
+          expect(token).toBeUndefined();
+        });
+
+        it('discards the pending token on an email change that the function declines', async () => {
+          const user = await signUp('user');
+          const { _email_verify_token: token } = await stored(user);
+          expect(token).toBeDefined();
+          verify = false;
+          await update(user, { email: 'other@example.com' });
+          verify = true;
+          await openLink(token);
+          const { emailVerified, _email_verify_token: pending } = await stored(user);
+          expect(emailVerified).toBe(false);
+          expect(pending).toBeUndefined();
+        });
+
+        it('keeps an unset verified state unset on an email change that the function declines', async () => {
+          verify = false;
+          const user = await signUp('user');
+          expect((await stored(user)).emailVerified).toBeUndefined();
+          await update(user, { email: 'other@example.com' });
+          const { email, emailVerified } = await stored(user);
+          expect(email).toBe('other@example.com');
+          expect(emailVerified).toBeUndefined();
+        });
+
+        it('keeps an unset verified state unset when the email is removed', async () => {
+          verify = false;
+          const user = await signUp('user');
+          expect((await stored(user)).emailVerified).toBeUndefined();
+          await update(user, { email: { __op: 'Delete' } });
+          const { email, emailVerified } = await stored(user);
+          expect(email).toBeUndefined();
+          expect(emailVerified).toBeUndefined();
+        });
+
+        it('discards the token of a user with an unset verified state on an email change that the function declines', async () => {
+          verify = false;
+          const user = await signUp('user');
+          await update(user, { _email_verify_token: 'token' }, maintenanceKey);
+          const before = await stored(user);
+          expect(before.emailVerified).toBeUndefined();
+          expect(before._email_verify_token).toBe('token');
+          await update(user, { email: 'other@example.com' });
+          verify = true;
+          await openLink('token');
+          const { emailVerified, _email_verify_token: token } = await stored(user);
+          expect(emailVerified).toBeUndefined();
+          expect(token).toBeUndefined();
+        });
+
+        it('does not keep a verified state that is stored between the read and the write of an email change', async () => {
+          const DatabaseController = require('../lib/Controllers/DatabaseController');
+          verify = false;
+          const user = await signUp('user');
+          expect((await stored(user)).emailVerified).toBeUndefined();
+          const databaseUpdate = DatabaseController.prototype.update;
+          let concurrent;
+          // Simulate a verified state that is stored between the read and the write of the update
+          spyOn(DatabaseController.prototype, 'update').and.callFake(async function (...args) {
+            const [className, , , , , validateOnly] = args;
+            if (className === '_User' && !validateOnly && !concurrent) {
+              concurrent = update(user, { emailVerified: true }, masterKey);
+              await concurrent;
+            }
+            return databaseUpdate.apply(this, args);
+          });
+          await update(user, { email: 'other@example.com' });
+          expect(concurrent).toBeDefined();
+          const { email, emailVerified } = await stored(user);
+          expect(email).toBe('other@example.com');
+          expect(emailVerified).toBeUndefined();
+        });
+
+        it('keeps the verified state on an update of the same address that the function declines', async () => {
+          const user = await signUpVerified('user');
+          verify = false;
+          await update(user, { email: 'user@example.com', name: 'name' });
+          const { emailVerified, name } = await stored(user);
+          expect(emailVerified).toBe(true);
+          expect(name).toBe('name');
+        });
+
+        it('keeps a verified state that a beforeSave trigger sets on an email change that the function declines', async () => {
+          const user = await signUp('user');
+          expect((await stored(user)).emailVerified).toBe(false);
+          Parse.Cloud.beforeSave(Parse.User, ({ object }) => {
+            object.set('emailVerified', true);
+          });
+          verify = false;
+          await update(user, { email: 'other@example.com' });
+          const { email, emailVerified, _email_verify_token: token } = await stored(user);
+          expect(email).toBe('other@example.com');
+          expect(emailVerified).toBe(true);
+          expect(token).toBeUndefined();
+        });
+      });
+
+      it('discards the pending token on an email change while email verification is not set', async () => {
+        const user = await signUp('user');
+        expect((await stored(user))._email_verify_token).toBeDefined();
+        await configure();
+        await update(user, { email: 'other@example.com' });
+        const { emailVerified, _email_verify_token: token } = await stored(user);
+        expect(emailVerified).toBe(false);
+        expect(token).toBeUndefined();
+      });
+
+      for (const [name, email] of Object.entries(removals)) {
+        it(`resets the verified state when the email is removed with ${name}`, async () => {
+          const user = await signUpVerified('user');
+          await update(user, { email });
+          expect((await stored(user)).emailVerified).toBe(false);
+        });
+      }
+
+      for (const name of privileged) {
+        it(`resets the verified state when the ${name} removes the email`, async () => {
+          const user = await signUpVerified('user');
+          await update(user, { email: { __op: 'Delete' } }, credentials[name]);
+          const { email, emailVerified } = await stored(user);
+          expect(email).toBeUndefined();
+          expect(emailVerified).toBe(false);
+        });
+      }
+
+      it('discards the pending token when the email is removed', async () => {
+        const user = await signUp('user');
+        const { _email_verify_token: token } = await stored(user);
+        expect(token).toBeDefined();
+        await update(user, { email: { __op: 'Delete' } });
+        await openLink(token);
+        const { emailVerified, _email_verify_token: pending } = await stored(user);
+        expect(emailVerified).toBe(false);
+        expect(pending).toBeUndefined();
+      });
+
+      it('keeps the verified state on an update with auth data that does not change the address', async () => {
+        const user = await signUpVerified('user');
+        await update(user, { email: 'user@example.com', name: 'name', authData: { x: null } });
+        const { email, emailVerified, name } = await stored(user);
+        expect(email).toBe('user@example.com');
+        expect(emailVerified).toBe(true);
+        expect(name).toBe('name');
+      });
+
+      it('keeps the verified state on an update with auth data that writes the address in another letter case, with emails stored in lower case', async () => {
+        await configure({ verifyUserEmails: true, convertEmailToLowercase: true });
+        const user = await signUpVerified('user');
+        await update(user, { email: 'User@Example.com', name: 'name', authData: { x: null } });
+        const { email, emailVerified, name } = await stored(user);
+        expect(email).toBe('user@example.com');
+        expect(emailVerified).toBe(true);
+        expect(name).toBe('name');
+      });
+
+      it('keeps the verified state on an update with auth data that does not change an address stored before emails were stored in lower case', async () => {
+        const user = await signUpVerified('User');
+        await configure({ verifyUserEmails: true, convertEmailToLowercase: true });
+        await update(user, { email: 'User@example.com', name: 'name', authData: { x: null } });
+        const { emailVerified, name } = await stored(user);
+        expect(emailVerified).toBe(true);
+        expect(name).toBe('name');
+      });
+
+      it('keeps the pending token on an update with auth data that does not change the address', async () => {
+        const user = await signUp('user');
+        const { _email_verify_token: token } = await stored(user);
+        expect(token).toBeDefined();
+        await update(user, { email: 'user@example.com', name: 'name', authData: { x: null } });
+        const { name, _email_verify_token: pending } = await stored(user);
+        expect(pending).toBe(token);
+        expect(name).toBe('name');
+      });
+
+      for (const name of privileged) {
+        it(`keeps a verified state that the ${name} writes with the address and auth data`, async () => {
+          const user = await signUp('user');
+          await update(
+            user,
+            { email: 'other@example.com', emailVerified: true, authData: { x: null } },
+            credentials[name]
+          );
+          const { email, emailVerified, _email_verify_token: token } = await stored(user);
+          expect(email).toBe('other@example.com');
+          expect(emailVerified).toBe(true);
+          expect(token).toBeUndefined();
+        });
+      }
+
+      it('does not write an unchanged address over a concurrent email change', async () => {
+        const DatabaseController = require('../lib/Controllers/DatabaseController');
+        const user = await signUp('user');
+        const databaseUpdate = DatabaseController.prototype.update;
+        let concurrent;
+        // Simulate an email change that is stored between the read and the write of the update
+        spyOn(DatabaseController.prototype, 'update').and.callFake(async function (...args) {
+          const [className, , , , , validateOnly] = args;
+          if (className === '_User' && !validateOnly && !concurrent) {
+            concurrent = update(user, { email: 'own@example.com' });
+            await concurrent;
+          }
+          return databaseUpdate.apply(this, args);
+        });
+        await update(user, { email: 'user@example.com', name: 'name', authData: { x: null } });
+        expect(concurrent).toBeDefined();
+        // The link that the concurrent change sent to its address
+        await openLink((await stored(user))._email_verify_token);
+        const { email, emailVerified, name } = await stored(user);
+        expect(email).toBe('own@example.com');
+        expect(emailVerified).toBe(true);
+        expect(name).toBe('name');
+      });
+    });
+
+    describe('without email verification', () => {
+      beforeEach(() => configure());
+
+      // Signs up a user whose verified state the master key writes
+      const signUpWithState = async (username, emailVerified) => {
+        const user = await signUp(username);
+        if (emailVerified !== undefined) {
+          await update(user, { emailVerified }, masterKey);
+        }
+        expect((await stored(user)).emailVerified).toBe(emailVerified);
+        return user;
+      };
+
+      for (const name of Object.keys(credentials)) {
+        it(`resets the verified state on an email change with the ${name}`, async () => {
+          const user = await signUpWithState('user', true);
+          await update(user, { email: 'other@example.com' }, credentials[name]);
+          const { email, emailVerified } = await stored(user);
+          expect(email).toBe('other@example.com');
+          expect(emailVerified).toBe(false);
+        });
+      }
+
+      for (const [name, email] of Object.entries(removals)) {
+        it(`resets the verified state when the email is removed with ${name}`, async () => {
+          const user = await signUpWithState('user', true);
+          await update(user, { email });
+          expect((await stored(user)).emailVerified).toBe(false);
+        });
+      }
+
+      it('removes an email that is stored as an empty string', async () => {
+        const user = await signUpWithState('user', true);
+        await update(user, { email: '' });
+        expect((await stored(user)).email).toBe('');
+        await update(user, { email: { __op: 'Delete' } });
+        const { email, emailVerified } = await stored(user);
+        expect(email).toBeUndefined();
+        expect(emailVerified).toBe(false);
+      });
+
+      it('keeps an unset verified state unset on an email change', async () => {
+        const user = await signUpWithState('user');
+        await update(user, { email: 'other@example.com' });
+        const { email, emailVerified } = await stored(user);
+        expect(email).toBe('other@example.com');
+        expect(emailVerified).toBeUndefined();
+      });
+
+      it('keeps a false verified state on an email change', async () => {
+        const user = await signUpWithState('user', false);
+        await update(user, { email: 'other@example.com' });
+        const { email, emailVerified } = await stored(user);
+        expect(email).toBe('other@example.com');
+        expect(emailVerified).toBe(false);
+      });
+
+      it('keeps the verified state on an update that does not change the address', async () => {
+        const user = await signUpWithState('user', true);
+        await update(user, { email: 'user@example.com', name: 'name' });
+        const { email, emailVerified, name } = await stored(user);
+        expect(email).toBe('user@example.com');
+        expect(emailVerified).toBe(true);
+        expect(name).toBe('name');
+      });
+
+      for (const name of privileged) {
+        it(`keeps a verified state that the ${name} writes with the address`, async () => {
+          const user = await signUpWithState('user');
+          await update(user, { email: 'other@example.com', emailVerified: true }, credentials[name]);
+          const { email, emailVerified } = await stored(user);
+          expect(email).toBe('other@example.com');
+          expect(emailVerified).toBe(true);
+        });
+      }
+
+      it('keeps a verification token and its expiry that the maintenance key writes with the address', async () => {
+        const user = await signUpWithState('user', true);
+        await update(
+          user,
+          {
+            email: 'other@example.com',
+            _email_verify_token: 'token',
+            _email_verify_token_expires_at: { __type: 'Date', iso: '2030-01-01T00:00:00.000Z' },
+          },
+          maintenanceKey
+        );
+        const after = await stored(user);
+        expect(after.emailVerified).toBe(false);
+        expect(after._email_verify_token).toBe('token');
+        expect(after._email_verify_token_expires_at).toBeDefined();
+      });
+
+      it('keeps a verified state that a beforeSave trigger sets on the email change', async () => {
+        const user = await signUpWithState('user');
+        Parse.Cloud.beforeSave(Parse.User, ({ object }) => {
+          object.set('emailVerified', true);
+        });
+        await update(user, { email: 'other@example.com' });
+        const { email, emailVerified } = await stored(user);
+        expect(email).toBe('other@example.com');
+        expect(emailVerified).toBe(true);
+      });
+    });
+
+    it('rejects a client key below the verified state', async () => {
+      const user = await signUp('user');
+      Parse.Cloud.beforeSave(Parse.User, () => {});
+      for (const value of [true, { __op: 'Delete' }]) {
+        const response = await send(
+          'PUT',
+          `/users/${user.objectId}`,
+          { email: 'other@example.com', authData: { x: null }, 'emailVerified.x': value },
+          sessionToken(user)
+        );
+        expect(response.status).toBe(400);
+        expect(response.data.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
+      }
+      expect((await stored(user)).email).toBe('user@example.com');
+    });
+  });
 });

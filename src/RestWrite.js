@@ -1028,7 +1028,12 @@ RestWrite.prototype.checkRestrictedFields = async function () {
     return;
   }
 
-  if (!this.auth.isMaintenance && !this.auth.isMaster && 'emailVerified' in this.data) {
+  if (
+    !this.auth.isMaintenance &&
+    !this.auth.isMaster &&
+    // Also a dot notation key below the field
+    Object.keys(this.data).some(key => key.split('.')[0] === 'emailVerified')
+  ) {
     throw createSanitizedError(
       Parse.Error.OPERATION_FORBIDDEN,
       "Clients aren't allowed to manually update email verification.",
@@ -1229,7 +1234,8 @@ RestWrite.prototype.getCreatedWith = function () {
 */
 RestWrite.prototype._validateEmail = function () {
   if (!this.data.email || this.data.email.__op === 'Delete') {
-    return Promise.resolve();
+    // The email is removed
+    return 'email' in this.data ? this._resetEmailVerification() : Promise.resolve();
   }
   // Validate basic email address format in linear time
   if (!this.data.email.match(/^.[^@\n\r\u2028\u2029]*@.+$/)) {
@@ -1274,7 +1280,47 @@ RestWrite.prototype._validateEmail = function () {
         };
         return this.config.userController.setEmailVerifyToken(this.data, request, this.storage);
       }
+    })
+    .then(verification => {
+      if (!verification) {
+        return this._resetEmailVerification();
+      }
     });
+};
+
+// An update writes the email without a new email verification, which would reset the verified
+// state: email verification is not set or does not apply to the update, or the email is removed.
+RestWrite.prototype._resetEmailVerification = async function () {
+  if (!this.query) {
+    return;
+  }
+  const [user = {}] = await this.config.database.find(
+    this.className,
+    { objectId: this.query.objectId },
+    { limit: 1, keys: ['email', 'emailVerified'] },
+    {},
+    this.validSchemaController
+  );
+  // As the database controller stores it
+  const stored = email =>
+    this.config.convertEmailToLowercase && typeof email === 'string' ? email.toLowerCase() : email;
+  const email = stored(this.data.email);
+  if (email && email === stored(user.email)) {
+    // Not written: the write would put the address back over a concurrent email change, whose
+    // verification token would then verify this address
+    this.storage.emailUnchanged = true;
+    return;
+  }
+  const state = {
+    _email_verify_token: { __op: 'Delete' },
+    _email_verify_token_expires_at: { __op: 'Delete' },
+    // An unset state stays unset. Neither value is a verified state, so the write also resets
+    // a state that was verified after the read.
+    emailVerified: user.emailVerified != null ? false : { __op: 'Delete' },
+  };
+  // The write keeps its own values, which the master key, the maintenance key or a beforeSave
+  // trigger have set
+  Object.assign(this.data, { ...state, ...this.data });
 };
 
 RestWrite.prototype._validatePasswordPolicy = function () {
@@ -2081,7 +2127,7 @@ RestWrite.prototype.runDatabaseOperation = function () {
         .update(
           this.className,
           this.query,
-          this.data,
+          this.storage.emailUnchanged ? _.omit(this.data, 'email') : this.data,
           this.runOptions,
           raw,
           false,
