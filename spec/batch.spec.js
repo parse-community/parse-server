@@ -592,6 +592,97 @@ describe('batch', () => {
         expect(myObject3DBCalls % 2).toEqual(0);
         expect(myObject3DBCalls > 0).toEqual(true);
       });
+
+      it('resolves abortTransactionalSession cleanly when a transactional HTTP batch fails', async () => {
+        const myObject = new Parse.Object('MyObject');
+        await myObject.save({ key: 'stringField' });
+        await myObject.destroy();
+
+        const abortSpy = spyOn(databaseAdapter, 'abortTransactionalSession').and.callThrough();
+        await expectAsync(
+          request({
+            method: 'POST',
+            headers: headers,
+            url: 'http://localhost:8378/1/batch',
+            body: JSON.stringify({
+              requests: [
+                { method: 'POST', path: '/1/classes/MyObject', body: { key: 'value1' } },
+                { method: 'POST', path: '/1/classes/MyObject', body: { key: 10 } },
+              ],
+              transaction: true,
+            }),
+          })
+        ).toBeRejected();
+
+        expect(abortSpy).toHaveBeenCalledTimes(1);
+        await expectAsync(abortSpy.calls.first().returnValue).toBeResolved();
+        const results = await new Parse.Query('MyObject').find();
+        expect(results.length).toBe(0);
+      });
+
+      it('re-throws non-array error.response without throwing error.response.find TypeError', async () => {
+        const PromiseRouter = require('../lib/PromiseRouter').default;
+        const router = new PromiseRouter();
+        batch.mountOnto(router);
+
+        const nonArrayError = Object.assign(new Error('commit failed'), {
+          response: { status: 503 },
+        });
+        const fakeReq = {
+          originalUrl: '/1/batch',
+          body: {
+            requests: [],
+            transaction: true,
+          },
+          config: {
+            serverURL: 'http://localhost:8378/1',
+            database: {
+              createTransactionalSession: () => Promise.resolve(),
+              commitTransactionalSession: () => Promise.reject(nonArrayError),
+              abortTransactionalSession: () => Promise.resolve(),
+            },
+          },
+        };
+
+        await expectAsync(router.tryRouteRequest('POST', '/batch', fakeReq)).toBeRejectedWith(
+          nonArrayError
+        );
+      });
+
+      it('aborts transactional session when sub-request dispatch throws on an unmatched route', async () => {
+        const myObject = new Parse.Object('MyObject');
+        await myObject.save({ key: 'stringField' });
+        await myObject.destroy();
+
+        const abortSpy = spyOn(databaseAdapter, 'abortTransactionalSession').and.callThrough();
+        await expectAsync(
+          request({
+            method: 'POST',
+            headers: headers,
+            url: 'http://localhost:8378/1/batch',
+            body: JSON.stringify({
+              requests: [
+                { method: 'POST', path: '/1/classes/MyObject', body: { key: 'value1' } },
+                { method: 'POST', path: '/1/nonexistent/route', body: {} },
+              ],
+              transaction: true,
+            }),
+          })
+        ).toBeRejectedWith(
+          jasmine.objectContaining({
+            status: 400,
+            data: jasmine.objectContaining({
+              code: Parse.Error.INVALID_JSON,
+              error: 'cannot route POST /nonexistent/route',
+            }),
+          })
+        );
+
+        expect(abortSpy).toHaveBeenCalledTimes(1);
+        await expectAsync(abortSpy.calls.first().returnValue).toBeResolved();
+        const results = await new Parse.Query('MyObject').find();
+        expect(results.length).toBe(0);
+      });
     });
   }
 

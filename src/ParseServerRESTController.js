@@ -52,26 +52,38 @@ function ParseServerRESTController(applicationId, router) {
         if (data.transaction === true) {
           initialPromise = config.database.createTransactionalSession();
         }
-        return initialPromise.then(() => {
-          const promises = data.requests.map(request => {
-            return handleRequest(request.method, request.path, request.body, options, config).then(
-              response => {
-                if (options.returnStatus) {
-                  const status = response._status;
-                  const headers = response._headers;
-                  delete response._status;
-                  delete response._headers;
-                  return { success: response, _status: status, _headers: headers };
-                }
-                return { success: response };
-              },
-              error => {
-                return {
-                  error: { code: error.code, error: error.message },
-                };
-              }
-            );
-          });
+        return initialPromise.then(async () => {
+          const promises = [];
+          try {
+            for (const request of data.requests) {
+              promises.push(
+                handleRequest(request.method, request.path, request.body, options, config).then(
+                  response => {
+                    if (options.returnStatus) {
+                      const status = response._status;
+                      const headers = response._headers;
+                      delete response._status;
+                      delete response._headers;
+                      return { success: response, _status: status, _headers: headers };
+                    }
+                    return { success: response };
+                  },
+                  error => {
+                    return {
+                      error: { code: error.code, error: error.message },
+                    };
+                  }
+                )
+              );
+            }
+          } catch (error) {
+            if (data.transaction === true) {
+              // Settle already-dispatched sub-requests before aborting so none write outside the tx
+              await Promise.allSettled(promises);
+              await config.database.abortTransactionalSession().catch(() => {});
+            }
+            throw error;
+          }
           return Promise.all(promises)
             .then(result => {
               if (data.transaction === true) {
@@ -89,10 +101,14 @@ function ParseServerRESTController(applicationId, router) {
               }
             })
             .catch(error => {
+              // Only inspect batch item errors when an array was rejected; rethrow adapter errors intact
               if (
-                error &&
+                Array.isArray(error) &&
                 error.find(
-                  errorItem => typeof errorItem.error === 'object' && errorItem.error.code === 251
+                  errorItem =>
+                    errorItem?.error &&
+                    typeof errorItem.error === 'object' &&
+                    errorItem.error.code === 251
                 ) &&
                 transactionRetries > 0
               ) {

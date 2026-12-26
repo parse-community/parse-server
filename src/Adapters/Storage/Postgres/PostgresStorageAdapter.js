@@ -2612,17 +2612,20 @@ export class PostgresStorageAdapter implements StorageAdapter {
   }
 
   async createTransactionalSession(): Promise<any> {
-    return new Promise(resolve => {
+    return new Promise((resolve, reject) => {
       const transactionalSession = {};
       transactionalSession.result = this._client.tx(t => {
         transactionalSession.t = t;
-        transactionalSession.promise = new Promise(resolve => {
-          transactionalSession.resolve = resolve;
+        transactionalSession.promise = new Promise((res, rej) => {
+          transactionalSession.resolve = res;
+          transactionalSession.reject = rej;
         });
         transactionalSession.batch = [];
         resolve(transactionalSession);
         return transactionalSession.promise;
       });
+      // Propagate connection or BEGIN failures that occur before the tx callback runs
+      transactionalSession.result.catch(reject);
     });
   }
 
@@ -2631,11 +2634,17 @@ export class PostgresStorageAdapter implements StorageAdapter {
     return transactionalSession.result;
   }
 
-  abortTransactionalSession(transactionalSession: any): Promise<void> {
-    const result = transactionalSession.result.catch();
-    transactionalSession.batch.push(Promise.reject());
-    transactionalSession.resolve(transactionalSession.t.batch(transactionalSession.batch));
-    return result;
+  async abortTransactionalSession(transactionalSession: any): Promise<void> {
+    // Wait for in-flight queries on `t` to settle before rolling back and closing the connection
+    await Promise.allSettled(transactionalSession.batch);
+    // Reject with a dedicated sentinel so pg-promise rolls back, while real ROLLBACK errors surface
+    const abortError = new Error('Transaction aborted');
+    transactionalSession.reject(abortError);
+    return transactionalSession.result.catch(error => {
+      if (error !== abortError) {
+        throw error;
+      }
+    });
   }
 
   async ensureIndex(

@@ -8527,6 +8527,32 @@ describe('Vulnerabilities', () => {
       await expectAsync(database.createTransactionalSession()).toBeResolved();
     });
 
+    it('allows a transactional session after abortTransactionalSession fails', async () => {
+      const database = Config.get('test').database;
+      spyOn(database.adapter, 'createTransactionalSession').and.resolveTo({});
+      spyOn(database.adapter, 'abortTransactionalSession').and.callFake(() =>
+        Promise.reject(new Error('abort failed'))
+      );
+      await database.createTransactionalSession();
+      await expectAsync(database.abortTransactionalSession()).toBeRejectedWithError('abort failed');
+      expect(database._transactionalSession).toBeNull();
+      await expectAsync(database.createTransactionalSession()).toBeResolved();
+    });
+
+    it('allows a transactional session after commitTransactionalSession fails', async () => {
+      const database = Config.get('test').database;
+      spyOn(database.adapter, 'createTransactionalSession').and.resolveTo({});
+      spyOn(database.adapter, 'commitTransactionalSession').and.callFake(() =>
+        Promise.reject(new Error('commit failed'))
+      );
+      await database.createTransactionalSession();
+      await expectAsync(database.commitTransactionalSession()).toBeRejectedWithError(
+        'commit failed'
+      );
+      expect(database._transactionalSession).toBeNull();
+      await expectAsync(database.createTransactionalSession()).toBeResolved();
+    });
+
     if (
       ['replicaset', 'replset'].includes(process.env.MONGODB_TOPOLOGY) ||
       process.env.PARSE_SERVER_TEST_DB === 'postgres'
