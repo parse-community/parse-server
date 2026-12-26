@@ -196,6 +196,10 @@ describe('request complexity', () => {
         allowSubqueries: true,
         allowTextSearch: true,
         batchRequestLimit: -1,
+        dataArrayLength: -1,
+        dataDepth: -1,
+        dataEntries: -1,
+        dataObjectKeys: -1,
         includeDepth: -1,
         includeCount: -1,
         subqueryDepth: -1,
@@ -1849,6 +1853,183 @@ describe('request complexity', () => {
           requestComplexity: { subqueryLimit: 100 },
         })
       ).toBeResolved();
+    });
+  });
+
+  describe('data limits', () => {
+    let config;
+    const configure = async requestComplexity => {
+      await reconfigureServer({ requestComplexity });
+      config = Config.get('test');
+    };
+    const create = async (data, as = auth.nobody(config)) => rest.create(config, as, 'Item', data);
+    const tooLarge = message =>
+      jasmine.objectContaining({ code: Parse.Error.OBJECT_TOO_LARGE, message });
+    // A value inside the given number of arrays or objects
+    const inArrays = levels => Array.from({ length: levels }).reduce(value => [value], 1);
+    const inObjects = levels => Array.from({ length: levels }).reduce(value => ({ a: value }), 1);
+
+    describe('dataDepth', () => {
+      const message = 'Data nesting depth exceeds maximum allowed depth of 3';
+
+      beforeEach(() => configure({ dataDepth: 3 }));
+
+      it('should allow data that is nested as deep as the limit', async () => {
+        await expectAsync(create({ list: inArrays(2) })).toBeResolved();
+        await expectAsync(create({ map: inObjects(2) })).toBeResolved();
+      });
+
+      it('should reject data that is nested deeper than the limit', async () => {
+        await expectAsync(create({ list: inArrays(3) })).toBeRejectedWith(tooLarge(message));
+        await expectAsync(create({ map: inObjects(3) })).toBeRejectedWith(tooLarge(message));
+      });
+
+      it('should count the object and the array of an operation as levels', async () => {
+        await expectAsync(create({ list: { __op: 'Add', objects: [1] } })).toBeResolved();
+        await expectAsync(create({ list: { __op: 'Add', objects: [[1]] } })).toBeRejectedWith(
+          tooLarge(message)
+        );
+      });
+    });
+
+    describe('dataArrayLength', () => {
+      const message = 'Number of array elements (4) exceeds maximum allowed (3)';
+
+      beforeEach(() => configure({ dataArrayLength: 3 }));
+
+      it('should allow an array as long as the limit', async () => {
+        await expectAsync(create({ list: [1, 2, 3] })).toBeResolved();
+      });
+
+      it('should reject an array longer than the limit', async () => {
+        await expectAsync(create({ list: [1, 2, 3, 4] })).toBeRejectedWith(tooLarge(message));
+        await expectAsync(create({ map: { a: [1, 2, 3, 4] } })).toBeRejectedWith(tooLarge(message));
+      });
+
+      for (const op of ['Add', 'AddUnique', 'Remove']) {
+        it(`should reject the values of the operation ${op} beyond the limit`, async () => {
+          await expectAsync(
+            create({ list: { __op: op, objects: [1, 2, 3, 4] } })
+          ).toBeRejectedWith(tooLarge(message));
+        });
+      }
+    });
+
+    describe('dataObjectKeys', () => {
+      const message = 'Number of object keys (4) exceeds maximum allowed (3)';
+
+      beforeEach(() => configure({ dataObjectKeys: 3 }));
+
+      it('should allow an object with as many keys as the limit', async () => {
+        await expectAsync(create({ a: 1, b: 2, map: { a: 1, b: 2, c: 3 } })).toBeResolved();
+      });
+
+      it('should reject an object with more keys than the limit', async () => {
+        await expectAsync(create({ a: 1, b: 2, c: 3, d: 4 })).toBeRejectedWith(tooLarge(message));
+        await expectAsync(create({ map: { a: 1, b: 2, c: 3, d: 4 } })).toBeRejectedWith(
+          tooLarge(message)
+        );
+      });
+    });
+
+    describe('dataEntries', () => {
+      const message = 'Number of keys and array elements exceeds maximum allowed (5)';
+
+      beforeEach(() => configure({ dataEntries: 5 }));
+
+      it('should allow data with as many keys and array elements as the limit', async () => {
+        await expectAsync(create({ a: 1, list: [1, 2, 3] })).toBeResolved();
+      });
+
+      it('should reject data with more keys and array elements than the limit', async () => {
+        await expectAsync(create({ a: 1, list: [1, 2, 3, 4] })).toBeRejectedWith(tooLarge(message));
+      });
+
+      it('should count the keys and array elements of all levels', async () => {
+        await expectAsync(create({ map: inObjects(5) })).toBeRejectedWith(tooLarge(message));
+        await expectAsync(create({ list: inArrays(5) })).toBeRejectedWith(tooLarge(message));
+      });
+    });
+
+    describe('all limits', () => {
+      const data = () => ({ a: 1, b: 2, list: [[1, 2], [3, 4]] });
+
+      beforeEach(() =>
+        configure({ dataDepth: 1, dataArrayLength: 1, dataObjectKeys: 1, dataEntries: 1 })
+      );
+
+      it('should reject an update of an object', async () => {
+        const { response } = await create({}, auth.master(config));
+        await expectAsync(
+          rest.update(config, auth.nobody(config), 'Item', { objectId: response.objectId }, data())
+        ).toBeRejectedWith(jasmine.objectContaining({ code: Parse.Error.OBJECT_TOO_LARGE }));
+      });
+
+      it('should not store an object whose data is rejected', async () => {
+        await expectAsync(create(data())).toBeRejectedWith(
+          jasmine.objectContaining({ code: Parse.Error.OBJECT_TOO_LARGE })
+        );
+        await expectAsync(new Parse.Query('Item').find({ useMasterKey: true })).toBeResolvedTo([]);
+      });
+
+      it('should allow any data with master key', async () => {
+        await expectAsync(create(data(), auth.master(config))).toBeResolved();
+      });
+
+      it('should allow any data with maintenance key', async () => {
+        await expectAsync(create(data(), auth.maintenance(config))).toBeResolved();
+      });
+
+      it('should allow any data when the limits are -1', async () => {
+        await configure({ dataDepth: -1, dataArrayLength: -1, dataObjectKeys: -1, dataEntries: -1 });
+        await expectAsync(create(data())).toBeResolved();
+      });
+
+      it('should allow any data when the limits are not set', async () => {
+        await configure({});
+        await expectAsync(create(data())).toBeResolved();
+      });
+
+      it('should end the check of data that contains itself at once', async () => {
+        await configure({ dataObjectKeys: 1000 });
+        const RestWrite = require('../lib/RestWrite');
+        const object = {};
+        object.self = object;
+        const list = [];
+        for (let i = 0; i < 1000; i++) {
+          list.push(list);
+        }
+        // Arrays that all hold each other
+        const lists = Array.from({ length: 12 }, () => []);
+        for (const one of lists) {
+          one.push(...lists.filter(other => other !== one));
+        }
+        const start = Date.now();
+        for (const data of [object, { list }, { lists }]) {
+          expect(() => new RestWrite(config, auth.nobody(config), 'Item', null, data)).not.toThrow();
+        }
+        expect(Date.now() - start).toBeLessThan(1000);
+      });
+
+      it('should reject data beside a value that is nested deeper than the check enters', async () => {
+        await configure({ dataArrayLength: 3 });
+        const deep = () => JSON.parse('['.repeat(100001) + ']'.repeat(100001));
+        const message = 'Number of array elements (4) exceeds maximum allowed (3)';
+        await expectAsync(create({ list: [1, 2, 3, 4], deep: deep() })).toBeRejectedWith(
+          tooLarge(message)
+        );
+        await expectAsync(create({ deep: deep(), list: [1, 2, 3, 4] })).toBeRejectedWith(
+          tooLarge(message)
+        );
+      });
+
+      it('should reject the data before it is copied', async () => {
+        await configure({ dataArrayLength: 3 });
+        // A function cannot be copied, so that the copy would fail with another error
+        await expectAsync(create({ list: [1, 2, 3, 4], fn: () => {} })).toBeRejectedWith(
+          tooLarge('Number of array elements (4) exceeds maximum allowed (3)')
+        );
+      });
     });
   });
 });

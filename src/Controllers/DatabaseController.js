@@ -416,6 +416,10 @@ const validateField = (field, options) => {
   if (!field || typeof field !== 'object') {
     return;
   }
+  // A value with a type is data and not an operation, so that it must not have an `__op` key
+  if ('__type' in field && '__op' in field) {
+    throw nestedOperationKeyError();
+  }
   if (field.__op === 'Batch' && Array.isArray(field.ops)) {
     for (const operation of field.ops) {
       validateField(operation, options);
