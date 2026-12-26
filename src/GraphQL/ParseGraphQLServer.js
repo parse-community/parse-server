@@ -11,6 +11,7 @@ import { ParseGraphQLSchema, RESERVED_GRAPHQL_TYPE_NAMES } from './ParseGraphQLS
 import { READ_PREFERENCE } from './loaders/defaultGraphQLTypes';
 import ParseGraphQLController, { ParseGraphQLConfig } from '../Controllers/ParseGraphQLController';
 import { createComplexityValidationPlugin } from './helpers/queryComplexity';
+import Deprecator from '../Deprecator/Deprecator';
 
 
 const hasTypeIntrospection = (query) => {
@@ -322,6 +323,22 @@ class ParseGraphQLServer {
       requiredParameter('You must provide a config.graphQLPath!');
     }
     this.config = config;
+    // Creating a ParseGraphQLServer means the GraphQL API is used, even if
+    // it is not mounted with the `mountGraphQL` option. Mark this on the
+    // config so that the security check for the request complexity limits
+    // also checks the GraphQL limits, and log the deprecation warnings for
+    // the GraphQL request complexity options that were deferred in the
+    // ParseServer constructor.
+    if (this.parseServer.config) {
+      if (!this.parseServer.config.graphQLServerCreated) {
+        this.parseServer.config.graphQLServerCreated = true;
+        if (!this.parseServer.config.mountGraphQL) {
+          Deprecator.scanGraphQLDeprecations({
+            requestComplexity: this.parseServer._graphQLRequestComplexityOptions,
+          });
+        }
+      }
+    }
     this.parseGraphQLController = this.parseServer.config.parseGraphQLController;
     this.log =
       (this.parseServer.config && this.parseServer.config.loggerController) || defaultLogger;

@@ -145,7 +145,13 @@ class CheckGroupServerConfig extends CheckGroup {
           if (!rc) {
             throw 1;
           }
-          const values = [rc.includeDepth, rc.includeCount, rc.subqueryDepth, rc.queryDepth, rc.graphQLDepth, rc.graphQLFields, rc.batchRequestLimit, rc.dataDepth, rc.dataArrayLength, rc.dataObjectKeys, rc.dataEntries];
+          const values = [rc.includeDepth, rc.includeCount, rc.subqueryDepth, rc.queryDepth, rc.batchRequestLimit, rc.dataDepth, rc.dataArrayLength, rc.dataObjectKeys, rc.dataEntries];
+          // The GraphQL limits have no effect if the GraphQL API is not used,
+          // so they are only checked if GraphQL is mounted or a
+          // ParseGraphQLServer has been created for this Parse Server.
+          if (config.mountGraphQL || config.graphQLServerCreated) {
+            values.push(rc.graphQLDepth, rc.graphQLFields);
+          }
           if (values.some(v => v === -1)) {
             throw 1;
           }
