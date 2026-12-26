@@ -1135,22 +1135,10 @@ class DatabaseController {
 
   // Returns a promise for a list of related ids given an owning id.
   // className here is the owning className.
-  relatedIds(
-    className: string,
-    key: string,
-    owningId: string,
-    queryOptions: QueryOptions
-  ): Promise<Array<string>> {
-    const { skip, limit, sort } = queryOptions;
-    const findOptions = {};
-    if (sort && sort.createdAt && this.adapter.canSortOnJoinTables) {
-      findOptions.sort = { _id: sort.createdAt };
-      findOptions.limit = limit;
-      findOptions.skip = skip;
-      queryOptions.skip = 0;
-    }
+  relatedIds(className: string, key: string, owningId: string): Promise<Array<string>> {
+    // Join rows reflect when links were added. Filter, sort and paginate the related objects instead.
     return this.adapter
-      .find(joinTableName(className, key), relationSchema, { owningId }, findOptions)
+      .find(joinTableName(className, key), relationSchema, { owningId }, {})
       .then(results => results.map(result => result.relatedId));
   }
 
@@ -1270,7 +1258,6 @@ class DatabaseController {
   reduceRelationKeys(
     className: string,
     query: any,
-    queryOptions: any,
     auth: any = {},
     aclGroup: any[] = [],
     isMaster: boolean = false,
@@ -1282,7 +1269,6 @@ class DatabaseController {
           return this.reduceRelationKeys(
             className,
             aQuery,
-            queryOptions,
             auth,
             aclGroup,
             isMaster,
@@ -1297,7 +1283,6 @@ class DatabaseController {
           return this.reduceRelationKeys(
             className,
             aQuery,
-            queryOptions,
             auth,
             aclGroup,
             isMaster,
@@ -1315,7 +1300,6 @@ class DatabaseController {
           return this.reduceRelationKeys(
             className,
             aQuery,
-            queryOptions,
             auth,
             aclGroup,
             isMaster,
@@ -1355,7 +1339,6 @@ class DatabaseController {
             return this.reduceRelationKeys(
               className,
               query,
-              queryOptions,
               auth,
               aclGroup,
               isMaster,
@@ -1365,14 +1348,12 @@ class DatabaseController {
           return this.relatedIds(
             relatedTo.object.className,
             relatedTo.key,
-            relatedTo.object.objectId,
-            queryOptions
+            relatedTo.object.objectId
           ).then(ids => {
             this.addInObjectIdsIds(ids, query);
             return this.reduceRelationKeys(
               className,
               query,
-              queryOptions,
               auth,
               aclGroup,
               isMaster,
@@ -1614,15 +1595,7 @@ class DatabaseController {
             : schemaController.validatePermission(className, aclGroup, op)
           )
             .then(() =>
-              this.reduceRelationKeys(
-                className,
-                query,
-                queryOptions,
-                auth,
-                aclGroup,
-                isMaster,
-                schemaController
-              )
+              this.reduceRelationKeys(className, query, auth, aclGroup, isMaster, schemaController)
             )
             .then(() => this.reduceInRelation(className, query, schemaController))
             .then(() => {
