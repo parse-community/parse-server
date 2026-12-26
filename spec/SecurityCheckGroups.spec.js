@@ -93,6 +93,45 @@ describe('Security Check Groups', () => {
       });
     }
 
+    for (const graphQLUsed of [
+      { description: 'GraphQL is not used', config: {} },
+      { description: 'GraphQL is mounted', config: { mountGraphQL: true } },
+      {
+        description: 'a ParseGraphQLServer was created',
+        config: { graphQLServerCreated: true },
+      },
+    ]) {
+      it(`checks the GraphQL request complexity limits only if ${graphQLUsed.description}`, async () => {
+        config.requestComplexity = {
+          includeDepth: 5,
+          includeCount: 50,
+          subqueryDepth: 5,
+          queryDepth: 10,
+          graphQLDepth: -1,
+          graphQLFields: -1,
+          batchRequestLimit: 50,
+          dataDepth: 20,
+          dataArrayLength: 1000,
+          dataObjectKeys: 1000,
+          dataEntries: 10000,
+        };
+        await reconfigureServer(config);
+        // Set after reconfiguring, as `graphQLServerCreated` is not a Parse
+        // Server option but is marked on the config when a
+        // ParseGraphQLServer is created.
+        Object.assign(Config.get(config.appId), graphQLUsed.config);
+
+        const group = new CheckGroupServerConfig();
+        await group.run();
+        const check = group.checks().find(c => c.title === 'Request complexity limits enabled');
+        expect(check.checkState()).toBe(
+          graphQLUsed.description === 'GraphQL is not used'
+            ? CheckState.success
+            : CheckState.fail
+        );
+      });
+    }
+
     it('checks fail correctly', async () => {
       config.masterKey = 'insecure';
       config.security.enableCheckLog = true;

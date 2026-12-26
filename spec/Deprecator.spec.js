@@ -423,4 +423,77 @@ describe('Deprecator', () => {
         .not.toHaveBeenCalledWith(jasmine.objectContaining({ optionKey: key }));
     }
   });
+
+  const graphQLComplexityKeys = [
+    'requestComplexity.graphQLDepth',
+    'requestComplexity.graphQLFields',
+  ];
+
+  it('does not log deprecation for the GraphQL requestComplexity options if GraphQL is not mounted', () => {
+    const logSpy = spyOn(Deprecator, '_logOption').and.callFake(() => {});
+
+    Deprecator.scanParseServerOptions({});
+    for (const key of graphQLComplexityKeys) {
+      expect(logSpy)
+        .withContext(key)
+        .not.toHaveBeenCalledWith(jasmine.objectContaining({ optionKey: key }));
+    }
+    // Other deprecations are still logged.
+    expect(logSpy).toHaveBeenCalledWith(
+      jasmine.objectContaining({ optionKey: 'requestComplexity.includeDepth' })
+    );
+  });
+
+  it('logs deprecation for the GraphQL requestComplexity options if GraphQL is mounted', () => {
+    const logSpy = spyOn(Deprecator, '_logOption').and.callFake(() => {});
+
+    Deprecator.scanParseServerOptions({ mountGraphQL: true });
+    for (const key of graphQLComplexityKeys) {
+      expect(logSpy)
+        .withContext(key)
+        .toHaveBeenCalledWith(jasmine.objectContaining({ optionKey: key }));
+    }
+  });
+
+  it('does not log deprecation for the GraphQL requestComplexity options if they are set and GraphQL is mounted', () => {
+    const logSpy = spyOn(Deprecator, '_logOption').and.callFake(() => {});
+
+    Deprecator.scanParseServerOptions({
+      mountGraphQL: true,
+      requestComplexity: { graphQLDepth: -1, graphQLFields: -1 },
+    });
+    for (const key of graphQLComplexityKeys) {
+      expect(logSpy)
+        .withContext(key)
+        .not.toHaveBeenCalledWith(jasmine.objectContaining({ optionKey: key }));
+    }
+  });
+
+  it('logs deprecation for the GraphQL requestComplexity options in the deferred GraphQL scan', () => {
+    const logSpy = spyOn(Deprecator, '_logOption').and.callFake(() => {});
+
+    Deprecator.scanGraphQLDeprecations({ requestComplexity: {} });
+    for (const key of graphQLComplexityKeys) {
+      expect(logSpy)
+        .withContext(key)
+        .toHaveBeenCalledWith(jasmine.objectContaining({ optionKey: key }));
+    }
+    // Only the GraphQL deprecations are scanned.
+    expect(logSpy).not.toHaveBeenCalledWith(
+      jasmine.objectContaining({ optionKey: 'requestComplexity.includeDepth' })
+    );
+  });
+
+  it('does not log deprecation for the GraphQL requestComplexity options in the deferred GraphQL scan if they are set', () => {
+    const logSpy = spyOn(Deprecator, '_logOption').and.callFake(() => {});
+
+    Deprecator.scanGraphQLDeprecations({
+      requestComplexity: { graphQLDepth: -1, graphQLFields: 200 },
+    });
+    for (const key of graphQLComplexityKeys) {
+      expect(logSpy)
+        .withContext(key)
+        .not.toHaveBeenCalledWith(jasmine.objectContaining({ optionKey: key }));
+    }
+  });
 });
