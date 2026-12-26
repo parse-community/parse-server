@@ -999,6 +999,9 @@ export class Config {
       }
 
       const masterKey = await this.masterKey();
+      if (!masterKey) {
+        throw new Error('The Parse Server option masterKey is a function that returned no master key.');
+      }
 
       const expiresAt = this.masterKeyTtl ? new Date(Date.now() + 1000 * this.masterKeyTtl) : null
       this.masterKeyCache = { masterKey, expiresAt };
