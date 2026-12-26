@@ -102,6 +102,26 @@ module.exports = [
     solution: "Set 'requestComplexity.allowRelatedTo' to 'false' to reject the '$relatedTo' query operator, which the Parse SDKs use for every query that is created from a relation, for requests without the master key or maintenance key, also for queries in Cloud Code without the master key, or to 'true' to keep allowing it.",
   },
   {
+    optionKey: 'requestComplexity.dataDepth',
+    changeNewDefault: '100',
+    solution: "Set 'requestComplexity.dataDepth' to a positive integer appropriate for your app to limit the nesting depth of the data of a create or update request, or to '-1' to disable.",
+  },
+  {
+    optionKey: 'requestComplexity.dataArrayLength',
+    changeNewDefault: '10000',
+    solution: "Set 'requestComplexity.dataArrayLength' to a positive integer appropriate for your app to limit the number of elements of an array in the data of a create or update request, or to '-1' to disable.",
+  },
+  {
+    optionKey: 'requestComplexity.dataObjectKeys',
+    changeNewDefault: '10000',
+    solution: "Set 'requestComplexity.dataObjectKeys' to a positive integer appropriate for your app to limit the number of keys of an object in the data of a create or update request, or to '-1' to disable.",
+  },
+  {
+    optionKey: 'requestComplexity.dataEntries',
+    changeNewDefault: '100000',
+    solution: "Set 'requestComplexity.dataEntries' to a positive integer appropriate for your app to limit the number of keys and array elements in the data of a create or update request, or to '-1' to disable.",
+  },
+  {
     optionKey: 'enableProductPurchaseLegacyApi',
     changeNewKey: '',
     resolvedValue: false,
