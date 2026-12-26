@@ -416,6 +416,10 @@ const validateField = (field, options) => {
   if (!field || typeof field !== 'object') {
     return;
   }
+  // A value with a type is data and not an operation, so that it must not have an `__op` key
+  if ('__type' in field && '__op' in field) {
+    throw nestedOperationKeyError();
+  }
   if (field.__op === 'Batch' && Array.isArray(field.ops)) {
     for (const operation of field.ops) {
       validateField(operation, options);
@@ -1322,6 +1326,10 @@ class DatabaseController {
     }
     var relatedTo = query['$relatedTo'];
     if (relatedTo) {
+      // `isMaster` is also true for a request with the maintenance key
+      if (!isMaster && this.options?.requestComplexity?.allowRelatedTo === false) {
+        throw new Parse.Error(Parse.Error.INVALID_QUERY, '$relatedTo operator is not allowed');
+      }
       // The owning reference and relation key must be well-formed strings. A
       // non-string objectId (e.g. a query operator such as `{$gt: ''}`) would
       // pass `authorizeRelatedToQuery` existentially against any readable owner
@@ -1941,8 +1949,9 @@ class DatabaseController {
         if (Object.prototype.hasOwnProperty.call(query, key)) {
           return this.reduceAndOperation({ $and: [queryClause, query] });
         }
-        // otherwise just add the constaint
-        return Object.assign({}, query, queryClause);
+        // otherwise just add the constraint; unlike `Object.assign`, the spread keeps a `__proto__` key
+        // of the query as an own key, so that `validateQuery` rejects it
+        return { ...query, ...queryClause };
       });
 
       return queries.length === 1 ? queries[0] : this.reduceOrOperation({ $or: queries });

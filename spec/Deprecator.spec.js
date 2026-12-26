@@ -334,9 +334,15 @@ describe('Deprecator', () => {
     );
   });
 
-  it('registers deprecation entries for requestComplexity.allowInclude and requestComplexity.allowSubqueries', () => {
+  const queryFeatureKeys = [
+    'requestComplexity.allowInclude',
+    'requestComplexity.allowSubqueries',
+    'requestComplexity.allowRelatedTo',
+  ];
+
+  it('registers deprecation entries for the requestComplexity options for includes, subqueries and relation queries', () => {
     const Deprecations = require('../lib/Deprecator/Deprecations');
-    for (const key of ['requestComplexity.allowInclude', 'requestComplexity.allowSubqueries']) {
+    for (const key of queryFeatureKeys) {
       const entry = Deprecations.find(d => d.optionKey === key);
       expect(entry).withContext(key).toBeDefined();
       expect(entry.changeNewDefault).withContext(key).toBe('false');
@@ -344,11 +350,11 @@ describe('Deprecator', () => {
     }
   });
 
-  it('logs deprecation for requestComplexity.allowInclude and requestComplexity.allowSubqueries when not set', async () => {
+  it('logs deprecation for the requestComplexity options for includes, subqueries and relation queries when not set', async () => {
     const logSpy = spyOn(Deprecator, '_logOption').and.callFake(() => {});
 
     await reconfigureServer();
-    for (const key of ['requestComplexity.allowInclude', 'requestComplexity.allowSubqueries']) {
+    for (const key of queryFeatureKeys) {
       expect(logSpy)
         .withContext(key)
         .toHaveBeenCalledWith(
@@ -360,13 +366,13 @@ describe('Deprecator', () => {
     }
   });
 
-  it('does not log deprecation for requestComplexity.allowInclude and requestComplexity.allowSubqueries when explicitly set', async () => {
+  it('does not log deprecation for the requestComplexity options for includes, subqueries and relation queries when explicitly set', async () => {
     const logSpy = spyOn(Deprecator, '_logOption').and.callFake(() => {});
 
     await reconfigureServer({
-      requestComplexity: { allowInclude: true, allowSubqueries: true },
+      requestComplexity: { allowInclude: true, allowSubqueries: true, allowRelatedTo: true },
     });
-    for (const key of ['requestComplexity.allowInclude', 'requestComplexity.allowSubqueries']) {
+    for (const key of queryFeatureKeys) {
       expect(logSpy)
         .withContext(key)
         .not.toHaveBeenCalledWith(
@@ -374,6 +380,47 @@ describe('Deprecator', () => {
             optionKey: key,
           })
         );
+    }
+  });
+
+  const dataLimitDefaults = {
+    'requestComplexity.dataDepth': '100',
+    'requestComplexity.dataArrayLength': '10000',
+    'requestComplexity.dataObjectKeys': '10000',
+    'requestComplexity.dataEntries': '100000',
+  };
+
+  it('registers deprecation entries for the requestComplexity options for the data of a write', () => {
+    const Deprecations = require('../lib/Deprecator/Deprecations');
+    for (const [key, changeNewDefault] of Object.entries(dataLimitDefaults)) {
+      const entry = Deprecations.find(d => d.optionKey === key);
+      expect(entry).withContext(key).toBeDefined();
+      expect(entry.changeNewDefault).withContext(key).toBe(changeNewDefault);
+      expect(entry.solution).withContext(key).toContain(key);
+    }
+  });
+
+  it('logs deprecation for the requestComplexity options for the data of a write when not set', async () => {
+    const logSpy = spyOn(Deprecator, '_logOption').and.callFake(() => {});
+
+    await reconfigureServer();
+    for (const [key, changeNewDefault] of Object.entries(dataLimitDefaults)) {
+      expect(logSpy)
+        .withContext(key)
+        .toHaveBeenCalledWith(jasmine.objectContaining({ optionKey: key, changeNewDefault }));
+    }
+  });
+
+  it('does not log deprecation for the requestComplexity options for the data of a write when explicitly set', async () => {
+    const logSpy = spyOn(Deprecator, '_logOption').and.callFake(() => {});
+
+    await reconfigureServer({
+      requestComplexity: { dataDepth: -1, dataArrayLength: -1, dataObjectKeys: -1, dataEntries: -1 },
+    });
+    for (const key of Object.keys(dataLimitDefaults)) {
+      expect(logSpy)
+        .withContext(key)
+        .not.toHaveBeenCalledWith(jasmine.objectContaining({ optionKey: key }));
     }
   });
 });

@@ -1,3 +1,38 @@
+# [9.13.0-alpha.9](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.8...9.13.0-alpha.9) (2026-12-26)
+
+
+### Bug Fixes
+
+* Object update with a dot notation key allows update operator injection on MongoDB ([GHSA-q66x-x45g-6mr8](https://github.com/parse-community/parse-server/security/advisories/GHSA-q66x-x45g-6mr8)) ([#11028](https://github.com/parse-community/parse-server/issues/11028)) ([ad3ed15](https://github.com/parse-community/parse-server/commit/ad3ed156a1e53059f0b4adb14be7c965f2d5c8c9))
+
+# [9.13.0-alpha.8](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.7...9.13.0-alpha.8) (2026-12-25)
+
+
+### Bug Fixes
+
+* Object write with large or deeply nested data can block the event loop ([GHSA-xhxg-xrq9-866m](https://github.com/parse-community/parse-server/security/advisories/GHSA-xhxg-xrq9-866m)) ([#11025](https://github.com/parse-community/parse-server/issues/11025)) ([b88a14f](https://github.com/parse-community/parse-server/commit/b88a14f2b6b4152e1bdacc49d8e38c6e3dadb027))
+
+# [9.13.0-alpha.7](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.6...9.13.0-alpha.7) (2026-12-24)
+
+
+### Bug Fixes
+
+* Login with auth data fails without create permission on the `_User` class ([#11023](https://github.com/parse-community/parse-server/issues/11023)) ([ee1b965](https://github.com/parse-community/parse-server/commit/ee1b9657293b10a5d82d5b0424099a54fb219818))
+
+# [9.13.0-alpha.6](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.5...9.13.0-alpha.6) (2026-12-24)
+
+
+### Bug Fixes
+
+* Query with a crafted key bypasses pointer permissions and protected fields ([GHSA-94mf-rrch-cwmc](https://github.com/parse-community/parse-server/security/advisories/GHSA-94mf-rrch-cwmc)) ([#11021](https://github.com/parse-community/parse-server/issues/11021)) ([45ba1b1](https://github.com/parse-community/parse-server/commit/45ba1b1047dc28f63082161b97461c2c5a72d13b))
+
+# [9.13.0-alpha.5](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.4...9.13.0-alpha.5) (2026-12-22)
+
+
+### Bug Fixes
+
+* Relation query bypasses the `beforeFind` trigger of the owning object's class ([GHSA-wf5f-gj9p-3m4h](https://github.com/parse-community/parse-server/security/advisories/GHSA-wf5f-gj9p-3m4h)) ([#11019](https://github.com/parse-community/parse-server/issues/11019)) ([ed2798a](https://github.com/parse-community/parse-server/commit/ed2798aa8e9bf4a91338a707e4157afcae6d343c))
+
 # [9.13.0-alpha.4](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.3...9.13.0-alpha.4) (2026-12-22)
 
 

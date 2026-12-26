@@ -18,7 +18,11 @@ import { transformClassNameToGraphQL } from '../transformers/className';
 import { transformInputTypeToGraphQL } from '../transformers/inputType';
 import { transformOutputTypeToGraphQL } from '../transformers/outputType';
 import { transformConstraintTypeToGraphQL } from '../transformers/constraintType';
-import { extractKeysAndInclude, getParseClassMutationConfig } from '../parseGraphQLUtils';
+import {
+  extractKeysAndInclude,
+  getParseClassMutationConfig,
+  cloneArgs,
+} from '../parseGraphQLUtils';
 
 const getParseClassTypeConfig = function (parseClassConfig: ?ParseGraphQLClassConfig) {
   return (parseClassConfig && parseClassConfig.type) || {};
@@ -377,7 +381,9 @@ const load = (parseGraphQLSchema, parseClass, parseClassConfig: ?ParseGraphQLCla
             type: parseClass.fields[field].required ? new GraphQLNonNull(type) : type,
             async resolve(source, args, context, queryInfo) {
               try {
-                const { where, order, skip, first, after, last, before, options } = args;
+                // Deep copy args, as the objects of a list share the args of a variable, and the
+                // query of one object would change the conditions of another after their check
+                const { where, order, skip, first, after, last, before, options } = cloneArgs(args);
                 const { readPreference, includeReadPreference, subqueryReadPreference } =
                   options || {};
                 const { config, auth, info } = context;
