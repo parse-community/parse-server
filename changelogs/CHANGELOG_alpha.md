@@ -1,3 +1,10 @@
+# [9.13.0-alpha.10](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.9...9.13.0-alpha.10) (2026-12-27)
+
+
+### Bug Fixes
+
+* Email address change can keep the verification state of the earlier address ([GHSA-gxf4-jwxj-c68g](https://github.com/parse-community/parse-server/security/advisories/GHSA-gxf4-jwxj-c68g)) ([#11032](https://github.com/parse-community/parse-server/issues/11032)) ([a27dc2e](https://github.com/parse-community/parse-server/commit/a27dc2e709e39ce75d9d88c1d009e8c1022aa0d9))
+
 # [9.13.0-alpha.9](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.8...9.13.0-alpha.9) (2026-12-26)
 
 
