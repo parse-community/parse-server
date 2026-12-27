@@ -1,3 +1,10 @@
+# [9.13.0-alpha.11](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.10...9.13.0-alpha.11) (2026-12-27)
+
+
+### Bug Fixes
+
+* Save response returns an internal field that a `beforeSave` trigger changed ([GHSA-mww6-5v9g-f56q](https://github.com/parse-community/parse-server/security/advisories/GHSA-mww6-5v9g-f56q)) ([#11035](https://github.com/parse-community/parse-server/issues/11035)) ([3082419](https://github.com/parse-community/parse-server/commit/308241985a842917a58cc00a7b02133c41424a44))
+
 # [9.13.0-alpha.10](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.9...9.13.0-alpha.10) (2026-12-27)
 
 
