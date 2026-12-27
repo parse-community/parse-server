@@ -23363,6 +23363,94 @@ describe('Vulnerabilities', () => {
         expect(emailVerified).toBe(false);
         expect(pending).toBe(token);
       });
+
+      // What a response exposes: its internal fields, and whether it carries the token
+      const exposed = (response, token) => ({
+        internalFields: Object.keys(response.data).filter(key => key.startsWith('_')),
+        token: JSON.stringify(response.data).includes(token),
+      });
+
+      it('does not return the verification token of an email change', async () => {
+        await configure({ verifyUserEmails: true, emailVerifyTokenValidityDuration: 60 });
+        const user = await signUpVerified('user');
+        const response = await send(
+          'PUT',
+          `/users/${user.objectId}`,
+          { email: 'other@example.com' },
+          sessionToken(user)
+        );
+        expect(response.status).toBe(200);
+        const { _email_verify_token: token, _email_verify_token_expires_at: expiry } =
+          await stored(user);
+        expect(token).toBeDefined();
+        expect(expiry).toBeDefined();
+        expect(exposed(response, token)).toEqual({ internalFields: [], token: false });
+      });
+
+      it('does not return the verification token fields of an email change that starts no verification', async () => {
+        await configure({ verifyUserEmails: true, emailVerifyTokenValidityDuration: 60 });
+        const user = await signUp('user');
+        const { _email_verify_token: token } = await stored(user);
+        expect(token).toBeDefined();
+        const response = await send(
+          'PUT',
+          `/users/${user.objectId}`,
+          { email: 'other@example.com', authData: { x: null } },
+          sessionToken(user)
+        );
+        expect(response.status).toBe(200);
+        expect(exposed(response, token)).toEqual({ internalFields: [], token: false });
+      });
+
+      it('does not return the verification token of an email change when a beforeSave trigger sets the verified state', async () => {
+        const user = await signUpVerified('user');
+        Parse.Cloud.beforeSave(Parse.User, ({ object }) => {
+          if (object.dirty('email')) {
+            object.set('emailVerified', false);
+          }
+        });
+        // An email change that starts a verification, then one that starts none
+        const change = await send(
+          'PUT',
+          `/users/${user.objectId}`,
+          { email: 'other@example.com' },
+          sessionToken(user)
+        );
+        const { _email_verify_token: token } = await stored(user);
+        expect(token).toBeDefined();
+        const changeWithoutVerification = await send(
+          'PUT',
+          `/users/${user.objectId}`,
+          { email: 'another@example.com', authData: { x: null } },
+          sessionToken(user)
+        );
+        for (const response of [change, changeWithoutVerification]) {
+          expect(response.status).toBe(200);
+          // The response has the field that the trigger changed
+          expect(response.data.emailVerified).toBe(false);
+          expect(exposed(response, token)).toEqual({ internalFields: [], token: false });
+        }
+      });
+
+      it('does not pass the verification token to an afterSave trigger', async () => {
+        const user = await signUp('user');
+        const tokens = [(await stored(user))._email_verify_token];
+        const objects = [];
+        Parse.Cloud.afterSave(Parse.User, ({ object }) => {
+          objects.push(object.toJSON());
+        });
+        // An email change that starts a verification, then one that starts none
+        await update(user, { email: 'other@example.com' });
+        tokens.push((await stored(user))._email_verify_token);
+        await update(user, { email: 'another@example.com', authData: { x: null } });
+        await jasmine.timeout();
+        expect(tokens.every(token => typeof token === 'string')).toBe(true);
+        expect(objects.length).toBe(2);
+        for (const object of objects) {
+          expect(Object.keys(object).filter(key => key.startsWith('_'))).toEqual([]);
+          expect(tokens.some(token => JSON.stringify(object).includes(token))).toBe(false);
+        }
+      });
     });
 
     describe('without email verification', () => {
