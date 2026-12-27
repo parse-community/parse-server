@@ -23299,6 +23299,70 @@ describe('Vulnerabilities', () => {
         expect(emailVerified).toBe(true);
         expect(name).toBe('name');
       });
+
+      it('writes the stored address with a verified state from a beforeSave trigger', async () => {
+        const user = await signUp('user');
+        const { _email_verify_token: token } = await stored(user);
+        expect(token).toBeDefined();
+        Parse.Cloud.beforeSave(Parse.User, ({ object }) => {
+          if (object.dirty('email')) {
+            object.set('emailVerified', false);
+          }
+        });
+        await update(user, { email: 'user@example.com', name: 'name', authData: { x: null } });
+        const { email, emailVerified, name, _email_verify_token: pending } = await stored(user);
+        expect(email).toBe('user@example.com');
+        expect(emailVerified).toBe(false);
+        expect(name).toBe('name');
+        expect(pending).toBe(token);
+      });
+
+      it('does not apply a verified state that a beforeSave trigger writes with the stored address to a concurrently changed address', async () => {
+        const DatabaseController = require('../lib/Controllers/DatabaseController');
+        const user = await signUp('user');
+        Parse.Cloud.beforeSave(Parse.User, ({ object }) => {
+          if (object.get('name')) {
+            object.set('emailVerified', true);
+          }
+        });
+        const databaseUpdate = DatabaseController.prototype.update;
+        let concurrent;
+        // Simulate an email change that is stored between the read and the write of the update
+        spyOn(DatabaseController.prototype, 'update').and.callFake(async function (...args) {
+          const [className, , , , , validateOnly] = args;
+          if (className === '_User' && !validateOnly && !concurrent) {
+            concurrent = update(user, { email: 'own@example.com' });
+            await concurrent;
+          }
+          return databaseUpdate.apply(this, args);
+        });
+        const response = await send(
+          'PUT',
+          `/users/${user.objectId}`,
+          { email: 'user@example.com', name: 'name', authData: { x: null } },
+          sessionToken(user)
+        );
+        expect(concurrent).toBeDefined();
+        expect(response.data.code).toBe(Parse.Error.SESSION_MISSING);
+        const { email, emailVerified, name } = await stored(user);
+        expect(email).toBe('own@example.com');
+        expect(emailVerified).toBe(false);
+        expect(name).toBeUndefined();
+      });
+
+      it('keeps the pending token on an update of the stored address with a verified state from the master key', async () => {
+        const user = await signUp('user');
+        const { _email_verify_token: token } = await stored(user);
+        expect(token).toBeDefined();
+        await update(
+          user,
+          { email: 'user@example.com', emailVerified: false, authData: { x: null } },
+          masterKey
+        );
+        const { emailVerified, _email_verify_token: pending } = await stored(user);
+        expect(emailVerified).toBe(false);
+        expect(pending).toBe(token);
+      });
     });
 
     describe('without email verification', () => {
@@ -23376,6 +23440,49 @@ describe('Vulnerabilities', () => {
           expect(emailVerified).toBe(true);
         });
       }
+
+      it('does not apply a verified state that the master key writes with the stored address to a concurrently changed address', async () => {
+        const DatabaseController = require('../lib/Controllers/DatabaseController');
+        const user = await signUpWithState('user');
+        const databaseUpdate = DatabaseController.prototype.update;
+        let concurrent;
+        // Simulate an email change that is stored between the read and the write of the update
+        spyOn(DatabaseController.prototype, 'update').and.callFake(async function (...args) {
+          const [className, , , , , validateOnly] = args;
+          if (className === '_User' && !validateOnly && !concurrent) {
+            concurrent = update(user, { email: 'other@example.com' });
+            await concurrent;
+          }
+          return databaseUpdate.apply(this, args);
+        });
+        const response = await send(
+          'PUT',
+          `/users/${user.objectId}`,
+          { email: 'user@example.com', emailVerified: true },
+          masterKey
+        );
+        expect(concurrent).toBeDefined();
+        expect(response.data.code).toBe(Parse.Error.OBJECT_NOT_FOUND);
+        const { email, emailVerified } = await stored(user);
+        expect(email).toBe('other@example.com');
+        expect(emailVerified).toBeUndefined();
+      });
+
+      it('writes a verified state that the master key writes with the stored address', async () => {
+        const user = await signUpWithState('user');
+        await update(user, { email: 'user@example.com', emailVerified: true }, masterKey);
+        const { email, emailVerified } = await stored(user);
+        expect(email).toBe('user@example.com');
+        expect(emailVerified).toBe(true);
+      });
+
+      it('writes only the token that the maintenance key writes with the stored address', async () => {
+        const user = await signUpWithState('user', true);
+        await update(user, { email: 'user@example.com', _email_verify_token: 'token' }, maintenanceKey);
+        const { emailVerified, _email_verify_token: token } = await stored(user);
+        expect(emailVerified).toBe(true);
+        expect(token).toBe('token');
+      });
 
       it('keeps a verification token and its expiry that the maintenance key writes with the address', async () => {
         const user = await signUpWithState('user', true);

@@ -1305,12 +1305,6 @@ RestWrite.prototype._resetEmailVerification = async function () {
   const stored = email =>
     this.config.convertEmailToLowercase && typeof email === 'string' ? email.toLowerCase() : email;
   const email = stored(this.data.email);
-  if (email && email === stored(user.email)) {
-    // Not written: the write would put the address back over a concurrent email change, whose
-    // verification token would then verify this address
-    this.storage.emailUnchanged = true;
-    return;
-  }
   const state = {
     _email_verify_token: { __op: 'Delete' },
     _email_verify_token_expires_at: { __op: 'Delete' },
@@ -1318,8 +1312,19 @@ RestWrite.prototype._resetEmailVerification = async function () {
     // a state that was verified after the read.
     emailVerified: user.emailVerified != null ? false : { __op: 'Delete' },
   };
-  // The write keeps its own values, which the master key, the maintenance key or a beforeSave
-  // trigger have set
+  if (email && email === stored(user.email)) {
+    if (Object.keys(state).some(key => key in this.data)) {
+      // Values of the write itself, which the master key, the maintenance key or a beforeSave
+      // trigger have set, belong to this address: the write applies only while it is stored
+      this.storage.emailStored = user.email;
+    } else {
+      // Not written: the write would put the address back over a concurrent email change,
+      // whose verification token would then verify this address
+      this.storage.emailUnchanged = true;
+    }
+    return;
+  }
+  // The write keeps its own values
   Object.assign(this.data, { ...state, ...this.data });
 };
 
@@ -2126,7 +2131,9 @@ RestWrite.prototype.runDatabaseOperation = function () {
       return this.config.database
         .update(
           this.className,
-          this.query,
+          this.storage.emailStored
+            ? { ...this.query, email: this.storage.emailStored }
+            : this.query,
           this.storage.emailUnchanged ? _.omit(this.data, 'email') : this.data,
           this.runOptions,
           raw,
