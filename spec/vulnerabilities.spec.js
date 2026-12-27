@@ -23617,4 +23617,249 @@ describe('Vulnerabilities', () => {
       expect((await stored(user)).email).toBe('user@example.com');
     });
   });
+
+  describe('(GHSA-mww6-5v9g-f56q) Save response for an internal field that a beforeSave trigger changes', () => {
+    const headers = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+      'Content-Type': 'application/json',
+    };
+    const masterKey = { 'X-Parse-Master-Key': 'test' };
+    const maintenanceKey = { 'X-Parse-Maintenance-Key': 'testing' };
+    const configure = options =>
+      reconfigureServer({
+        appName: 'test',
+        publicServerURL: Parse.serverURL,
+        verifyUserEmails: true,
+        emailVerifyTokenValidityDuration: 3600,
+        emailAdapter: {
+          sendVerificationEmail: () => {},
+          sendPasswordResetEmail: () => Promise.resolve(),
+          sendMail: () => {},
+        },
+        ...options,
+      });
+    const send = async (method, path, body, extraHeaders) => {
+      const response = await request({
+        method,
+        url: `${Parse.serverURL}${path}`,
+        headers: { ...headers, ...extraHeaders },
+        body: JSON.stringify(body),
+      }).catch(e => e);
+      return { status: response.status, data: response.data };
+    };
+    const sessionToken = user => ({ 'X-Parse-Session-Token': user.sessionToken });
+    const signUp = username =>
+      send('POST', '/users', { username, password: 'password', email: `${username}@example.com` });
+    const changeEmail = (user, credentials = sessionToken(user)) =>
+      send('PUT', `/users/${user.objectId}`, { email: 'other@example.com' }, credentials);
+    // The stored user with its internal fields
+    const stored = async user =>
+      (await send('GET', `/classes/_User/${user.objectId}`, undefined, maintenanceKey)).data;
+    // The internal fields of a response
+    const internalFields = data =>
+      Object.keys(data).filter(key => key.startsWith('_') && key !== '__type');
+    const tokenFields = ['_email_verify_token', '_email_verify_token_expires_at'];
+    // What a trigger can do with an internal field in a request without the maintenance key
+    const changes = {
+      'unsets it': (object, key) => object.unset(key),
+      'sets it to null': (object, key) => object.set(key, null),
+    };
+    // A beforeSave trigger that changes the token fields and a field of the app
+    const addTrigger = (change = changes['unsets it'], { onSignUp = false } = {}) =>
+      Parse.Cloud.beforeSave(Parse.User, ({ object, original }) => {
+        if (original || onSignUp) {
+          tokenFields.forEach(key => change(object, key));
+          object.set('changed', true);
+        }
+      });
+
+    describe('with email verification', () => {
+      beforeEach(() => configure());
+
+      for (const [name, change] of Object.entries(changes)) {
+        it(`does not return the verification token of an email change if the trigger ${name}`, async () => {
+          const { data: user } = await signUp('user');
+          addTrigger(change);
+          const response = await changeEmail(user);
+          expect(response.status).toBe(200);
+          const { _email_verify_token: token } = await stored(user);
+          expect(typeof token).toBe('string');
+          expect(internalFields(response.data)).toEqual([]);
+          expect(JSON.stringify(response.data)).not.toContain(token);
+          // Other fields that the trigger changes are returned
+          expect(response.data.changed).toBe(true);
+        });
+      }
+
+      it('does not return the verification token of a sign-up', async () => {
+        addTrigger(changes['unsets it'], { onSignUp: true });
+        const response = await signUp('user');
+        expect(response.status).toBe(201);
+        expect(response.data.sessionToken).toBeDefined();
+        expect(typeof (await stored(response.data))._email_verify_token).toBe('string');
+        expect(internalFields(response.data)).toEqual([]);
+        expect(response.data.changed).toBe(true);
+      });
+
+      it('does not return the verification token to the master key', async () => {
+        const { data: user } = await signUp('user');
+        addTrigger();
+        const response = await changeEmail(user, masterKey);
+        expect(response.status).toBe(200);
+        expect(typeof (await stored(user))._email_verify_token).toBe('string');
+        expect(internalFields(response.data)).toEqual([]);
+        expect(response.data.changed).toBe(true);
+      });
+
+      it('returns the verification token to the maintenance key', async () => {
+        const { data: user } = await signUp('user');
+        addTrigger();
+        const response = await changeEmail(user, maintenanceKey);
+        expect(response.status).toBe(200);
+        const { _email_verify_token: token } = await stored(user);
+        expect(typeof token).toBe('string');
+        expect(internalFields(response.data).sort()).toEqual(tokenFields);
+        expect(response.data._email_verify_token).toBe(token);
+        expect(response.data.changed).toBe(true);
+      });
+
+      it('does not pass the verification token to an afterSave trigger nor return it after the trigger', async () => {
+        const { data: user } = await signUp('user');
+        addTrigger();
+        let object;
+        Parse.Cloud.afterSave(Parse.User, request => {
+          object = request.object.toJSON();
+        });
+        const response = await changeEmail(user);
+        expect(response.status).toBe(200);
+        expect(typeof (await stored(user))._email_verify_token).toBe('string');
+        expect(object.email).toBe('other@example.com');
+        expect(internalFields(object)).toEqual([]);
+        expect(internalFields(response.data)).toEqual([]);
+        expect(response.data.changed).toBe(true);
+      });
+
+      const saveOptions = {
+        'the session token': user => ({ sessionToken: user.getSessionToken() }),
+        'the master key': () => ({ useMasterKey: true }),
+      };
+      for (const [name, options] of Object.entries(saveOptions)) {
+        it(`does not return the verification token from a Cloud Function that saves the user with ${name}`, async () => {
+          const { data: user } = await signUp('user');
+          addTrigger();
+          Parse.Cloud.define('changeEmail', async request => {
+            request.user.set('email', request.params.email);
+            await request.user.save(null, options(request.user));
+            return request.user;
+          });
+          const response = await send(
+            'POST',
+            '/functions/changeEmail',
+            { email: 'other@example.com' },
+            sessionToken(user)
+          );
+          expect(response.status).toBe(200);
+          expect(typeof (await stored(user))._email_verify_token).toBe('string');
+          expect(response.data.result.email).toBe('other@example.com');
+          expect(internalFields(response.data.result)).toEqual([]);
+        });
+      }
+    });
+
+    it('does not return the verification token of a sign-up that issues no session', async () => {
+      await configure({ preventLoginWithUnverifiedEmail: true, enforcePrivateUsers: false });
+      addTrigger(changes['unsets it'], { onSignUp: true });
+      const response = await signUp('user');
+      expect(response.status).toBe(201);
+      expect(response.data.sessionToken).toBeUndefined();
+      expect(typeof (await stored(response.data))._email_verify_token).toBe('string');
+      expect(internalFields(response.data)).toEqual([]);
+      expect(response.data.changed).toBe(true);
+    });
+
+    describe('with a password history', () => {
+      beforeEach(() => reconfigureServer({ passwordPolicy: { maxPasswordHistory: 3 } }));
+
+      const changePassword = (user, credentials, body) =>
+        send('PUT', `/users/${user.objectId}`, { password: 'other', ...body }, credentials);
+      const logIn = () => send('POST', '/login', { username: 'user', password: 'other' });
+
+      it('does not return the hashed password and the password history of a password change', async () => {
+        const { data: user } = await signUp('user');
+        Parse.Cloud.beforeSave(Parse.User, ({ object }) => {
+          object.unset('_hashed_password');
+          object.unset('_password_history');
+          object.set('changed', true);
+        });
+        const response = await changePassword(user, sessionToken(user));
+        expect(response.status).toBe(200);
+        expect((await logIn()).status).toBe(200);
+        expect((await stored(user))._password_history.length).toBe(1);
+        expect(internalFields(response.data)).toEqual([]);
+        expect(response.data.changed).toBe(true);
+      });
+
+      it('does not return the password history to the master key nor pass it to an afterSave trigger if the trigger reverts a key below it', async () => {
+        const { data: user } = await signUp('user');
+        Parse.Cloud.beforeSave(Parse.User, request => {
+          request.object.revert('_password_history.0');
+          request.object.set('changed', true);
+        });
+        let object;
+        Parse.Cloud.afterSave(Parse.User, request => {
+          object = request.object.toJSON();
+        });
+        const response = await changePassword(user, masterKey, {
+          '_password_history.0': { __op: 'Delete' },
+        });
+        expect(response.status).toBe(200);
+        expect((await logIn()).status).toBe(200);
+        expect((await stored(user))._password_history.length).toBe(1);
+        expect(object.changed).toBe(true);
+        expect(internalFields(object)).toEqual([]);
+        expect(internalFields(response.data)).toEqual([]);
+        expect(response.data.changed).toBe(true);
+      });
+    });
+
+    it('does not return the delete marker of an internal field of another class', async () => {
+      Parse.Cloud.beforeSave('TestObject', ({ object }) => {
+        object.unset('_internal');
+        object.set('changed', true);
+      });
+      const response = await send('POST', '/classes/TestObject', { key: 'value' });
+      expect(response.status).toBe(201);
+      expect(internalFields(response.data)).toEqual([]);
+      expect(response.data.changed).toBe(true);
+    });
+
+    it('does not return the delete marker of an internal field that a beforeSave webhook changes', async () => {
+      const port = 34567;
+      const app = express();
+      app.use(express.json({ type: '*/*' }));
+      app.post('/BeforeSave', (req, res) => {
+        res.json({
+          success: { ...req.body.object, _internal: { __op: 'Delete' }, changed: true },
+        });
+      });
+      const server = await new Promise((resolve, reject) => {
+        const listening = app.listen(port, undefined, () => resolve(listening));
+        listening.on('error', reject);
+      });
+      try {
+        await Parse.Hooks.createTrigger(
+          'TestObject',
+          'beforeSave',
+          `http://localhost:${port}/BeforeSave`
+        );
+        const response = await send('POST', '/classes/TestObject', { key: 'value' });
+        expect(response.status).toBe(201);
+        expect(internalFields(response.data)).toEqual([]);
+        expect(response.data.changed).toBe(true);
+      } finally {
+        await new Promise(resolve => server.close(resolve));
+      }
+    });
+  });
 });

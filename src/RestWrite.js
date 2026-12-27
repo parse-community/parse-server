@@ -3352,10 +3352,12 @@ RestWrite.prototype.filterUnreadableFieldsInResponse = function () {
 RestWrite.prototype._updateResponseWithData = function (response, data, isFinalObject = false) {
   const stateController = Parse.CoreManager.getObjectStateController();
   const [pending] = stateController.getPendingOps(this.pendingOps.identifier);
+  // An internal field is returned only to the maintenance key
+  const isWithheld = key => key.charAt(0) === '_' && !this.auth.isMaintenance;
   let revertedData;
   const revertedPaths = [];
   for (const key in this.pendingOps.operations) {
-    if (pending[key]) {
+    if (pending[key] || isWithheld(key)) {
       continue;
     }
     // The SDK cannot apply an operation or a dot notation path to ACL
@@ -3408,6 +3410,9 @@ RestWrite.prototype._updateResponseWithData = function (response, data, isFinalO
     }
   }
   (this.storage.fieldsChangedByTrigger || []).forEach(fieldName => {
+    if (isWithheld(fieldName)) {
+      return;
+    }
     const dataValue = responseData[fieldName];
 
     if (!Object.prototype.hasOwnProperty.call(response, fieldName)) {
