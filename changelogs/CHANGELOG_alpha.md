@@ -1,3 +1,10 @@
+# [9.13.0-alpha.12](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.11...9.13.0-alpha.12) (2026-12-28)
+
+
+### Bug Fixes
+
+* Sign-up with a dot notation key stores auth data without validation ([GHSA-pwmg-p9cj-33j5](https://github.com/parse-community/parse-server/security/advisories/GHSA-pwmg-p9cj-33j5)) ([#11036](https://github.com/parse-community/parse-server/issues/11036)) ([6d01b9d](https://github.com/parse-community/parse-server/commit/6d01b9d4ea626c76d711a0fa029c19a31b28491e))
+
 # [9.13.0-alpha.11](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.10...9.13.0-alpha.11) (2026-12-27)
 
 
