@@ -1062,6 +1062,17 @@ class DatabaseController {
           .then(() => schemaController.enforceClassExists(className))
           .then(() => schemaController.getOneSchema(className, true))
           .then(schema => {
+            // The auth adapters validate only the key `authData`, so a dot notation key below it
+            // would store auth data without validation; `update` rejects these keys as well
+            if (className === '_User') {
+              const fieldName = Object.keys(object).find(key => key.startsWith('authData.'));
+              if (fieldName) {
+                throw new Parse.Error(
+                  Parse.Error.INVALID_KEY_NAME,
+                  `Invalid field name: ${fieldName}`
+                );
+              }
+            }
             transformAuthData(className, object, schema);
             flattenUpdateOperatorsForCreate(object);
             if (validateOnly) {

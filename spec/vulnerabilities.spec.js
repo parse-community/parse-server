@@ -23862,4 +23862,196 @@ describe('Vulnerabilities', () => {
       }
     });
   });
+
+  describe('(GHSA-pwmg-p9cj-33j5) Sign-up with a dot notation key below authData', () => {
+    const headers = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+      'Content-Type': 'application/json',
+    };
+    const masterKey = { 'X-Parse-Master-Key': 'test' };
+    const maintenanceKey = { 'X-Parse-Maintenance-Key': 'testing' };
+    const send = async (method, path, body, extraHeaders) => {
+      const response = await request({
+        method,
+        url: `${Parse.serverURL}${path}`,
+        headers: { ...headers, ...extraHeaders },
+        body: JSON.stringify(body),
+      }).catch(e => e);
+      return { status: response.status, data: response.data };
+    };
+    // An auth provider that accepts an ID only with the token that belongs to it
+    const idp = {
+      validateAppId: () => Promise.resolve(),
+      validateAuthData: ({ id, token }) =>
+        token === `token-of-${id}`
+          ? Promise.resolve()
+          : Promise.reject(new Parse.Error(Parse.Error.OBJECT_NOT_FOUND, 'Invalid token.')),
+    };
+    const user = { username: 'user', password: 'password' };
+    // A key that names the provider, with an ID at the provider as value
+    const key = { 'authData.idp': { id: 'id' } };
+    const signUp = (body, credentials) => send('POST', '/users', { ...user, ...body }, credentials);
+    // A login with the provider, which signs up the owner of the ID the first time
+    const logInWithProvider = id =>
+      send('POST', '/users', { authData: { idp: { id, token: `token-of-${id}` } } });
+    const logInWithPassword = () => send('POST', '/login', user);
+    // The stored users
+    const users = async () => (await send('GET', '/users', undefined, masterKey)).data.results;
+    const expectRejected = response => {
+      expect(response.status).toBe(400);
+      expect(response.data.code).toBe(Parse.Error.INVALID_KEY_NAME);
+    };
+    let beforeSave;
+    beforeEach(() => {
+      beforeSave = jasmine.createSpy('beforeSave');
+    });
+    // A beforeSave trigger of the user class changes how the server processes the key
+    const triggers = {
+      'without a beforeSave trigger': () => {},
+      'with a beforeSave trigger': () => Parse.Cloud.beforeSave(Parse.User, beforeSave),
+    };
+
+    for (const [triggerName, addTrigger] of Object.entries(triggers)) {
+      describe(triggerName, () => {
+        const configure = async options => {
+          await reconfigureServer({ auth: { idp }, ...options });
+          addTrigger();
+        };
+        // The spellings of a key that names an ID at the provider
+        const keys = {
+          'a provider': key,
+          'the ID of a provider': { 'authData.idp.id': 'id' },
+        };
+
+        for (const [keyName, body] of Object.entries(keys)) {
+          it(`rejects a sign-up with a key that names ${keyName}`, async () => {
+            await configure();
+            expectRejected(await signUp(body));
+            expect(beforeSave).not.toHaveBeenCalled();
+            expect(await users()).toEqual([]);
+            // The owner of the ID signs up with the provider, and the password gives no access
+            expect((await logInWithProvider('id')).status).toBe(201);
+            expect((await logInWithPassword()).status).toBe(404);
+          });
+        }
+
+        it('rejects a sign-up with a key whose value is a delete operation', async () => {
+          await configure();
+          expectRejected(await signUp({ 'authData.idp': { __op: 'Delete' } }));
+          expect(await users()).toEqual([]);
+        });
+
+        it('rejects a sign-up with a key that names a provider that is not configured', async () => {
+          await configure();
+          expectRejected(await signUp({ 'authData.mfa': { id: 'id' } }));
+          // The stored users can be queried
+          expect(await users()).toEqual([]);
+        });
+
+        it('rejects a sign-up with a key that names the anonymous provider if anonymous users are disabled', async () => {
+          await configure({ enableAnonymousUsers: false });
+          expectRejected(await signUp({ 'authData.anonymous': { id: 'id' } }));
+          expect(await users()).toEqual([]);
+        });
+
+        it('rejects a sign-up with a key and valid auth data of another provider', async () => {
+          await configure();
+          const response = await send('POST', '/users', {
+            authData: { anonymous: { id: '00000000-0000-4000-8000-000000000000' } },
+            ...key,
+          });
+          expectRejected(response);
+          expect(await users()).toEqual([]);
+        });
+
+        it('answers the same for an ID that is linked to a user and for one that is not', async () => {
+          await configure();
+          expect((await logInWithProvider('linked')).status).toBe(201);
+          const linked = await signUp({ 'authData.idp': { id: 'linked' } });
+          expectRejected(linked);
+          expect(linked).toEqual(await signUp({ 'authData.idp': { id: 'free' } }));
+        });
+
+        it('does not store the value of a key in a login with auth data', async () => {
+          await configure();
+          expect((await logInWithProvider('linked')).status).toBe(201);
+          const stored = await users();
+          // A login stores only the auth data that the auth adapter has validated
+          const response = await send('POST', '/users', {
+            authData: { idp: { id: 'linked', token: 'token-of-linked' } },
+            'authData.anonymous': { id: 'id' },
+          });
+          expect(response.status).toBe(200);
+          expect(await users()).toEqual(stored);
+        });
+
+        it('rejects a sign-up with a key if the email verification depends on the auth data of the user', async () => {
+          await configure({
+            appName: 'test',
+            publicServerURL: Parse.serverURL,
+            emailAdapter: {
+              sendVerificationEmail: () => {},
+              sendPasswordResetEmail: () => Promise.resolve(),
+              sendMail: () => {},
+            },
+            // Only a user without auth data has to verify the email address
+            verifyUserEmails: ({ object }) => object.get('authData') === undefined,
+            preventLoginWithUnverifiedEmail: true,
+          });
+          expectRejected(await signUp({ email: 'user@example.com', ...key }));
+          expect(await users()).toEqual([]);
+        });
+
+        // The credentials that a sign-up request can carry
+        const credentials = {
+          'a session token': async () => ({
+            'X-Parse-Session-Token': (await signUp({ username: 'other' })).data.sessionToken,
+          }),
+          'the master key': () => masterKey,
+          'the maintenance key': () => maintenanceKey,
+        };
+
+        for (const [credentialsName, getCredentials] of Object.entries(credentials)) {
+          it(`rejects a sign-up with a key and ${credentialsName}`, async () => {
+            await configure();
+            const requestCredentials = await getCredentials();
+            const stored = await users();
+            expectRejected(await signUp(key, requestCredentials));
+            expect(await users()).toEqual(stored);
+          });
+        }
+
+        it('rejects a create request with a key to the class endpoint', async () => {
+          await configure();
+          expectRejected(await send('POST', '/classes/_User', { ...user, ...key }));
+          expect(await users()).toEqual([]);
+        });
+
+        it('rejects a create request with a key in a batch', async () => {
+          await configure();
+          const response = await send('POST', '/batch', {
+            requests: [{ method: 'POST', path: '/1/users', body: { ...user, ...key } }],
+          });
+          expect(response.status).toBe(200);
+          expect(response.data?.[0]?.error?.code).toBe(Parse.Error.INVALID_KEY_NAME);
+          expect(await users()).toEqual([]);
+        });
+      });
+    }
+
+    it('rejects a sign-up if a beforeSave trigger sets a key', async () => {
+      await reconfigureServer({ auth: { idp } });
+      Parse.Cloud.beforeSave(Parse.User, ({ object }) => {
+        object.set('authData.idp', { id: 'id' });
+      });
+      expectRejected(await signUp());
+      expect(await users()).toEqual([]);
+    });
+
+    it('accepts a dot notation key below a field named authData of another class', async () => {
+      const response = await send('POST', '/classes/TestObject', key);
+      expect(response.status).toBe(201);
+    });
+  });
 });
