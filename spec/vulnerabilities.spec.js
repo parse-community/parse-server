@@ -24750,6 +24750,34 @@ describe('Vulnerabilities', () => {
         expect(names(await find('Doc', where, {}, master))).toEqual(['visible']);
       });
 
+      it('handles the rejection of every member of a logical operator if a later member has a malformed relation', async () => {
+        const unhandled = [];
+        const listener = reason => unhandled.push(reason);
+        process.on('unhandledRejection', listener);
+        // A relation that is rejected after an asynchronous check, because its key is a protected field
+        const user = { __type: 'Pointer', className: '_User', objectId: 'x' };
+        const rejected = { $relatedTo: { object: user, key: 'email' } };
+        // A relation that is rejected at once
+        const malformed = { $relatedTo: { object: {}, key: 'docs' } };
+        const wheres = {
+          'one operator': { $or: [rejected, malformed] },
+          '$and and $nor': { $and: [rejected], $nor: [malformed] },
+          '$or and $nor': { $or: [rejected], $nor: [malformed] },
+        };
+        try {
+          for (const [context, where] of Object.entries(wheres)) {
+            expect(await find('Doc', where))
+              .withContext(context)
+              .toEqual({ code: Parse.Error.INVALID_QUERY, error: 'Invalid $relatedTo constraint.' });
+            // A rejection without a handler is reported after the request has been answered
+            await new Promise(resolve => setTimeout(resolve, 100));
+            expect(unhandled.splice(0)).withContext(context).toEqual([]);
+          }
+        } finally {
+          process.removeListener('unhandledRejection', listener);
+        }
+      });
+
       it('rejects a relation query next to a logical operator if relation queries are not allowed', async () => {
         await reconfigureServer({ requestComplexity: { allowRelatedTo: false } });
         const where = { ...relatedTo, $and: [{ name: 'visible' }] };

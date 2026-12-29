@@ -1351,27 +1351,32 @@ class DatabaseController {
     // The members of every logical operator are reduced. A logical operator with a value that is
     // not an array is left as it is, so that validateQuery answers with the INVALID_QUERY error
     // instead of an error that is thrown here.
-    let members;
-    for (const operator of queryOperators) {
-      if (!Array.isArray(query[operator])) {
-        continue;
+    const members = [];
+    try {
+      for (const operator of queryOperators) {
+        if (!Array.isArray(query[operator])) {
+          continue;
+        }
+        for (const aQuery of query[operator]) {
+          members.push(
+            this.reduceRelationKeys(
+              className,
+              aQuery,
+              queryOptions,
+              auth,
+              aclGroup,
+              isMaster,
+              schemaController
+            )
+          );
+        }
       }
-      members = members || [];
-      for (const aQuery of query[operator]) {
-        members.push(
-          this.reduceRelationKeys(
-            className,
-            aQuery,
-            queryOptions,
-            auth,
-            aclGroup,
-            isMaster,
-            schemaController
-          )
-        );
-      }
+    } catch (error) {
+      // A member that fails at once ends the loop. Its error is passed on as a rejection, so that
+      // the members before it, which may be rejected later, are not left without a handler.
+      members.push(Promise.reject(error));
     }
-    if (members) {
+    if (members.length > 0) {
       return Promise.all(members).then(() => {});
     }
   }
