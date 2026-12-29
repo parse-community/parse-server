@@ -1,3 +1,10 @@
+# [9.13.0-alpha.13](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.12...9.13.0-alpha.13) (2026-12-29)
+
+
+### Bug Fixes
+
+* Query with an array as conditions bypasses the conditions that a `beforeFind` trigger adds ([GHSA-7grr-rm6x-57r7](https://github.com/parse-community/parse-server/security/advisories/GHSA-7grr-rm6x-57r7)) ([#11047](https://github.com/parse-community/parse-server/issues/11047)) ([173b31b](https://github.com/parse-community/parse-server/commit/173b31b96eed695d9d1360721d560af2beba6cb3))
+
 # [9.13.0-alpha.12](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.11...9.13.0-alpha.12) (2026-12-28)
 
 
