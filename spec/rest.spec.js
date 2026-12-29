@@ -337,6 +337,22 @@ describe('rest create', () => {
     );
   });
 
+  it('handles create on non-existent class when disabled client class creation with master key and maintenance key', async () => {
+    const customConfig = Object.assign({}, config, {
+      allowClientClassCreation: false,
+    });
+    // Use a different class for each key, as the first create adds the schema of its class
+    const authentications = {
+      ClientClassCreationMaster: auth.master(customConfig),
+      ClientClassCreationMaintenance: auth.maintenance(customConfig),
+    };
+    for (const [className, authentication] of Object.entries(authentications)) {
+      const schema = await config.database.loadSchema();
+      expect(await schema.hasClass(className)).toBe(false);
+      const result = await rest.create(customConfig, authentication, className, {});
+      expect(typeof result.response.objectId).toEqual('string');
+    }
+  });
   it('handles create on existent class when disabled client class creation', async () => {
     const customConfig = Object.assign({}, config, {
       allowClientClassCreation: false,
@@ -1089,6 +1105,40 @@ describe('rest update', () => {
       })
       .then(done)
       .catch(done.fail);
+  });
+});
+
+describe('rest delete with disabled client class creation', () => {
+  beforeEach(async () => {
+    await reconfigureServer({ allowClientClassCreation: false });
+    config = Config.get('test');
+  });
+
+  // With a trigger, `rest.del` first reads the object with a query
+  it('answers the master key and the maintenance key the same for a class without schema that has a delete trigger', async () => {
+    Parse.Cloud.beforeDelete('NoSchema', () => {});
+    const codes = [];
+    for (const authentication of [auth.master(config), auth.maintenance(config)]) {
+      const error = await rest.del(config, authentication, 'NoSchema', 'abc', {}).catch(e => e);
+      codes.push(error.code);
+    }
+    expect(codes).toEqual([Parse.Error.OBJECT_NOT_FOUND, Parse.Error.OBJECT_NOT_FOUND]);
+  });
+
+  it('rejects the delete of a class without schema that has a delete trigger without the master key or the maintenance key', async () => {
+    Parse.Cloud.beforeDelete('NoSchema', () => {});
+    const error = await rest.del(config, auth.nobody(config), 'NoSchema', 'abc', {}).catch(e => e);
+    expect(error.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
+  });
+
+  it('runs the delete trigger for an object of a class with a schema', async () => {
+    const trigger = jasmine.createSpy('beforeDelete');
+    Parse.Cloud.beforeDelete('HasSchema', trigger);
+    await new Parse.Schema('HasSchema').save();
+    const object = new Parse.Object('HasSchema');
+    await object.save();
+    await rest.del(config, auth.maintenance(config), 'HasSchema', object.id, {});
+    expect(trigger).toHaveBeenCalledTimes(1);
   });
 });
 

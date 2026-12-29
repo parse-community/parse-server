@@ -1716,6 +1716,35 @@ function getObjectType(obj): ?(SchemaField | string) {
   return 'Object';
 }
 
+// Validates the class against the allowClientClassCreation config. If the config disallows client
+// class creation, only the master key and the maintenance key may access a class that is not in the
+// schema; otherwise the access is rejected with OPERATION_FORBIDDEN.
+// The schema controller is optional; if it is not set, the schema is loaded only when it is needed.
+// System classes are not exempt by default, set `allowSystemClasses` to exempt them.
+async function validateClientClassCreation(
+  config: any,
+  auth: any,
+  className: string,
+  schemaController?: SchemaController,
+  { allowSystemClasses = false }: { allowSystemClasses?: boolean } = {}
+): Promise<void> {
+  if (config.allowClientClassCreation !== false || auth.isMaster || auth.isMaintenance) {
+    return;
+  }
+  if (allowSystemClasses && systemClasses.indexOf(className) !== -1) {
+    return;
+  }
+  schemaController = schemaController || (await config.database.loadSchema());
+  const hasClass = await schemaController.hasClass(className);
+  if (hasClass !== true) {
+    throw createSanitizedError(
+      Parse.Error.OPERATION_FORBIDDEN,
+      'This user is not allowed to access non-existent class: ' + className,
+      config
+    );
+  }
+}
+
 export {
   load,
   classNameIsValid,
@@ -1728,4 +1757,5 @@ export {
   VolatileClassesSchemas,
   SchemaController,
   requiredColumns,
+  validateClientClassCreation,
 };

@@ -13,6 +13,7 @@ var RestQuery = require('./RestQuery');
 var RestWrite = require('./RestWrite');
 var triggers = require('./triggers');
 const Auth = require('./Auth');
+const SchemaController = require('./Controllers/SchemaController');
 const { enforceRoleSecurity } = require('./SharedRest');
 const { createSanitizedError } = require('./Error');
 const Utils = require('./Utils');
@@ -25,21 +26,6 @@ function checkTriggers(className, config, types) {
 
 function checkLiveQuery(className, config) {
   return config.liveQueryController && config.liveQueryController.hasLiveQuery(className);
-}
-
-// Validates the class against the allowClientClassCreation config.
-async function validateClientClassCreation(config, auth, className, schemaController) {
-  if (config.allowClientClassCreation !== false || auth.isMaster || auth.isMaintenance) {
-    return;
-  }
-  const hasClass = await schemaController.hasClass(className);
-  if (hasClass !== true) {
-    throw createSanitizedError(
-      Parse.Error.OPERATION_FORBIDDEN,
-      'This user is not allowed to access non-existent class: ' + className,
-      config
-    );
-  }
 }
 
 async function runFindTriggers(
@@ -281,7 +267,8 @@ function del(config, auth, className, objectId, context) {
     .then(() => config.database.loadSchema())
     .then(async s => {
       schemaController = s;
-      await validateClientClassCreation(config, auth, className, schemaController);
+      // System classes are not exempt: a delete is rejected for a system class that is not in the schema
+      await SchemaController.validateClientClassCreation(config, auth, className, schemaController);
       const options = {};
       if (!auth.isMaster && !auth.isMaintenance) {
         options.acl = ['*'];
