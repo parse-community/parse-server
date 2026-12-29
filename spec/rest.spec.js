@@ -341,8 +341,15 @@ describe('rest create', () => {
     const customConfig = Object.assign({}, config, {
       allowClientClassCreation: false,
     });
-    for (const authentication of [auth.master(customConfig), auth.maintenance(customConfig)]) {
-      const result = await rest.create(customConfig, authentication, 'ClientClassCreation', {});
+    // Use a different class for each key, as the first create adds the schema of its class
+    const authentications = {
+      ClientClassCreationMaster: auth.master(customConfig),
+      ClientClassCreationMaintenance: auth.maintenance(customConfig),
+    };
+    for (const [className, authentication] of Object.entries(authentications)) {
+      const schema = await config.database.loadSchema();
+      expect(await schema.hasClass(className)).toBe(false);
+      const result = await rest.create(customConfig, authentication, className, {});
       expect(typeof result.response.objectId).toEqual('string');
     }
   });
