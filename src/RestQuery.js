@@ -12,6 +12,23 @@ const { enforceRoleSecurity } = require('./SharedRest');
 const { createSanitizedError } = require('./Error');
 const Utils = require('./Utils');
 
+// Returns the conditions of a query as an object, so that a `beforeFind` trigger and every later
+// step work on an object. Conditions that are not set count as an empty object. An empty array,
+// which some clients send for a query without conditions, is copied into an object; the copy keeps
+// conditions that were set on the array as named properties. Any other value is rejected.
+function normalizeWhere(restWhere) {
+  if (restWhere === undefined || restWhere === null) {
+    return {};
+  }
+  if (Array.isArray(restWhere) && restWhere.length === 0) {
+    return { ...restWhere };
+  }
+  if (typeof restWhere !== 'object' || Array.isArray(restWhere)) {
+    throw new Parse.Error(Parse.Error.INVALID_QUERY, 'Bad where format - use an object.');
+  }
+  return restWhere;
+}
+
 // restOptions can include:
 //   skip
 //   limit
@@ -58,6 +75,7 @@ async function RestQuery({
   }
   const isGet = method === RestQuery.Method.get;
   enforceRoleSecurity(method, className, auth, config);
+  restWhere = normalizeWhere(restWhere);
   let result = { restWhere, restOptions, redirectClassName };
   if (runBeforeFind) {
     result = await triggers.maybeRunQueryTrigger(
@@ -1594,6 +1612,7 @@ function* findObjectsWithKey(root, key) {
 }
 
 module.exports = RestQuery;
+module.exports.normalizeWhere = normalizeWhere;
 module.exports.runRedirectQueryTrigger = runRedirectQueryTrigger;
 // For tests
 module.exports._UnsafeRestQuery = _UnsafeRestQuery;

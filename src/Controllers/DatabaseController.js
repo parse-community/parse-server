@@ -5,8 +5,6 @@
 // @flow-disable-next
 import { Parse } from 'parse/node';
 // @flow-disable-next
-import _ from 'lodash';
-// @flow-disable-next
 import intersect from 'intersect';
 import logger from '../logger';
 import Utils from '../Utils';
@@ -76,15 +74,18 @@ const specialMasterQueryKeys = [
   ...Object.keys(internalFields).filter(k => internalFields[k].masterRead),
 ];
 
+// The query is copied with `structuredClone`, which keeps the named properties of an array. If a
+// request sends an array where conditions are expected, a `beforeFind` trigger adds its conditions
+// to that array as named properties, and they must not get lost in the copy.
 function addWriteACL(query, acl) {
-  const newQuery = _.cloneDeep(query);
+  const newQuery = structuredClone(query);
   //Can't be any existing '_wperm' query, we don't allow client queries on that, no need to $and
   newQuery._wperm = { $in: [null, ...acl] };
   return newQuery;
 }
 
 function addReadACL(query, acl) {
-  const newQuery = _.cloneDeep(query);
+  const newQuery = structuredClone(query);
   //Can't be any existing '_rperm' query, we don't allow client queries on that, no need to $and
   newQuery._rperm = { $in: [null, '*', ...acl] };
   return newQuery;
