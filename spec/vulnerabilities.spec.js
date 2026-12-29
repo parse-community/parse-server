@@ -24054,4 +24054,226 @@ describe('Vulnerabilities', () => {
       expect(response.status).toBe(201);
     });
   });
+
+  describe('(GHSA-7grr-rm6x-57r7) Query with conditions that are not an object', () => {
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+    };
+    const badFormat = {
+      code: Parse.Error.INVALID_QUERY,
+      error: 'Bad where format - use an object.',
+    };
+    const answer = promise =>
+      promise.then(
+        response => response.data,
+        error => error.data
+      );
+    // The ways to send the conditions of a query
+    const transports = {
+      'in the URL': (className, where, options, extraHeaders) =>
+        answer(
+          request({
+            url: `http://localhost:8378/1/classes/${className}`,
+            headers: { ...headers, ...extraHeaders },
+            qs: { where: JSON.stringify(where), ...options },
+          })
+        ),
+      'in the body': (className, where, options, extraHeaders) =>
+        answer(
+          request({
+            method: 'POST',
+            url: `http://localhost:8378/1/classes/${className}`,
+            headers: { ...headers, ...extraHeaders },
+            body: JSON.stringify({ where, ...options, _method: 'GET' }),
+          })
+        ),
+      'in a batch': (className, where, options, extraHeaders) =>
+        answer(
+          request({
+            method: 'POST',
+            url: 'http://localhost:8378/1/batch',
+            headers: { ...headers, ...extraHeaders },
+            body: JSON.stringify({
+              requests: [
+                { method: 'GET', path: `/1/classes/${className}`, body: { where, ...options } },
+              ],
+            }),
+          })
+        ).then(([result]) => result.success || result.error),
+    };
+    const find = transports['in the URL'];
+    const graphQL = (query, variables) =>
+      fetch('http://localhost:8378/graphql', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Parse-Application-Id': 'test',
+          'X-Parse-Javascript-Key': 'test',
+        },
+        body: JSON.stringify({ query, variables }),
+      }).then(response => response.json());
+    const names = response => response.results.map(result => result.name).sort();
+    // Subqueries with the given conditions on the class that has the trigger
+    const subqueries = where => ({
+      $inQuery: { item: { $inQuery: { className: 'Item', where } } },
+      $notInQuery: { item: { $notInQuery: { className: 'Item', where } } },
+      $select: { itemName: { $select: { query: { className: 'Item', where }, key: 'name' } } },
+      $dontSelect: {
+        itemName: { $dontSelect: { query: { className: 'Item', where }, key: 'name' } },
+      },
+    });
+
+    beforeEach(async () => {
+      await reconfigureServer({ mountGraphQL: true });
+      const visible = new Parse.Object('Item', { name: 'visible', key: 'public' });
+      const hidden = new Parse.Object('Item', { name: 'hidden', key: 'private', removed: {} });
+      await Parse.Object.saveAll([visible, hidden]);
+      await Parse.Object.saveAll([
+        new Parse.Object('Holder', { name: 'holds visible', itemName: 'visible', item: visible }),
+        new Parse.Object('Holder', { name: 'holds hidden', itemName: 'hidden', item: hidden }),
+      ]);
+      const owner = new Parse.Object('Owner', { name: 'owner' });
+      owner.relation('items').add([visible, hidden]);
+      await owner.save();
+      // The trigger adds a condition to the query of the request
+      Parse.Cloud.beforeFind('Item', ({ query }) => {
+        query.containedIn('key', ['public']);
+      });
+    });
+
+    it('applies the conditions of a beforeFind trigger to a query with an empty array as conditions', async () => {
+      for (const [context, send] of Object.entries(transports)) {
+        expect(names(await send('Item', {})))
+          .withContext(`object ${context}`)
+          .toEqual(['visible']);
+        expect(names(await send('Item', [])))
+          .withContext(`array ${context}`)
+          .toEqual(['visible']);
+        const { count } = await send('Item', [], { count: 1, limit: 0 });
+        expect(count).withContext(`count ${context}`).toBe(1);
+      }
+      // The conditions as a string in the body
+      expect(names(await transports['in the body']('Item', '[]'))).toEqual(['visible']);
+    });
+
+    it('applies the conditions of a beforeFind trigger to an empty array as conditions for every kind of caller', async () => {
+      const user = await Parse.User.signUp('user', 'password');
+      const callers = {
+        'no session': {},
+        session: { 'X-Parse-Session-Token': user.getSessionToken() },
+        'master key': { 'X-Parse-Master-Key': 'test' },
+        'read-only master key': { 'X-Parse-Master-Key': 'read-only-test' },
+        'maintenance key': { 'X-Parse-Maintenance-Key': 'testing' },
+      };
+      for (const [context, extraHeaders] of Object.entries(callers)) {
+        expect(names(await find('Item', [], {}, extraHeaders)))
+          .withContext(context)
+          .toEqual(['visible']);
+      }
+    });
+
+    it('applies the conditions of a beforeFind trigger to a subquery with an empty array as conditions', async () => {
+      const expected = {
+        $inQuery: ['holds visible'],
+        $notInQuery: ['holds hidden'],
+        $select: ['holds visible'],
+        $dontSelect: ['holds hidden'],
+      };
+      for (const [context, where] of Object.entries(subqueries([]))) {
+        expect(names(await find('Holder', where)))
+          .withContext(context)
+          .toEqual(expected[context]);
+      }
+    });
+
+    it('applies the conditions of a beforeFind trigger to a redirected query with an empty array as conditions', async () => {
+      const redirect = { redirectClassNameForKey: 'items' };
+      expect(names(await find('Owner', [], redirect))).toEqual(['visible']);
+      const where = { item: { $inQuery: { className: 'Owner', where: [], ...redirect } } };
+      expect(names(await find('Holder', where))).toEqual(['holds visible']);
+    });
+
+    it('applies the conditions of a beforeFind trigger to a GraphQL subquery with an empty array as conditions', async () => {
+      const query = operator => `query Find($where: Object!) {
+        holders(where: { itemName: { ${operator}: { query: { className: "Item", where: $where }, key: "name" } } }) {
+          edges { node { name } }
+        }
+      }`;
+      const expected = { inQueryKey: ['holds visible'], notInQueryKey: ['holds hidden'] };
+      for (const [operator, holders] of Object.entries(expected)) {
+        const response = await graphQL(query(operator), { where: [] });
+        expect(response.errors).withContext(operator).toBeUndefined();
+        expect(response.data?.holders.edges.map(edge => edge.node.name).sort())
+          .withContext(operator)
+          .toEqual(holders);
+      }
+    });
+
+    it('applies the conditions of a beforeFind trigger to a key that has an empty array as conditions', async () => {
+      expect(names(await find('Item', { key: [] }))).toEqual(['visible']);
+      const { count } = await find('Item', { key: [] }, { count: 1, limit: 0 });
+      expect(count).toBe(1);
+      // An empty array as conditions of a key matches an empty object on MongoDB
+      Parse.Cloud.beforeFind('Item', ({ query }) => {
+        query.doesNotExist('removed');
+      });
+      expect(names(await find('Item', { removed: [] }))).toEqual(['visible']);
+    });
+
+    it('applies the conditions of a beforeFind trigger to a query with an empty array as a member of a logical operator', async () => {
+      expect(names(await find('Item', { $and: [[], { name: 'visible' }] }))).toEqual(['visible']);
+      expect(names(await find('Item', { $and: [[], { name: 'hidden' }] }))).toEqual([]);
+      expect(names(await find('Item', { $or: [[], { name: 'hidden' }] }))).not.toContain('hidden');
+    });
+
+    it('reads an empty array and null as conditions like an empty object', async () => {
+      for (const [context, send] of Object.entries(transports)) {
+        for (const where of [[], null]) {
+          expect(names(await send('Holder', where)))
+            .withContext(`${JSON.stringify(where)} ${context}, class without a trigger`)
+            .toEqual(['holds hidden', 'holds visible']);
+          expect(names(await send('Item', where)))
+            .withContext(`${JSON.stringify(where)} ${context}, class with a trigger`)
+            .toEqual(['visible']);
+        }
+      }
+    });
+
+    it('rejects conditions that are neither an object nor an empty array', async () => {
+      const values = {
+        'array with an object': [{}],
+        'array with an array': [[]],
+        number: 5,
+        zero: 0,
+        true: true,
+        false: false,
+        // Decoded twice, so the conditions arrive as a string
+        string: '"x"',
+      };
+      for (const [context, where] of Object.entries(values)) {
+        expect(await find('Item', where))
+          .withContext(`${context}, class with a trigger`)
+          .toEqual(badFormat);
+        expect(await find('Holder', where))
+          .withContext(`${context}, class without a trigger`)
+          .toEqual(badFormat);
+        expect(await find('Holder', where, {}, { 'X-Parse-Master-Key': 'test' }))
+          .withContext(`${context}, master key`)
+          .toEqual(badFormat);
+      }
+    });
+
+    it('rejects conditions of a subquery that are neither an object nor an empty array', async () => {
+      const values = { 'array with an object': [{}], number: 5, true: true, string: 'x' };
+      for (const [context, value] of Object.entries(values)) {
+        for (const [operator, where] of Object.entries(subqueries(value))) {
+          expect(await find('Holder', where))
+            .withContext(`${operator}, ${context}`)
+            .toEqual(badFormat);
+        }
+      }
+    });
+  });
 });
