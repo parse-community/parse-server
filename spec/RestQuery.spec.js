@@ -208,6 +208,86 @@ describe('rest query', () => {
     expect(result.results.length).toEqual(0);
   });
 
+  describe('class without schema and disabled client class creation', () => {
+    const headers = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+    };
+    const masterHeaders = { 'X-Parse-Application-Id': 'test', 'X-Parse-Master-Key': 'test' };
+    const maintenanceHeaders = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-Maintenance-Key': 'testing',
+    };
+    const get = (path, requestHeaders) =>
+      request({ url: `http://localhost:8378/1/classes/${path}`, headers: requestHeaders }).catch(
+        e => e
+      );
+
+    beforeEach(async () => {
+      await reconfigureServer({ allowClientClassCreation: false });
+      config = Config.get('test');
+    });
+
+    it('finds with the master key', async () => {
+      const result = await rest.find(config, auth.master(config), 'NoSchema', {});
+      expect(result.results).toEqual([]);
+    });
+
+    it('finds with the maintenance key', async () => {
+      const result = await rest.find(config, auth.maintenance(config), 'NoSchema', {});
+      expect(result.results).toEqual([]);
+    });
+
+    it('gets with the master key and the maintenance key the same answer', async () => {
+      for (const authentication of [auth.master(config), auth.maintenance(config)]) {
+        const result = await rest.get(config, authentication, 'NoSchema', 'abc', {});
+        expect(result.results).toEqual([]);
+      }
+    });
+
+    it('finds and gets with the maintenance key through the REST API', async () => {
+      const find = await get('NoSchema', maintenanceHeaders);
+      expect(find.status).toBe(200);
+      expect(find.data.results).toEqual([]);
+      const object = await get('NoSchema/abc', maintenanceHeaders);
+      expect(object.data.code).toBe(Parse.Error.OBJECT_NOT_FOUND);
+    });
+
+    it('finds and gets with the master key through the REST API', async () => {
+      const find = await get('NoSchema', masterHeaders);
+      expect(find.status).toBe(200);
+      expect(find.data.results).toEqual([]);
+      const object = await get('NoSchema/abc', masterHeaders);
+      expect(object.data.code).toBe(Parse.Error.OBJECT_NOT_FOUND);
+    });
+
+    it('rejects find and get without the master key or the maintenance key', async () => {
+      const user = await Parse.User.signUp('user', 'password');
+      const sessionHeaders = { ...headers, 'X-Parse-Session-Token': user.getSessionToken() };
+      for (const requestHeaders of [headers, sessionHeaders]) {
+        const find = await get('NoSchema', requestHeaders);
+        expect(find.data.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
+        const object = await get('NoSchema/abc', requestHeaders);
+        expect(object.data.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
+      }
+    });
+
+    it('finds and gets in a class with a schema without the master key or the maintenance key', async () => {
+      await new Parse.Schema('HasSchema').save();
+      const object = new Parse.Object('HasSchema');
+      await object.save();
+      const find = await get('HasSchema', headers);
+      expect(find.data.results.length).toBe(1);
+      const result = await get(`HasSchema/${object.id}`, headers);
+      expect(result.data.objectId).toBe(object.id);
+    });
+
+    it('does not restrict system classes', async () => {
+      const result = await rest.find(config, auth.nobody(config), '_Product', {});
+      expect(result.results).toEqual([]);
+    });
+  });
+
   it('query internal field', async () => {
     const internalFields = [
       '_email_verify_token',

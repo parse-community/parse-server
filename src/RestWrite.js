@@ -322,7 +322,13 @@ RestWrite.prototype.execute = function () {
       return this.getUserAndRoleACL();
     })
     .then(() => {
-      return this.validateClientClassCreation();
+      return SchemaController.validateClientClassCreation(
+        this.config,
+        this.auth,
+        this.className,
+        undefined,
+        { allowSystemClasses: true }
+      );
     })
     .then(() => {
       return this.handleInstallation();
@@ -430,31 +436,6 @@ RestWrite.prototype.getUserAndRoleACL = function () {
       this.runOptions.acl = this.runOptions.acl.concat(roles, [this.auth.user.id]);
       return;
     });
-  } else {
-    return Promise.resolve();
-  }
-};
-
-// Validates this operation against the allowClientClassCreation config.
-RestWrite.prototype.validateClientClassCreation = function () {
-  if (
-    this.config.allowClientClassCreation === false &&
-    !this.auth.isMaster &&
-    !this.auth.isMaintenance &&
-    SchemaController.systemClasses.indexOf(this.className) === -1
-  ) {
-    return this.config.database
-      .loadSchema()
-      .then(schemaController => schemaController.hasClass(this.className))
-      .then(hasClass => {
-        if (hasClass !== true) {
-          throw createSanitizedError(
-            Parse.Error.OPERATION_FORBIDDEN,
-            'This user is not allowed to access non-existent class: ' + this.className,
-            this.config
-          );
-        }
-      });
   } else {
     return Promise.resolve();
   }
