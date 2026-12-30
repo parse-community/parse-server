@@ -184,6 +184,29 @@ describe('matchesQuery', function () {
     expect(matchesQuery(obj, q3)).toBe(true);
   });
 
+  it('compares null with objects in $eq and $ne constraints', function () {
+    const item = { data: null };
+    const value = { count: 1 };
+    expect(matchesQuery(item, { data: { $eq: null } })).toBe(true);
+    expect(matchesQuery(item, { data: { $ne: null } })).toBe(false);
+    expect(matchesQuery(item, { data: { $eq: value } })).toBe(false);
+    expect(matchesQuery(item, { data: { $ne: value } })).toBe(true);
+    expect(matchesQuery({ data: value }, { data: { $eq: null } })).toBe(false);
+  });
+
+  it('matches a typed value after a null array element', function () {
+    const bytes = { __type: 'Bytes', base64: 'aGk=' };
+    const where = { data: bytes };
+    expect(matchesQuery({ data: null }, where)).toBe(false);
+    expect(matchesQuery({ data: [null, { ...bytes }] }, where)).toBe(true);
+  });
+
+  it('matches a pointer after a null array element', function () {
+    const where = { profiles: pointer('Profile', 'abc') };
+    expect(matchesQuery({ profiles: null }, where)).toBe(false);
+    expect(matchesQuery({ profiles: [null, pointer('Profile', 'abc')] }, where)).toBe(true);
+  });
+
   it('matches on equality queries', function () {
     const day = new Date();
     const location = new Parse.GeoPoint({
