@@ -24912,6 +24912,11 @@ describe('Vulnerabilities', () => {
         error => error.data
       );
     const names = response => response.results.map(result => result.name).sort();
+    // The names of the objects of a response, or the code of its error
+    const outcome = response => (response.results ? names(response) : response.code);
+    // PostgreSQL has no SQL for some conditions and rejects a query with one of them
+    const unlessPostgres = expected =>
+      process.env.PARSE_SERVER_TEST_DB === 'postgres' ? Parse.Error.OPERATION_FORBIDDEN : expected;
     const graphQL = (query, variables) =>
       fetch('http://localhost:8378/graphql', {
         method: 'POST',
@@ -25098,6 +25103,15 @@ describe('Vulnerabilities', () => {
         [{ $ne: null }, ['hidden', 'visible']],
         [{ $exists: true, $gt: 3 }, ['visible']],
         [{ $exists: false, $gt: 3 }, []],
+        [{ $exists: false, $nin: [5] }, ['other key', 'plain']],
+        [{ $exists: false, $nin: [null] }, []],
+        [{ $exists: false, $nin: [[null]] }, []],
+        [{ $exists: false, $eq: null }, ['other key', 'plain']],
+        [{ $exists: false, $lte: null }, ['other key', 'plain']],
+        [{ $exists: false, $gte: null }, ['other key', 'plain']],
+        [{ $exists: false, $lt: null }, []],
+        [{ $exists: false, $in: [5, null] }, ['other key', 'plain']],
+        [{ $exists: false, $in: [[null]] }, ['other key', 'plain']],
         [{ $ne: null, $gt: 3 }, ['visible']],
         [{ $ne: null, $lt: 3 }, ['hidden']],
       ];
@@ -25128,7 +25142,7 @@ describe('Vulnerabilities', () => {
         { $exists: false, $in: [5, null] },
         { $exists: false, $ne: 5, $eq: null, $nin: [5] },
       ];
-      for (const key of ['rank', 'extra.rank', 'name.x']) {
+      for (const key of ['rank', 'extra.rank', 'name.x', 'meta.rank']) {
         for (const condition of conditions) {
           expect(names(await find('Doc', { [key]: condition })))
             .withContext(`${key}, ${JSON.stringify(condition)}`)
@@ -25145,7 +25159,7 @@ describe('Vulnerabilities', () => {
     });
 
     it('applies the other members of a logical operator next to a member that no object matches on a key that is not set', async () => {
-      for (const key of ['rank', 'extra.rank', 'name.x']) {
+      for (const key of ['rank', 'extra.rank', 'name.x', 'meta.rank']) {
         // No object has the key, so none matches a greater than condition on it
         const none = { [key]: { $exists: false, $gt: 3 } };
         expect(names(await find('Doc', none)))
@@ -25161,6 +25175,69 @@ describe('Vulnerabilities', () => {
           .withContext(`${key}, $nor`)
           .toEqual(['hidden']);
       }
+    });
+
+    it('does not ignore a not contained in condition on a nested key next to another condition of the key', async () => {
+      // MongoDB applies the condition, PostgreSQL rejects the query
+      const expected = unlessPostgres(['visible']);
+      const others = [{ $exists: true }, { $ne: null }, { $ne: 'other' }, { $gt: 'a' }, { $regex: '.' }];
+      for (const other of others) {
+        const where = { 'meta.state': { ...other, $nin: ['internal'] } };
+        expect(outcome(await find('Doc', where)))
+          .withContext(JSON.stringify(other))
+          .toEqual(expected);
+      }
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        query.notContainedIn('meta.state', ['internal']);
+      });
+      for (const other of [undefined, ...others]) {
+        expect(outcome(await find('Doc', other ? { 'meta.state': other } : {})))
+          .withContext(`trigger, ${JSON.stringify(other)}`)
+          .toEqual(expected);
+      }
+      const counted = await find('Doc', { 'meta.state': { $exists: true } }, { count: 1, limit: 0 });
+      expect(counted.count ?? counted.code).toEqual(unlessPostgres(1));
+      // Both conditions come from the trigger
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        query.greaterThan('meta.level', 0).notContainedIn('meta.level', [1]);
+      });
+      expect(outcome(await find('Doc', {}))).toEqual(expected);
+    });
+
+    it('returns every object for an empty not contained in list on a nested key', async () => {
+      for (const condition of [{ $nin: [] }, { $nin: [], $exists: true }]) {
+        expect(outcome(await find('Doc', { 'meta.state': condition })))
+          .withContext(JSON.stringify(condition))
+          .toEqual(['hidden', 'visible']);
+      }
+    });
+
+    it('does not ignore a contains all condition on a key that is not an array field next to another condition of the key', async () => {
+      await Parse.Object.saveAll([
+        new Parse.Object('Tagged', {
+          name: 'visible',
+          kind: 'a',
+          meta: { tags: ['public', 'approved'] },
+        }),
+        new Parse.Object('Tagged', { name: 'hidden', kind: 'b', meta: { tags: ['internal'] } }),
+      ]);
+      // MongoDB applies the condition, PostgreSQL rejects the query
+      for (const other of [{ $exists: true }, { $ne: null }]) {
+        const nested = { 'meta.tags': { ...other, $all: ['public', 'approved'] } };
+        expect(outcome(await find('Tagged', nested)))
+          .withContext(`nested key, ${JSON.stringify(other)}`)
+          .toEqual(unlessPostgres(['visible']));
+        const text = { kind: { ...other, $all: ['a', 'q'] } };
+        expect(outcome(await find('Tagged', text)))
+          .withContext(`text field, ${JSON.stringify(other)}`)
+          .toEqual(unlessPostgres([]));
+      }
+      Parse.Cloud.beforeFind('Tagged', ({ query }) => {
+        query.containsAll('meta.tags', ['public', 'approved']);
+      });
+      expect(outcome(await find('Tagged', { 'meta.tags': { $exists: true } }))).toEqual(
+        unlessPostgres(['visible'])
+      );
     });
 
     it('returns every object for a does not exist condition on a nested key of a field that is not an object', async () => {

@@ -313,13 +313,20 @@ const joinTablesForSchema = schema => {
   return list;
 };
 
-// Whether a condition holds for a key that is not set
+// The error for a condition that has no SQL
+const unsupportedQuery = fieldValue =>
+  new Parse.Error(
+    Parse.Error.OPERATION_FORBIDDEN,
+    `Postgres doesn't support this query type yet ${JSON.stringify(fieldValue)}`
+  );
+
+// Whether a condition holds for a key that is not set. A list in a list counts as its elements.
 const holdsForUnsetKey = (operator, value) =>
   (operator === '$exists' && value === false) ||
   (operator === '$ne' && value !== null) ||
-  (operator === '$eq' && value === null) ||
-  (operator === '$nin' && Array.isArray(value) && !value.includes(null)) ||
-  (operator === '$in' && Array.isArray(value) && value.includes(null));
+  ((operator === '$eq' || operator === '$lte' || operator === '$gte') && value === null) ||
+  (operator === '$nin' && Array.isArray(value) && !value.flat().includes(null)) ||
+  (operator === '$in' && Array.isArray(value) && value.flat().includes(null));
 
 interface WhereClause {
   pattern: string;
@@ -347,13 +354,19 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
     const rootField = schema.fields[isNestedKey ? fieldName.split('.')[0] : fieldName];
     const isJsonKey =
       isNestedKey && !!rootField && (rootField.type === 'Object' || rootField.type === 'Array');
-    // A does not exist condition on a key that is not set in any row holds for every row. The
-    // other conditions of the key hold for every row as well, or no row matches. Neither case
-    // needs the column, which a field that was never set does not have.
-    if ((isNestedKey ? !isJsonKey : !rootField) && fieldValue && fieldValue.$exists === false) {
+    // A does not exist condition matches only rows in which the key is not set. The other
+    // conditions of the key hold for every such row, or no row matches, so they need no SQL. A
+    // key that is not set in any row needs no SQL either, and a field that was never set has no
+    // column.
+    if ((isNestedKey || !rootField) && fieldValue && fieldValue.$exists === false) {
       const operators = Object.keys(fieldValue);
       if (!operators.every(operator => holdsForUnsetKey(operator, fieldValue[operator]))) {
         patterns.push('FALSE');
+      } else if (isJsonKey) {
+        // `->` is NULL only for a key that is not set, so a key that is set to null exists
+        patterns.push(`$${index}:raw IS NULL`);
+        values.push(transformDotFieldToComponents(fieldName).join('->'));
+        index += 1;
       }
       continue;
     }
@@ -553,6 +566,10 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
           } else {
             // Handle Nested Dot Notation Above
             if (fieldName.indexOf('.') >= 0) {
+              // A not in list on a nested key has no SQL
+              if (notIn) {
+                throw unsupportedQuery(fieldValue);
+              }
               return;
             }
             const fieldType = schema.fields[fieldName]?.type;
@@ -633,6 +650,9 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
         patterns.push(`$${index}:name = $${index + 1}`);
         values.push(fieldName, fieldValue.$all[0].objectId);
         index += 2;
+      } else {
+        // A list of another length on a field that is not an array has no SQL
+        throw unsupportedQuery(fieldValue);
       }
     }
 
@@ -932,10 +952,7 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
     });
 
     if (initialPatternsLength === patterns.length) {
-      throw new Parse.Error(
-        Parse.Error.OPERATION_FORBIDDEN,
-        `Postgres doesn't support this query type yet ${JSON.stringify(fieldValue)}`
-      );
+      throw unsupportedQuery(fieldValue);
     }
   }
   values = values.map(transformValue);
