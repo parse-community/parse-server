@@ -313,6 +313,13 @@ const joinTablesForSchema = schema => {
   return list;
 };
 
+// Whether a condition holds for a key that is not set in any row, as it does for a column that
+// is NULL in every row
+const holdsForUnsetKey = (operator, value) =>
+  (operator === '$exists' && value === false) ||
+  (operator === '$ne' && value !== null) ||
+  (operator === '$eq' && value === null);
+
 interface WhereClause {
   pattern: string;
   values: Array<any>;
@@ -333,13 +340,22 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
       schema.fields && schema.fields[fieldName] && schema.fields[fieldName].type === 'Array';
     const initialPatternsLength = patterns.length;
     const fieldValue = query[fieldName];
-
-    // nothing in the schema, it's gonna blow up
-    if (!schema.fields[fieldName]) {
-      // as it won't exist
-      if (fieldValue && fieldValue.$exists === false) {
-        continue;
-      }
+    // A nested key is read from the JSON of an object or array field. In a field of another type
+    // and in a field without a column, a key is not set in any row.
+    const isNestedKey = fieldName.indexOf('.') >= 0;
+    const rootField = schema.fields[isNestedKey ? fieldName.split('.')[0] : fieldName];
+    const isJsonKey =
+      isNestedKey && !!rootField && (rootField.type === 'Object' || rootField.type === 'Array');
+    // A does not exist condition on a key that is not set in any row holds for every row. It needs
+    // no SQL, which would fail without a column. The key is skipped only if all of its conditions
+    // hold for such a key; otherwise the other conditions still apply.
+    const existsHolds =
+      (isNestedKey ? !isJsonKey : !rootField) && !!fieldValue && fieldValue.$exists === false;
+    if (
+      existsHolds &&
+      Object.keys(fieldValue).every(operator => holdsForUnsetKey(operator, fieldValue[operator]))
+    ) {
+      continue;
     }
     const authDataMatch = fieldName.match(/^_auth_data_([a-zA-Z0-9_]+)$/);
     if (authDataMatch) {
@@ -433,10 +449,10 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
         patterns.push(`NOT array_contains($${index}:name, $${index + 1})`);
       } else {
         if (fieldValue.$ne === null) {
-          patterns.push(`$${index}:name IS NOT NULL`);
-          values.push(fieldName);
+          // The other conditions of the key apply as well
+          patterns.push(`$${index}:${isJsonKey ? 'raw' : 'name'} IS NOT NULL`);
+          values.push(isJsonKey ? transformDotField(fieldName) : fieldName);
           index += 1;
-          continue;
         } else {
           // if not null, we need to manually exclude null
           if (fieldValue.$ne.__type === 'GeoPoint') {
@@ -463,7 +479,9 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
           }
         }
       }
-      if (fieldValue.$ne.__type === 'GeoPoint') {
+      if (fieldValue.$ne === null) {
+        // The not null condition has no value
+      } else if (fieldValue.$ne.__type === 'GeoPoint') {
         const point = fieldValue.$ne;
         values.push(fieldName, point.longitude, point.latitude);
         index += 3;
@@ -618,18 +636,22 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
       }
     }
 
-    if (typeof fieldValue.$exists !== 'undefined') {
+    if (typeof fieldValue.$exists !== 'undefined' && !existsHolds) {
       if (typeof fieldValue.$exists === 'object' && fieldValue.$exists.$relativeTime) {
         throw new Parse.Error(
           Parse.Error.INVALID_JSON,
           '$relativeTime can only be used with the $lt, $lte, $gt, and $gte operators'
         );
-      } else if (fieldValue.$exists) {
-        patterns.push(`$${index}:name IS NOT NULL`);
-      } else {
-        patterns.push(`$${index}:name IS NULL`);
       }
-      values.push(fieldName);
+      const nullTest = fieldValue.$exists ? 'IS NOT NULL' : 'IS NULL';
+      if (isJsonKey) {
+        // `->` is NULL only for a key that is not set, so a key that is set to null exists
+        patterns.push(`$${index}:raw ${nullTest}`);
+        values.push(transformDotFieldToComponents(fieldName).join('->'));
+      } else {
+        patterns.push(`$${index}:name ${nullTest}`);
+        values.push(fieldName);
+      }
       index += 1;
     }
 
