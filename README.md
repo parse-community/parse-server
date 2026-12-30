@@ -38,6 +38,7 @@ A big _thank you_ 🙏 to our [sponsors](#sponsors) and [backers](#backers) who 
 ---
 
 - [Flavors \& Branches](#flavors--branches)
+  - [Support Status](#support-status)
   - [Long Term Support](#long-term-support)
 - [Getting Started](#getting-started)
   - [Running Parse Server](#running-parse-server)
@@ -112,11 +113,25 @@ Parse Server is available in different flavors on different branches:
 - The main branches are [release][log_release] and [alpha][log_alpha]. See the [changelog overview](CHANGELOG.md) for details.
 - The long-term-support (LTS) branches are named `release-<version>.x.x`, for example `release-5.x.x`. LTS branches do not have pre-release branches.
 
+## Support Status
+
+| Version           | Status             | End of Long-Term Support |
+| ----------------- | ------------------ | ------------------------ |
+| Parse Server 9    | Active maintenance | November 2027            |
+| Parse Server 8    | Not supported      | November 2026            |
+| Parse Server <= 7 | Not supported      |                          |
+
+- **Active maintenance:** The current major version. It receives new features, bug fixes and security fixes.
+- **Long-term support:** A previous major version that still receives security fixes, see [Long Term Support](#long-term-support).
+- **Not supported:** The version does not receive any fixes, including security fixes. Upgrade to a supported version.
+
+Long-term support ends on the first day of the month shown in the table.
+
 ## Long Term Support
 
-Long-Term-Support (LTS) is provided for the previous Parse Server major version. For example, Parse Server 5.x will receive security updates until Parse Server 6.x is superseded by Parse Server 7.x and becomes the new LTS version. While the current major version is published on branch `release`, a LTS version is published on branch `release-#.x.x`, for example `release-5.x.x` for the Parse Server 5.x LTS branch.
+When a new Parse Server major version is released, the previous major version moves to Long-Term-Support (LTS) and receives security updates until the date shown in the [support status](#support-status) table. While the current major version is published on branch `release`, a LTS version is published on branch `release-#.x.x`, for example `release-8.x.x` for the Parse Server 8 LTS branch.
 
-⚠️ LTS versions are provided to help you transition as soon as possible to the current major version. While we aim to fix security vulnerabilities in the LTS version, our main focus is on developing the current major version and preparing the next major release. Therefore we may leave certain vulnerabilities up to the community to fix. Search for [pull requests with the specific LTS base branch](https://github.com/parse-community/parse-server/pulls?q=is%3Aopen+is%3Apr+base%3Arelease-5.x.x) to see the current open vulnerabilities for that LTS branch.
+⚠️ LTS versions are provided to help you transition as soon as possible to the current major version. While we aim to fix security vulnerabilities in the LTS version, our main focus is on developing the current major version and preparing the next major release. Therefore we may leave certain vulnerabilities up to the community to fix. Search for pull requests with the specific LTS base branch, for example [`release-8.x.x`](https://github.com/parse-community/parse-server/pulls?q=is%3Aopen+is%3Apr+base%3Arelease-8.x.x), to see the current open vulnerabilities for that LTS branch.
 
 # Getting Started
 
@@ -410,6 +425,9 @@ The following table lists all route groups covered by `routeAllowList` with exam
 
 > [!NOTE]
 > The Pages API is not covered by `routeAllowList`. Its routes (default endpoint `apps`, configurable via `pages.pagesEndpoint`) serve the browser pages for email verification and password reset that Parse Server links to in the emails it sends to end users, so they must remain reachable without any Parse credentials and are not part of the client REST API. Their behavior is controlled by the email verification and password reset options (`verifyUserEmails`, `emailAdapter`) and the `pages` option.
+
+> [!NOTE]
+> The purchase validation route `validate_purchase` of the deprecated legacy product purchase API does not restrict product files to buyers. If the App Store reports a submitted receipt as valid, the route returns the `download` file of the requested `_Product` object, without verifying that the receipt belongs to the app or contains a purchase of that product. Allowing `validate_purchase` while not allowing `classes/_Product` therefore does not protect product files. The route reads the `_Product` object with the permissions of the caller, so class-level permissions and ACLs apply to it. They do not govern a request for the file URL itself. Set `enableProductPurchaseLegacyApi: false` if the route is not used.
 
 ## Email Verification and Password Reset
 

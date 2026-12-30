@@ -491,6 +491,16 @@ const parseObjectToMongoObjectForCreate = (className, restCreate, schema) => {
   return mongoCreate;
 };
 
+// An update operator of MongoDB with its argument, as transformUpdateOperator returns it for an
+// update. Only an object of this class is applied as an operator, so that data of a request,
+// which can have any keys, is never taken for one.
+class UpdateOperator {
+  constructor(name, arg) {
+    this.name = name;
+    this.arg = arg;
+  }
+}
+
 // Main exposed method to help update old objects.
 const transformUpdate = (className, restUpdate, parseFormatSchema) => {
   const mongoUpdate = {};
@@ -518,12 +528,11 @@ const transformUpdate = (className, restUpdate, parseFormatSchema) => {
       parseFormatSchema
     );
 
-    // If the output value is an object with any $ keys, it's an
-    // operator that needs to be lifted onto the top level update
-    // object.
-    if (typeof out.value === 'object' && out.value !== null && out.value.__op) {
-      mongoUpdate[out.value.__op] = mongoUpdate[out.value.__op] || {};
-      mongoUpdate[out.value.__op][out.key] = out.value.arg;
+    // If the output value is an update operator, it needs to be
+    // lifted onto the top level update object.
+    if (out.value instanceof UpdateOperator) {
+      mongoUpdate[out.value.name] = mongoUpdate[out.value.name] || {};
+      mongoUpdate[out.value.name][out.key] = out.value.arg;
     } else {
       mongoUpdate['$set'] = mongoUpdate['$set'] || {};
       mongoUpdate['$set'][out.key] = out.value;
@@ -967,8 +976,8 @@ function transformConstraint(constraint, field, queryKey, count = false) {
 // If flatten is true, this will flatten operators to their static
 // data format. For example, an increment of 2 would simply become a
 // 2.
-// The output for a non-flattened operator is a hash with __op being
-// the mongo op, and arg being the argument.
+// The output for a non-flattened operator is an UpdateOperator with
+// the mongo op and its argument.
 // The output for a flattened operator is just a value.
 // Returns undefined if this should be a no-op.
 
@@ -978,7 +987,7 @@ function transformUpdateOperator({ __op, amount, objects }, flatten) {
       if (flatten) {
         return undefined;
       } else {
-        return { __op: '$unset', arg: '' };
+        return new UpdateOperator('$unset', '');
       }
 
     case 'Increment':
@@ -988,14 +997,14 @@ function transformUpdateOperator({ __op, amount, objects }, flatten) {
       if (flatten) {
         return amount;
       } else {
-        return { __op: '$inc', arg: amount };
+        return new UpdateOperator('$inc', amount);
       }
 
     case 'SetOnInsert':
       if (flatten) {
         return amount;
       } else {
-        return { __op: '$setOnInsert', arg: amount };
+        return new UpdateOperator('$setOnInsert', amount);
       }
 
     case 'Add':
@@ -1011,7 +1020,7 @@ function transformUpdateOperator({ __op, amount, objects }, flatten) {
           Add: '$push',
           AddUnique: '$addToSet',
         }[__op];
-        return { __op: mongoOp, arg: { $each: toAdd } };
+        return new UpdateOperator(mongoOp, { $each: toAdd });
       }
 
     case 'Remove':
@@ -1022,7 +1031,7 @@ function transformUpdateOperator({ __op, amount, objects }, flatten) {
       if (flatten) {
         return [];
       } else {
-        return { __op: '$pullAll', arg: toRemove };
+        return new UpdateOperator('$pullAll', toRemove);
       }
 
     default:

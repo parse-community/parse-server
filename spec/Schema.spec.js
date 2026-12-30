@@ -994,6 +994,13 @@ describe('SchemaController', () => {
       });
   });
 
+  it('does not treat an inherited object property as a class', async () => {
+    const schema = await config.database.loadSchema();
+    for (const className of ['constructor', 'hasOwnProperty', 'toString', 'valueOf']) {
+      expect(await schema.hasClass(className)).toBe(false);
+    }
+  });
+
   it('can check if a class exists', done => {
     config.database
       .loadSchema()

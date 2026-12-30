@@ -15,6 +15,7 @@ var triggers = require('./triggers');
 const Auth = require('./Auth');
 const { enforceRoleSecurity } = require('./SharedRest');
 const { createSanitizedError } = require('./Error');
+const Utils = require('./Utils');
 
 function checkTriggers(className, config, types) {
   return types.some(triggerType => {
@@ -25,6 +26,22 @@ function checkTriggers(className, config, types) {
 function checkLiveQuery(className, config) {
   return config.liveQueryController && config.liveQueryController.hasLiveQuery(className);
 }
+
+// Validates the class against the allowClientClassCreation config.
+async function validateClientClassCreation(config, auth, className, schemaController) {
+  if (config.allowClientClassCreation !== false || auth.isMaster || auth.isMaintenance) {
+    return;
+  }
+  const hasClass = await schemaController.hasClass(className);
+  if (hasClass !== true) {
+    throw createSanitizedError(
+      Parse.Error.OPERATION_FORBIDDEN,
+      'This user is not allowed to access non-existent class: ' + className,
+      config
+    );
+  }
+}
+
 async function runFindTriggers(
   config,
   auth,
@@ -47,8 +64,10 @@ async function runFindTriggers(
     }
   }
 
+  restWhere = RestQuery.normalizeWhere(restWhere);
+
   // Run beforeFind trigger - may modify query or return objects directly
-  const result = await triggers.maybeRunQueryTrigger(
+  let result = await triggers.maybeRunQueryTrigger(
     triggers.Types.beforeFind,
     className,
     restWhere,
@@ -61,6 +80,23 @@ async function runFindTriggers(
 
   restWhere = result.restWhere || restWhere;
   restOptions = result.restOptions || restOptions;
+
+  // Run beforeFind trigger of the relation target class the query is redirected to
+  let objectsClassName = className;
+  if (!result.objects && restOptions?.redirectClassNameForKey) {
+    result = await RestQuery.runRedirectQueryTrigger({
+      config,
+      auth,
+      className,
+      restWhere,
+      restOptions,
+      context,
+      isGet,
+    });
+    restWhere = result.restWhere;
+    restOptions = result.restOptions;
+    objectsClassName = result.redirectClassName;
+  }
 
   // Short-circuit path: beforeFind returned objects directly
   // Security risk: These objects may have been fetched with master privileges
@@ -81,6 +117,12 @@ async function runFindTriggers(
       if (ids.length > 0) {
         const refilterWhere = isGet ? { objectId: ids[0] } : { objectId: { $in: ids } };
 
+        // Re-filter objects of the queried class against that class, not a relation target class
+        const refilterOptions = { ...restOptions };
+        if (objectsClassName === className) {
+          delete refilterOptions.redirectClassNameForKey;
+        }
+
         // Re-query with proper security: no triggers to avoid infinite loops
         const refilterQuery = await RestQuery({
           method: isGet ? RestQuery.Method.get : RestQuery.Method.find,
@@ -88,10 +130,11 @@ async function runFindTriggers(
           auth,
           className,
           restWhere: refilterWhere,
-          restOptions,
+          restOptions: refilterOptions,
           context,
           runBeforeFind: false,
           runAfterFind: false,
+          redirectClassName: result.redirectClassName,
         });
 
         const refiltered = await refilterQuery.execute();
@@ -103,10 +146,10 @@ async function runFindTriggers(
     const afterFindProcessedObjects = await triggers.maybeRunAfterFindTrigger(
       triggers.Types.afterFind,
       auth,
-      className,
+      objectsClassName,
       objectsForAfterFind,
       config,
-      new Parse.Query(className).withJSON({ where: restWhere, ...restOptions }),
+      new Parse.Query(objectsClassName).withJSON({ where: restWhere, ...restOptions }),
       context,
       isGet
     );
@@ -126,9 +169,25 @@ async function runFindTriggers(
     restOptions,
     context,
     runBeforeFind: false,
+    redirectClassName: result.redirectClassName,
   });
 
   return query.execute();
+}
+
+// Rejects prohibited keywords in the query conditions of a request. A handler that passes conditions
+// of a request to `find` has to call this first. `find` does not check, because the server also uses
+// it with its own conditions, which must not be restricted. For the same reason a request with the
+// master key or maintenance key is not checked: LiveQuery looks up the roles of a user that way.
+function checkWhereKeywords(config, auth, restWhere) {
+  if (!restWhere || auth.isMaster || auth.isMaintenance) {
+    return;
+  }
+  try {
+    Utils.checkProhibitedKeywords(config, restWhere);
+  } catch (error) {
+    throw new Parse.Error(Parse.Error.INVALID_KEY_NAME, `${error}`);
+  }
 }
 
 // Returns a promise for an object with optional keys 'results' and 'count'.
@@ -220,8 +279,9 @@ function del(config, auth, className, objectId, context) {
       }
     })
     .then(() => config.database.loadSchema())
-    .then(s => {
+    .then(async s => {
       schemaController = s;
+      await validateClientClassCreation(config, auth, className, schemaController);
       const options = {};
       if (!auth.isMaster && !auth.isMaintenance) {
         options.acl = ['*'];
@@ -331,6 +391,7 @@ function handleSessionMissingError(error, className, auth, config) {
 }
 
 module.exports = {
+  checkWhereKeywords,
   create,
   del,
   find,

@@ -86,6 +86,7 @@ export interface ParseServerOptions {
     protectedFields?: ProtectedFields;
     enableAnonymousUsers?: boolean;
     allowClientClassCreation?: boolean;
+    allowClientRoleCreation?: boolean;
     allowCustomObjectId?: boolean;
     auth?: Record<string, AuthAdapter>;
     enableInsecureAuthAdapters?: boolean;

@@ -1119,6 +1119,37 @@ describe('ParseLiveQueryServer', function () {
     done();
   });
 
+  it('tests the pointer permission of the original object when a pointer permission field is nested too deeply to compare', async () => {
+    jasmine.restoreLibrary('../lib/LiveQuery/Client', 'Client');
+    const Client = require('../lib/LiveQuery/Client').Client;
+    const parseLiveQueryServer = new ParseLiveQueryServer({});
+    const clientId = 1;
+    const parseWebSocket = { clientId, send: jasmine.createSpy('send') };
+    parseLiveQueryServer.clients.set(clientId, new Client(clientId, parseWebSocket));
+    await addMockSubscription(parseLiveQueryServer, clientId, 2, parseWebSocket);
+    parseLiveQueryServer._matchesSubscription = parseObject => !!parseObject;
+    parseLiveQueryServer._matchesACL = () => Promise.resolve(true);
+    spyOn(require('util'), 'isDeepStrictEqual').and.throwError(
+      new RangeError('Maximum call stack size exceeded')
+    );
+    const pointer = objectId => ({ __type: 'Pointer', className: '_User', objectId });
+    // Resolves with the event for a save after which the pointer field names the user
+    const save = async originalOwner => {
+      const message = generateMockMessage(true);
+      message.classLevelPermissions = { find: {}, readUserFields: ['owner'] };
+      message.currentParseObject._finishFetch({ owner: pointer(testUserId) });
+      message.originalParseObject._finishFetch({ owner: pointer(originalOwner) });
+      await parseLiveQueryServer._onAfterSave(message);
+      await timeout();
+      return JSON.parse(parseWebSocket.send.calls.mostRecent().args[0]);
+    };
+
+    const kept = await save(testUserId);
+    expect([kept.op, kept.original !== undefined]).toEqual(['update', true]);
+    const gained = await save('anotherUserId');
+    expect([gained.op, gained.original !== undefined]).toEqual(['enter', false]);
+  });
+
   it('can handle update command with original object', async done => {
     jasmine.restoreLibrary('../lib/LiveQuery/Client', 'Client');
     const Client = require('../lib/LiveQuery/Client').Client;
@@ -1867,6 +1898,36 @@ describe('ParseLiveQueryServer', function () {
           'find'
         )
       ).toBeRejected();
+    });
+
+    it('resolves with the pointer permission result of the object and of its original', async () => {
+      const parseLiveQueryServer = new ParseLiveQueryServer({});
+      const client = {
+        sessionToken: 'sessionToken',
+        getSubscriptionInfo: jasmine.createSpy('getSubscriptionInfo').and.returnValue({
+          sessionToken: 'sessionToken',
+        }),
+      };
+      const owned = objectId => ({
+        className: 'Yolo',
+        owner: { __type: 'Pointer', className: '_User', objectId },
+      });
+      const matchesCLP = (object, original) =>
+        parseLiveQueryServer._matchesCLP(
+          { find: {}, readUserFields: ['owner'] },
+          object,
+          client,
+          0,
+          'find',
+          original
+        );
+
+      expect(await matchesCLP(owned('anotherUserId'), owned(testUserId))).toBe(false);
+      expect(await matchesCLP(owned(testUserId), owned('anotherUserId'))).toEqual({
+        original: false,
+      });
+      expect(await matchesCLP(owned(testUserId), owned(testUserId))).toBeUndefined();
+      expect(await matchesCLP(owned(testUserId))).toBeUndefined();
     });
 
     it('does not resolve roles when the option is disabled', async () => {
