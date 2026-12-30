@@ -176,6 +176,129 @@ describe('Utils', () => {
     });
   });
 
+  describe('objectContainsKeyValue', () => {
+    it('matches a key, a value or both', () => {
+      const data = { a: { firstKey: 'one' }, b: [{ secondKey: 'two' }] };
+      for (const [key, value, expected] of [
+        ['Key', undefined, true],
+        ['^Key', undefined, false],
+        [undefined, 'tw', true],
+        [undefined, 'three', false],
+        ['second', 'two', true],
+        ['second', 'one', false],
+        [undefined, undefined, false],
+      ]) {
+        expect(Utils.objectContainsKeyValue(data, key, value))
+          .withContext(`${key}, ${value}`)
+          .toBe(expected);
+      }
+    });
+
+    it('matches a regular expression with flags', () => {
+      const data = { aKey: 'one', key: 'two' };
+      for (const key of [/key/, /key/g, /key/y, /KEY/gi]) {
+        expect(Utils.objectContainsKeyValue(data, key, 'two'))
+          .withContext(key)
+          .toBe(true);
+      }
+      expect(Utils.objectContainsKeyValue(data, /KEY/g, undefined)).toBe(false);
+    });
+
+    it('does not use an invalid value pattern for data without the key', () => {
+      const data = { aKey: 'one', key: 1 };
+      expect(Utils.objectContainsKeyValue(data, '^other', '*')).toBe(false);
+      expect(Utils.objectContainsKeyValue(data, '^key', '*')).toBe(false);
+      expect(() => Utils.objectContainsKeyValue(data, '^aKey', '*')).toThrowError(SyntaxError);
+    });
+
+    it('matches the index of an array item as a key', () => {
+      const data = { list: ['a', 'b'] };
+      expect(Utils.objectContainsKeyValue(data, '^1$', 'b')).toBe(true);
+      expect(Utils.objectContainsKeyValue(data, '^1$', 'a')).toBe(false);
+      expect(Utils.objectContainsKeyValue(data, '^2$', undefined)).toBe(false);
+    });
+
+    it('finds a key in a sparse array', () => {
+      const list = [];
+      list[4294967294] = { key: 1 };
+      expect(Utils.objectContainsKeyValue({ list }, 'key', undefined)).toBe(true);
+      expect(Utils.objectContainsKeyValue({ list }, 'other', undefined)).toBe(false);
+    });
+
+    it('finds a key in and next to deeply nested data', () => {
+      const nest = data => {
+        for (let depth = 0; depth < 100000; depth++) {
+          data = depth % 2 ? [data] : { a: data };
+        }
+        return data;
+      };
+      expect(Utils.objectContainsKeyValue(nest({ key: 1 }), 'key', undefined)).toBe(true);
+      expect(Utils.objectContainsKeyValue([[{ key: 1 }], nest({})], 'key', undefined)).toBe(true);
+      expect(Utils.objectContainsKeyValue(nest({}), 'key', undefined)).toBe(false);
+    });
+
+    it('ends for data that contains itself many times', () => {
+      const data = { list: [{ key: 1 }] };
+      for (let i = 0; i < 100; i++) {
+        data[`self${i}`] = data;
+        data.list.push(data, data.list);
+      }
+      expect(Utils.objectContainsKeyValue(data, 'key', undefined)).toBe(true);
+      expect(Utils.objectContainsKeyValue(data, 'other', undefined)).toBe(false);
+    });
+
+    it('ends for data that leads to the same object on many paths', () => {
+      const nest = data => {
+        for (let i = 0; i < 40; i++) {
+          data = i % 2 ? [data, data] : { a: data, b: data };
+        }
+        return data;
+      };
+      const last = { key: 1 };
+      const inner = nest(last);
+      const data = nest(inner);
+      expect(Utils.objectContainsKeyValue(data, 'other', undefined)).toBe(false);
+      // Now the inner objects contain themselves
+      last.a = inner;
+      expect(Utils.objectContainsKeyValue(data, 'other', undefined)).toBe(false);
+      expect(Utils.objectContainsKeyValue(data, 'key', undefined)).toBe(true);
+    });
+
+    it('does not scan an object again for every reference to it', () => {
+      // Objects that contain the previous object twice, each next to an object without a reference
+      const nested = [];
+      for (let i = 0, object = {}; i < 16; i++) {
+        nested.unshift(object, {});
+        object = { a: object, b: object };
+      }
+      const list = Array.from({ length: 1000 }, () => []);
+      const wide = Array.from({ length: 1000 }, (_, i) => [list, { i }]);
+      const spies = [spyOn(Object, 'keys').and.callThrough(), spyOn(Object, 'values').and.callThrough()];
+      const scans = data => {
+        spies.forEach(spy => spy.calls.reset());
+        expect(Utils.objectContainsKeyValue(data, 'key', undefined)).toBe(false);
+        return spies[0].calls.count() + spies[1].calls.count();
+      };
+      expect(scans(nested)).toBeLessThan(10000);
+      expect(scans(wide)).toBeLessThan(10000);
+    });
+
+    it('does not keep a record of every object', () => {
+      const spies = [
+        [WeakSet, 'add'],
+        [WeakMap, 'set'],
+        [Set, 'add'],
+        [Map, 'set'],
+      ].map(([type, method]) => spyOn(type.prototype, method).and.callThrough());
+      const list = Array.from({ length: 1000 }, () => [{ a: { b: [] } }]);
+      const deep = JSON.parse(`${'['.repeat(1000)}${JSON.stringify(list)}${']'.repeat(1000)}`);
+      expect(Utils.objectContainsKeyValue({ list, deep }, 'key', undefined)).toBe(false);
+      const records = spies.reduce((sum, spy) => sum + spy.calls.count(), 0);
+      // The data has about 9,000 objects
+      expect(records).toBeLessThan(1000);
+    });
+  });
+
   describe('parseSizeToBytes', () => {
     it('parses megabyte string', () => {
       expect(Utils.parseSizeToBytes('20mb')).toBe(20 * 1024 * 1024);

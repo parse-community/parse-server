@@ -1218,6 +1218,143 @@ describe('rest write class-level permissions', () => {
   });
 });
 
+describe('rest login with auth data', () => {
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-Parse-Application-Id': 'test',
+    'X-Parse-REST-API-Key': 'rest',
+  };
+  const authData = { myoauth: { id: '12345', access_token: '12345' } };
+  const everyone = { '*': true };
+  // Public access to everything but create
+  const noCreateCLP = {
+    get: everyone,
+    find: everyone,
+    count: everyone,
+    create: {},
+    update: everyone,
+    delete: everyone,
+    addField: everyone,
+  };
+  let userId;
+
+  async function setCLP(permissions) {
+    const schema = new Parse.Schema('_User');
+    schema.setCLP(permissions);
+    await schema.update();
+  }
+
+  function post(body, extraHeaders = {}) {
+    return request({
+      method: 'POST',
+      url: 'http://localhost:8378/1/users',
+      headers: { ...headers, ...extraHeaders },
+      body,
+    }).catch(e => e);
+  }
+
+  // Logs in the user of the auth data, with other fields in the request
+  const logIn = (fields = {}, extraHeaders) => post({ authData, ...fields }, extraHeaders);
+
+  beforeEach(async () => {
+    // The first request with the auth data signs up the user
+    const response = await logIn();
+    expect(response.status).toBe(201);
+    userId = response.data.objectId;
+  });
+
+  it('logs in without create permission', async () => {
+    for (const create of [{}, { requiresAuthentication: true }]) {
+      await setCLP({ ...noCreateCLP, create });
+      const response = await logIn();
+      expect(response.status).toBe(200);
+      expect(response.data.objectId).toBe(userId);
+      expect(response.data.sessionToken).toBeDefined();
+    }
+  });
+
+  it('logs in with the session token of the user without create permission', async () => {
+    const { sessionToken } = (await logIn()).data;
+    await setCLP(noCreateCLP);
+    const response = await logIn({}, { 'X-Parse-Session-Token': sessionToken });
+    expect(response.status).toBe(200);
+    expect(response.data.objectId).toBe(userId);
+  });
+
+  it('rejects a sign-up without create permission', async () => {
+    await setCLP(noCreateCLP);
+    const response = await post({
+      authData: { facebook: { id: '8675309', access_token: 'jenny' } },
+    });
+    expect(response.data.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
+  });
+
+  it('does not reveal the username or email of another user without create permission', async () => {
+    const other = await post({
+      username: 'other',
+      password: 'password',
+      email: 'other@example.com',
+    });
+    expect(other.status).toBe(201);
+    await setCLP(noCreateCLP);
+    for (const fields of [{ username: 'other' }, { email: 'other@example.com' }]) {
+      const response = await logIn(fields);
+      expect(response.status).toBe(200);
+      expect(response.data.objectId).toBe(userId);
+    }
+  });
+
+  it('does not add a field to the schema without create and update permission', async () => {
+    await setCLP({ ...noCreateCLP, update: {} });
+    const response = await logIn({ newField: 'value' });
+    expect(response.status).toBe(200);
+    const schema = await new Parse.Schema('_User').get();
+    expect(schema.fields.newField).toBeUndefined();
+  });
+
+  it('does not reveal the fields of the schema without create permission', async () => {
+    const schema = new Parse.Schema('_User');
+    schema.addString('nickname');
+    await schema.update();
+    await setCLP({ ...noCreateCLP, addField: {} });
+    for (const fields of [{ nickname: 1 }, { newField: 'value' }]) {
+      const response = await logIn(fields);
+      expect(response.status).toBe(200);
+      expect(response.data.objectId).toBe(userId);
+    }
+  });
+
+  it('passes the stored user to afterSave', async () => {
+    // A default value that the user does not have, as the field is added after the sign-up
+    const schema = new Parse.Schema('_User');
+    schema.addString('plan', { defaultValue: 'free' });
+    await schema.update();
+    let object;
+    Parse.Cloud.afterSave(Parse.User, req => {
+      object = req.object.toJSON();
+    });
+    const response = await logIn({
+      username: 'other',
+      email: 'other@example.com',
+      password: 'password',
+      nickname: 'value',
+    });
+    expect(response.status).toBe(200);
+    const user = await new Parse.Query(Parse.User).get(userId, { useMasterKey: true });
+    // Without the fields of the request, and with the session token of the login
+    expect(object).toEqual({ ...user.toJSON(), sessionToken: response.data.sessionToken });
+  });
+
+  it('logs in without the required fields of the class', async () => {
+    const schema = new Parse.Schema('_User');
+    schema.addString('nickname', { required: true });
+    await schema.update();
+    const response = await logIn();
+    expect(response.status).toBe(200);
+    expect(response.data.objectId).toBe(userId);
+  });
+});
+
 describe('rest write internal fields', () => {
   const headers = {
     'Content-Type': 'application/json',

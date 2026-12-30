@@ -12,6 +12,23 @@ const { enforceRoleSecurity } = require('./SharedRest');
 const { createSanitizedError } = require('./Error');
 const Utils = require('./Utils');
 
+// Returns the conditions of a query as an object, so that a `beforeFind` trigger and every later
+// step work on an object. Conditions that are not set count as an empty object. An empty array,
+// which some clients send for a query without conditions, is copied into an object; the copy keeps
+// conditions that were set on the array as named properties. Any other value is rejected.
+function normalizeWhere(restWhere) {
+  if (restWhere === undefined || restWhere === null) {
+    return {};
+  }
+  if (Array.isArray(restWhere) && restWhere.length === 0) {
+    return { ...restWhere };
+  }
+  if (typeof restWhere !== 'object' || Array.isArray(restWhere)) {
+    throw new Parse.Error(Parse.Error.INVALID_QUERY, 'Bad where format - use an object.');
+  }
+  return restWhere;
+}
+
 // restOptions can include:
 //   skip
 //   limit
@@ -58,6 +75,7 @@ async function RestQuery({
   }
   const isGet = method === RestQuery.Method.get;
   enforceRoleSecurity(method, className, auth, config);
+  restWhere = normalizeWhere(restWhere);
   let result = { restWhere, restOptions, redirectClassName };
   if (runBeforeFind) {
     result = await triggers.maybeRunQueryTrigger(
@@ -612,6 +630,93 @@ _UnsafeRestQuery.prototype.validateClientClassCreation = function () {
   }
 };
 
+// The operators of a key that end as its `$in` list: the list itself and the subquery operators
+// that are replaced by a list
+const listOperators = ['$in', '$inQuery', '$select'];
+
+// Gives every subquery operator that shares its key with another list operator an `$and`
+// condition of its own. A subquery operator is replaced by a list in place. Next to another list
+// of the key the two would become one list, and an object would only have to match one of them.
+// As separate conditions, an object has to match each of them. The conditions of subqueries are
+// included, because this query replaces the subquery operators in them.
+_UnsafeRestQuery.prototype.separateListConditions = function () {
+  const searched = new Set();
+  const stack = [this.restWhere];
+  while (stack.length > 0) {
+    const where = stack.pop();
+    // Conditions that contain themselves or that are used several times are searched once
+    if (!isObject(where) || Array.isArray(where) || searched.has(where)) {
+      continue;
+    }
+    searched.add(where);
+    const conditions = [];
+    for (const key of Object.keys(where)) {
+      const constraint = where[key];
+      if (key === '$or' || key === '$and' || key === '$nor') {
+        if (Array.isArray(constraint)) {
+          for (const member of constraint) {
+            stack.push(member);
+          }
+        }
+        continue;
+      }
+      if (!isObject(constraint) || Array.isArray(constraint)) {
+        continue;
+      }
+      for (const subquery of [
+        constraint.$inQuery,
+        constraint.$notInQuery,
+        constraint.$select?.query,
+        constraint.$dontSelect?.query,
+      ]) {
+        if (subquery) {
+          stack.push(subquery.where);
+        }
+      }
+      // The first list operator stays, the others move
+      const operators = listOperators.filter(operator => constraint[operator] !== undefined);
+      if (operators.length < 2) {
+        continue;
+      }
+      // The constraint may be part of other conditions as well, so a copy of it is changed
+      const remaining = Object.create(
+        Object.getPrototypeOf(constraint),
+        Object.getOwnPropertyDescriptors(constraint)
+      );
+      for (const operator of operators.slice(1)) {
+        conditions.push({ [key]: { [operator]: constraint[operator] } });
+        delete remaining[operator];
+      }
+      where[key] = remaining;
+    }
+    if (conditions.length === 0) {
+      continue;
+    }
+    if (where.$and !== undefined && (!Array.isArray(where.$and) || where.$and.length === 0)) {
+      throw DatabaseController.logicalOperatorError('$and', where.$and);
+    }
+    where.$and = (where.$and || []).concat(conditions);
+  }
+};
+
+// Makes sure that a subquery operator which is about to be replaced by a list has no list next to
+// it. If it has one, the list conditions of the query are separated, see `separateListConditions`.
+// This is done only then, because it searches all conditions of the query. Returns whether the
+// conditions were changed, in which case the search for the operator has to start again. A list
+// that is next to the operator after that means that the operator is at a place where the
+// conditions of a key are not valid, for example in the value of another operator.
+_UnsafeRestQuery.prototype.separateListOperator = function (constraint, operator) {
+  if (constraint['$in'] === undefined) {
+    return false;
+  }
+  if (this.listConditionsSeparated) {
+    throw new Parse.Error(Parse.Error.INVALID_QUERY, `improper usage of ${operator}`);
+  }
+  this.separateListConditions();
+  this.listConditionsSeparated = true;
+  return true;
+};
+
 function transformInQuery(inQueryObject, className, results) {
   var values = [];
   for (var result of results) {
@@ -622,11 +727,7 @@ function transformInQuery(inQueryObject, className, results) {
     });
   }
   delete inQueryObject['$inQuery'];
-  if (Array.isArray(inQueryObject['$in'])) {
-    inQueryObject['$in'] = inQueryObject['$in'].concat(values);
-  } else {
-    inQueryObject['$in'] = values;
-  }
+  inQueryObject['$in'] = values;
 }
 
 _UnsafeRestQuery.prototype.checkSubqueryDepth = function () {
@@ -644,6 +745,18 @@ _UnsafeRestQuery.prototype.checkSubqueryDepth = function () {
   }
 };
 
+// Rejects a subquery operator of a request without the master key or maintenance key
+// if subqueries are not allowed
+_UnsafeRestQuery.prototype.validateSubqueryOperator = function (operator) {
+  if (
+    this.config.requestComplexity?.allowSubqueries === false &&
+    !this.auth.isMaster &&
+    !this.auth.isMaintenance
+  ) {
+    throw new Parse.Error(Parse.Error.INVALID_QUERY, `${operator} operator is not allowed`);
+  }
+};
+
 // Replaces a $inQuery clause by running the subquery, if there is an
 // $inQuery clause.
 // The $inQuery clause turns into an $in with values that are just
@@ -655,11 +768,15 @@ _UnsafeRestQuery.prototype.replaceInQuery = async function (
   if (!inQueryObject) {
     return;
   }
+  this.validateSubqueryOperator('$inQuery');
 
   // The inQuery value must have precisely two keys - where and className
   var inQueryValue = inQueryObject['$inQuery'];
   if (!inQueryValue.where || !inQueryValue.className) {
     throw new Parse.Error(Parse.Error.INVALID_QUERY, 'improper usage of $inQuery');
+  }
+  if (this.separateListOperator(inQueryObject, '$inQuery')) {
+    return this.replaceInQuery();
   }
 
   const additionalOptions = {
@@ -725,6 +842,7 @@ _UnsafeRestQuery.prototype.replaceNotInQuery = async function (
   if (!notInQueryObject) {
     return;
   }
+  this.validateSubqueryOperator('$notInQuery');
 
   // The notInQuery value must have precisely two keys - where and className
   var notInQueryValue = notInQueryObject['$notInQuery'];
@@ -782,11 +900,7 @@ const transformSelect = (selectObject, key, objects) => {
     values.push(key.split('.').reduce(getDeepestObjectFromKey, result));
   }
   delete selectObject['$select'];
-  if (Array.isArray(selectObject['$in'])) {
-    selectObject['$in'] = selectObject['$in'].concat(values);
-  } else {
-    selectObject['$in'] = values;
-  }
+  selectObject['$in'] = values;
 };
 
 // Replaces a $select clause by running the subquery, if there is a
@@ -801,6 +915,7 @@ _UnsafeRestQuery.prototype.replaceSelect = async function (
   if (!selectObject) {
     return;
   }
+  this.validateSubqueryOperator('$select');
 
   // The select value must have precisely two keys - query and key
   var selectValue = selectObject['$select'];
@@ -813,6 +928,9 @@ _UnsafeRestQuery.prototype.replaceSelect = async function (
     Object.keys(selectValue).length !== 2
   ) {
     throw new Parse.Error(Parse.Error.INVALID_QUERY, 'improper usage of $select');
+  }
+  if (this.separateListOperator(selectObject, '$select')) {
+    return this.replaceSelect();
   }
 
   const additionalOptions = {
@@ -876,6 +994,7 @@ _UnsafeRestQuery.prototype.replaceDontSelect = async function (
   if (!dontSelectObject) {
     return;
   }
+  this.validateSubqueryOperator('$dontSelect');
 
   // The dontSelect value must have precisely two keys - query and key
   var dontSelectValue = dontSelectObject['$dontSelect'];
@@ -1340,6 +1459,14 @@ function includePath(config, auth, response, path, context, restOptions = {}, su
   if (pointers.length == 0) {
     return response;
   }
+  // Reject including the objects for a request without the master key or maintenance key
+  // if includes are not allowed
+  if (config.requestComplexity?.allowInclude === false && !auth.isMaster && !auth.isMaintenance) {
+    throw new Parse.Error(
+      Parse.Error.INVALID_QUERY,
+      'Including the objects of pointer fields is not allowed'
+    );
+  }
   const pointersHash = {};
   for (var pointer of pointers) {
     if (!pointer) {
@@ -1570,6 +1697,7 @@ function* findObjectsWithKey(root, key) {
 }
 
 module.exports = RestQuery;
+module.exports.normalizeWhere = normalizeWhere;
 module.exports.runRedirectQueryTrigger = runRedirectQueryTrigger;
 // For tests
 module.exports._UnsafeRestQuery = _UnsafeRestQuery;

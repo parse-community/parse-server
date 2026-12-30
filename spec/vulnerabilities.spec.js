@@ -17874,14 +17874,6 @@ describe('Vulnerabilities', () => {
 
       for (const [name, body] of Object.entries({
         'in an array operation': { list: { __op: 'Add', objects: [{ ...pointer, [key]: null }] } },
-        'in an array operation that is also a file': {
-          list: {
-            __type: 'File',
-            name: 'file.txt',
-            __op: 'Add',
-            objects: [{ ...pointer, [key]: null }],
-          },
-        },
         'in an object': { box: { inner: { ...pointer, [key]: null } } },
         'at a dot notation key': { 'f.p': { ...pointer, [key]: null } },
         'given as an object': { obj: { ...pointer, __type: 'Object', [key]: null } },
@@ -17905,6 +17897,26 @@ describe('Vulnerabilities', () => {
           expect(longest[0]).toBeLessThan(2);
         });
       }
+
+      it('rejects such a pointer in an array operation that is also a file in time when the class has a beforeSave trigger', async () => {
+        await create({ list: [], box: {}, f: {}, obj: pointer, ptr: pointer });
+        let calls = 0;
+        Parse.Cloud.beforeSave('Item', () => {
+          calls++;
+        });
+        const response = await send('POST', '/classes/Item', {
+          list: {
+            __type: 'File',
+            name: 'file.txt',
+            __op: 'Add',
+            objects: [{ ...pointer, [key]: null }],
+          },
+        });
+        expect(response.status).toBe(400);
+        expect(response.data.code).toBe(Parse.Error.INVALID_NESTED_KEY);
+        expect(response.elapsed).toBeLessThan(2000);
+        expect(calls).toBe(0);
+      });
 
       it('does not set the dot notation key of such a pointer on the object that a beforeSave trigger gets', async () => {
         const fields = [];
@@ -20930,6 +20942,3955 @@ describe('Vulnerabilities', () => {
           expect(response.results.map(result => result.name))
             .withContext(operator)
             .toEqual(expected[operator]);
+        }
+      });
+    });
+  });
+
+  describe('(GHSA-3w8h-vhjc-mhmp) LiveQuery message with a long list of keys or watched fields', () => {
+    const { sleep } = require('../lib/TestUtils');
+    const { ParseLiveQueryServer } = require('../lib/LiveQuery/ParseLiveQueryServer');
+    const strings = (prefix, length) => Array.from({ length }, (_, i) => `${prefix}${i}`);
+    let sockets;
+
+    beforeEach(async () => {
+      sockets = [];
+      await reconfigureServer({
+        liveQuery: { classNames: ['Item'] },
+        startLiveQueryServer: true,
+        verbose: false,
+        silent: true,
+      });
+    });
+
+    afterEach(async () => {
+      for (const socket of sockets) {
+        if (socket.readyState !== ws.CLOSED) {
+          await new Promise(resolve => {
+            socket.once('close', resolve);
+            socket.close();
+          });
+        }
+      }
+    });
+
+    // Opens a WebSocket to the LiveQuery server and collects the messages it receives
+    async function openSocket() {
+      const socket = new ws('ws://localhost:8378/1');
+      sockets.push(socket);
+      const messages = [];
+      socket.on('message', data => messages.push(JSON.parse(data.toString())));
+      await new Promise((resolve, reject) => {
+        socket.on('open', resolve);
+        socket.on('error', reject);
+      });
+      const send = message => socket.send(JSON.stringify(message));
+      const waitForMessage = async predicate => {
+        for (let i = 0; i < 500 && !messages.some(predicate); i++) {
+          await sleep(20);
+        }
+        return messages.find(predicate);
+      };
+      return { messages, send, waitForMessage };
+    }
+
+    async function connect() {
+      const socket = await openSocket();
+      socket.send({ op: 'connect', applicationId: Parse.applicationId });
+      expect(await socket.waitForMessage(message => message.op === 'connected')).toBeDefined();
+      return socket;
+    }
+
+    // Sends the message and returns the first error with the time until it arrived
+    async function sendForError(socket, message) {
+      const start = Date.now();
+      socket.send(message);
+      const error = await socket.waitForMessage(received => received.op === 'error');
+      return { error, elapsed: Date.now() - start };
+    }
+
+    for (const op of ['subscribe', 'update']) {
+      for (const field of ['keys', 'watch']) {
+        it(`answers a ${op} message with a long ${field} list without a connect message in time`, async () => {
+          const socket = await openSocket();
+          const { error, elapsed } = await sendForError(socket, {
+            op,
+            requestId: 1,
+            query: { className: 'Item', where: {}, [field]: strings('k', 50000) },
+          });
+          expect(error.code).toBe(2);
+          expect(elapsed).toBeLessThan(1000);
+        });
+
+        it(`rejects a ${op} message with a repeated item at the end of a long ${field} list in time`, async () => {
+          const socket = await openSocket();
+          const { error, elapsed } = await sendForError(socket, {
+            op,
+            requestId: 1,
+            query: { className: 'Item', where: {}, [field]: [...strings('k', 50000), 'k49999'] },
+          });
+          expect(error).toEqual({
+            op: 'error',
+            error: 'Array items are not unique (indices 49999 and 50000)',
+            code: 1,
+            reconnect: true,
+            requestId: null,
+          });
+          expect(elapsed).toBeLessThan(1000);
+        });
+      }
+    }
+
+    for (const [type, items] of [
+      ['number', Array.from({ length: 40000 }, (_, i) => i)],
+      ['object', Array.from({ length: 20000 }, (_, i) => ({ k: i }))],
+    ]) {
+      it(`rejects a long keys list of ${type} items in time`, async () => {
+        const socket = await openSocket();
+        const { error, elapsed } = await sendForError(socket, {
+          op: 'subscribe',
+          requestId: 1,
+          query: { className: 'Item', where: {}, keys: items },
+        });
+        expect(error).toEqual(
+          jasmine.objectContaining({ code: 1, error: `Invalid type: ${type} (expected string)` })
+        );
+        expect(elapsed).toBeLessThan(1000);
+      });
+    }
+
+    it('names the first item that occurs again in the error of a repeated item', async () => {
+      const socket = await openSocket();
+      const { error } = await sendForError(socket, {
+        op: 'subscribe',
+        requestId: 1,
+        query: { className: 'Item', where: {}, keys: ['a', 'b', 'b', 'a'] },
+      });
+      expect(error).toEqual(
+        jasmine.objectContaining({ code: 1, error: 'Array items are not unique (indices 0 and 3)' })
+      );
+    });
+
+    it('rejects a subscription with a repeated watched field', async () => {
+      const socket = await connect();
+      const { error } = await sendForError(socket, {
+        op: 'subscribe',
+        requestId: 1,
+        query: { className: 'Item', where: {}, watch: ['name', 'name'] },
+      });
+      expect(error).toEqual(
+        jasmine.objectContaining({ code: 1, error: 'Array items are not unique (indices 0 and 1)' })
+      );
+      await sleep(100);
+      expect(socket.messages.some(message => message.op === 'subscribed')).toBe(false);
+    });
+
+    it('rejects a list with more than 1,000,000 items', async () => {
+      const socket = await openSocket();
+      const { error } = await sendForError(socket, {
+        op: 'subscribe',
+        requestId: 1,
+        query: { className: 'Item', where: {}, watch: Array(1000001).fill('a') },
+      });
+      expect(error).toEqual(
+        jasmine.objectContaining({ code: 1, error: 'Array is too long (1000001), maximum 1000000' })
+      );
+    });
+
+    it('accepts a list with 1,000,000 distinct items', async () => {
+      const socket = await openSocket();
+      const { error } = await sendForError(socket, {
+        op: 'subscribe',
+        requestId: 1,
+        query: { className: 'Item', where: {}, keys: strings('k', 1000000) },
+      });
+      expect(error.code).toBe(2);
+    });
+
+    it('delivers events for a subscription with long lists of keys and watched fields', async () => {
+      const socket = await connect();
+      socket.send({
+        op: 'subscribe',
+        requestId: 1,
+        query: {
+          className: 'Item',
+          where: {},
+          keys: [...strings('k', 50000), 'name'],
+          watch: [...strings('w', 50000), 'name'],
+        },
+      });
+      expect(await socket.waitForMessage(message => message.op === 'subscribed')).toBeDefined();
+      const item = await new Parse.Object('Item').save({ name: 'a', other: 1 });
+      const created = await socket.waitForMessage(message => message.op === 'create');
+      expect(created.object.name).toBe('a');
+      expect(created.object.other).toBeUndefined();
+      // Not a watched field, so no event; events of one client arrive in order
+      await item.save({ other: 2 });
+      await item.save({ name: 'b' });
+      const updated = await socket.waitForMessage(message => message.op === 'update');
+      expect(updated.object.name).toBe('b');
+      expect(socket.messages.filter(message => message.op === 'update').length).toBe(1);
+    });
+
+    it('checks a long watch list against objects with many fields in time', () => {
+      const object = attributes => {
+        const parseObject = new Parse.Object('Item');
+        parseObject._finishFetch({ className: 'Item', ...attributes });
+        return parseObject;
+      };
+      const fields = Object.fromEntries(strings('f', 4000).map((name, i) => [name, i]));
+      const client = { getSubscriptionInfo: () => ({ watch: [...strings('w', 4000), 'f3999'] }) };
+      const check = message => {
+        const start = Date.now();
+        const changed = ParseLiveQueryServer.prototype._checkWatchFields.call({}, client, 1, message);
+        return { changed, elapsed: Date.now() - start };
+      };
+      const unchanged = check({
+        currentParseObject: object(fields),
+        originalParseObject: object(fields),
+      });
+      const changed = check({
+        currentParseObject: object({ ...fields, f3999: 'changed' }),
+        originalParseObject: object(fields),
+      });
+      const created = check({ currentParseObject: object(fields) });
+      expect(unchanged.changed).toBe(false);
+      expect(changed.changed).toBe(true);
+      expect(created.changed).toBe(true);
+      expect(unchanged.elapsed + changed.elapsed + created.elapsed).toBeLessThan(1000);
+    });
+  });
+
+  describe('(GHSA-qpq8-9589-f9p9) Array operation with many values', () => {
+    const headers = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+      'Content-Type': 'application/json',
+    };
+    const send = async (method, path, body, extraHeaders) => {
+      const start = Date.now();
+      const response = await request({
+        method,
+        url: `${Parse.serverURL}${path}`,
+        headers: { ...headers, ...extraHeaders },
+        body: JSON.stringify(body),
+      }).catch(e => e);
+      return { status: response.status, data: response.data, elapsed: Date.now() - start };
+    };
+    const create = async (path, body) => {
+      const response = await send('POST', path, body);
+      expect(response.status).toBe(201);
+      return response.data;
+    };
+    const strings = (prefix, count) => Array.from({ length: count }, (_, i) => `${prefix}${i}`);
+    // Operations whose values the SDK compared pairwise
+    const operations = {
+      'an AddUnique of many values': () => ({
+        __op: 'AddUnique',
+        objects: strings('value', 100000),
+      }),
+      'a Remove of many values': () => ({ __op: 'Remove', objects: strings('value', 100000) }),
+      'an AddRelation of many objects': () => ({
+        __op: 'AddRelation',
+        objects: strings('id', 100000),
+      }),
+      'a Batch of many operations': () => ({
+        __op: 'Batch',
+        ops: strings('id', 50000).map(id => ({ __op: 'AddRelation', objects: [id] })),
+      }),
+    };
+    const addUnique = operations['an AddUnique of many values'];
+    const remove = operations['a Remove of many values'];
+    const user = { username: 'user', password: 'password' };
+    const unknownProvider = { unknown: { id: 'id' } };
+    const unsupportedService = {
+      code: Parse.Error.UNSUPPORTED_SERVICE,
+      error: 'This authentication method is unsupported.',
+    };
+
+    it('signs up a user with an AddUnique of many values in time', async () => {
+      const response = await send('POST', '/users', { ...user, tags: addUnique() });
+      expect(response.status).toBe(201);
+      expect(response.elapsed).toBeLessThan(2000);
+    });
+
+    it('signs up a user with an email and a Remove of many values in time', async () => {
+      const response = await send('POST', '/users', {
+        ...user,
+        email: 'user@example.com',
+        tags: remove(),
+      });
+      expect(response.status).toBe(201);
+      expect(response.elapsed).toBeLessThan(2000);
+    });
+
+    it('changes the email of a user with an AddUnique of many values in time', async () => {
+      const { objectId, sessionToken } = await create('/users', user);
+      const response = await send(
+        'PUT',
+        `/users/${objectId}`,
+        { email: 'user@example.com', tags: addUnique() },
+        { 'X-Parse-Session-Token': sessionToken }
+      );
+      expect(response.status).toBe(200);
+      expect(response.elapsed).toBeLessThan(2000);
+    });
+
+    for (const [name, operation] of Object.entries(operations)) {
+      it(`rejects a sign-up with auth data of an unknown provider and ${name} in time`, async () => {
+        const response = await send('POST', '/users', {
+          authData: unknownProvider,
+          tags: operation(),
+        });
+        expect(response.data).toEqual(unsupportedService);
+        expect(response.elapsed).toBeLessThan(2000);
+      });
+    }
+
+    it('rejects a log-in with auth data of an unknown provider and an AddUnique of many values in time', async () => {
+      await create('/users', { ...user, tags: strings('stored', 10000) });
+      const response = await send('POST', '/login', {
+        ...user,
+        authData: unknownProvider,
+        tags: addUnique(),
+      });
+      expect(response.data).toEqual(unsupportedService);
+      expect(response.elapsed).toBeLessThan(2000);
+    });
+
+    it('rejects a log-in with auth data of an unknown provider and a Remove of a value stored many times in time', async () => {
+      await create('/users', { ...user, tags: Array(200000).fill('value') });
+      const response = await send('POST', '/login', {
+        ...user,
+        authData: unknownProvider,
+        tags: { __op: 'Remove', objects: ['value'] },
+      });
+      expect(response.data).toEqual(unsupportedService);
+      expect(response.elapsed).toBeLessThan(2000);
+    });
+
+    for (const [name, operation] of [
+      ['an AddUnique of many values', addUnique],
+      ['a Remove of many values', remove],
+    ]) {
+      for (const [trigger, withTrigger] of [
+        ['beforeSave', 'a beforeSave'],
+        ['afterSave', 'an afterSave'],
+      ]) {
+        it(`updates an object with ${name} on a class with ${withTrigger} trigger in time`, async () => {
+          Parse.Cloud[trigger]('Item', () => {});
+          const { objectId } = await create('/classes/Item', { tags: strings('stored', 10) });
+          const response = await send('PUT', `/classes/Item/${objectId}`, { tags: operation() });
+          expect(response.status).toBe(200);
+          expect(response.elapsed).toBeLessThan(2000);
+        });
+      }
+
+      it(`creates an object with ${name} on a LiveQuery class in time`, async () => {
+        await reconfigureServer({ liveQuery: { classNames: ['Item'] } });
+        const response = await send('POST', '/classes/Item', { tags: operation() });
+        expect(response.status).toBe(201);
+        expect(response.elapsed).toBeLessThan(2000);
+      });
+    }
+  });
+
+  describe('(GHSA-3m65-r3cm-m77q) Role write that is rejected', () => {
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+    };
+    const masterHeaders = { ...headers, 'X-Parse-Master-Key': 'test' };
+    const send = async (method, path, body, requestHeaders = headers) => {
+      try {
+        const response = await request({
+          method,
+          url: `${Parse.serverURL}${path}`,
+          headers: requestHeaders,
+          body,
+          json: true,
+        });
+        return { status: response.status, data: response.data };
+      } catch (error) {
+        return { status: error.status, data: error.data };
+      }
+    };
+    const marker = { stored: true };
+    // Entries in the user and role cache that only a cache clear removes
+    const putMarkers = async () => {
+      const { cacheController } = Config.get(Parse.applicationId);
+      await cacheController.user.put('marker', marker);
+      await cacheController.role.put('marker', marker);
+    };
+    const getMarkers = async () => {
+      const { cacheController } = Config.get(Parse.applicationId);
+      return {
+        user: await cacheController.user.get('marker'),
+        role: await cacheController.role.get('marker'),
+      };
+    };
+    const createRole = async (name, acl) => {
+      const role = new Parse.Role(name, acl);
+      await role.save(null, { useMasterKey: true });
+      return role;
+    };
+    const readOnlyAcl = () => {
+      const acl = new Parse.ACL();
+      acl.setPublicReadAccess(true);
+      return acl;
+    };
+
+    it('does not clear the cache on an update of a role without write access', async () => {
+      const role = await createRole('Readable', readOnlyAcl());
+      await putMarkers();
+      const response = await send('PUT', `/roles/${role.id}`, {});
+      expect(response.status).toBe(404);
+      expect(response.data.code).toBe(Parse.Error.OBJECT_NOT_FOUND);
+      expect(await getMarkers()).toEqual({ user: marker, role: marker });
+    });
+
+    it('does not clear the cache on an update of a role that does not exist', async () => {
+      await putMarkers();
+      const response = await send('PUT', '/roles/doesNotExist', {});
+      expect(response.status).toBe(404);
+      expect(response.data.code).toBe(Parse.Error.OBJECT_NOT_FOUND);
+      expect(await getMarkers()).toEqual({ user: marker, role: marker });
+    });
+
+    it('does not clear the cache or the LiveQuery role cache on an update of a role by a user without write access', async () => {
+      const user = await Parse.User.signUp('user', 'password');
+      const role = await createRole('Readable', readOnlyAcl());
+      await putMarkers();
+      const { liveQueryController } = Config.get(Parse.applicationId);
+      const clearCachedRoles = spyOn(liveQueryController, 'clearCachedRoles').and.callThrough();
+      const response = await send('PUT', `/roles/${role.id}`, {}, {
+        ...headers,
+        'X-Parse-Session-Token': user.getSessionToken(),
+      });
+      expect(response.status).toBe(404);
+      expect(response.data.code).toBe(Parse.Error.OBJECT_NOT_FOUND);
+      expect(await getMarkers()).toEqual({ user: marker, role: marker });
+      expect(clearCachedRoles).not.toHaveBeenCalled();
+    });
+
+    it('does not clear the cache on an update of a role with an unresolved ACL', async () => {
+      const role = await createRole('Readable', readOnlyAcl());
+      await putMarkers();
+      const response = await send('PUT', `/roles/${role.id}`, {
+        ACL: { '*unresolved': { read: true } },
+      });
+      expect(response.data.code).toBe(Parse.Error.INVALID_ACL);
+      expect(await getMarkers()).toEqual({ user: marker, role: marker });
+    });
+
+    it('does not clear the cache on a creation of a role with a name that exists', async () => {
+      // Creates the unique index on the role name
+      await reconfigureServer();
+      await createRole('Readable', readOnlyAcl());
+      await putMarkers();
+      const response = await send('POST', '/roles', {
+        name: 'Readable',
+        ACL: { '*': { read: true } },
+      });
+      expect(response.data.code).toBe(Parse.Error.DUPLICATE_VALUE);
+      expect(await getMarkers()).toEqual({ user: marker, role: marker });
+    });
+
+    it('does not clear the cache on an update of a role that the class-level permissions do not allow', async () => {
+      const role = await createRole('Readable', readOnlyAcl());
+      await send(
+        'PUT',
+        '/schemas/_Role',
+        {
+          classLevelPermissions: {
+            find: { '*': true },
+            get: { '*': true },
+            count: { '*': true },
+            create: {},
+            update: {},
+            delete: {},
+            addField: {},
+            protectedFields: { '*': [] },
+          },
+        },
+        masterHeaders
+      );
+      await putMarkers();
+      const response = await send('PUT', `/roles/${role.id}`, {});
+      expect(response.data.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
+      expect(await getMarkers()).toEqual({ user: marker, role: marker });
+    });
+
+    it('does not clear the cache on updates of roles without write access in a batch request', async () => {
+      const role = await createRole('Readable', readOnlyAcl());
+      await putMarkers();
+      const response = await send('POST', '/batch', {
+        requests: [
+          { method: 'PUT', path: `/1/classes/_Role/${role.id}`, body: {} },
+          { method: 'PUT', path: '/1/roles/doesNotExist', body: {} },
+        ],
+      });
+      expect(response.status).toBe(200);
+      expect(response.data.map(result => result.error?.code)).toEqual([
+        Parse.Error.OBJECT_NOT_FOUND,
+        Parse.Error.OBJECT_NOT_FOUND,
+      ]);
+      expect(await getMarkers()).toEqual({ user: marker, role: marker });
+    });
+
+    it('clears the role cache and the LiveQuery role cache after an update of a role by a user with write access', async () => {
+      const user = await Parse.User.signUp('user', 'password');
+      const acl = readOnlyAcl();
+      acl.setWriteAccess(user, true);
+      const role = await createRole('Writable', acl);
+      await putMarkers();
+      const { liveQueryController } = Config.get(Parse.applicationId);
+      const clearCachedRoles = spyOn(liveQueryController, 'clearCachedRoles').and.callThrough();
+      const response = await send('PUT', `/roles/${role.id}`, {}, {
+        ...headers,
+        'X-Parse-Session-Token': user.getSessionToken(),
+      });
+      expect(response.status).toBe(200);
+      expect((await getMarkers()).role).toBeNull();
+      expect(clearCachedRoles).toHaveBeenCalledTimes(1);
+      expect(clearCachedRoles.calls.mostRecent().args[0].id).toBe(user.id);
+    });
+
+    it('clears the role cache after a creation of a role', async () => {
+      await putMarkers();
+      const response = await send(
+        'POST',
+        '/roles',
+        { name: 'Created', ACL: { '*': { read: true } } },
+        masterHeaders
+      );
+      expect(response.status).toBe(201);
+      expect((await getMarkers()).role).toBeNull();
+    });
+
+    it('applies a removal of a user from a role to the next request of the user', async () => {
+      const user = await Parse.User.signUp('member', 'password');
+      const role = new Parse.Role('Reader', new Parse.ACL());
+      role.getUsers().add(user);
+      await role.save(null, { useMasterKey: true });
+      const acl = new Parse.ACL();
+      acl.setRoleReadAccess('Reader', true);
+      const object = new Parse.Object('Secret');
+      object.setACL(acl);
+      await object.save(null, { useMasterKey: true });
+      const sessionHeaders = { ...headers, 'X-Parse-Session-Token': user.getSessionToken() };
+      const before = await send('GET', `/classes/Secret/${object.id}`, undefined, sessionHeaders);
+      expect(before.status).toBe(200);
+      const removal = await send(
+        'PUT',
+        `/roles/${role.id}`,
+        {
+          users: {
+            __op: 'RemoveRelation',
+            objects: [{ __type: 'Pointer', className: '_User', objectId: user.id }],
+          },
+        },
+        masterHeaders
+      );
+      expect(removal.status).toBe(200);
+      const after = await send('GET', `/classes/Secret/${object.id}`, undefined, sessionHeaders);
+      expect(after.status).toBe(404);
+      expect(after.data.code).toBe(Parse.Error.OBJECT_NOT_FOUND);
+    });
+  });
+
+  describe('(GHSA-x3vp-846m-qmf3) Include and subquery of a class whose beforeFind trigger returns objects', () => {
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+    };
+    const masterKey = { 'X-Parse-Master-Key': 'test' };
+    const includeNotAllowed = {
+      code: Parse.Error.INVALID_QUERY,
+      error: 'Including the objects of pointer fields is not allowed',
+    };
+    let holder;
+
+    const find = (params, extraHeaders = {}) =>
+      request({
+        url: 'http://localhost:8378/1/classes/Holder',
+        headers: { ...headers, ...extraHeaders },
+        qs: params,
+      }).then(
+        response => response.data,
+        error => error.data
+      );
+    const graphQL = query =>
+      fetch('http://localhost:8378/graphql', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Parse-Application-Id': 'test',
+          'X-Parse-Javascript-Key': 'test',
+        },
+        body: JSON.stringify({ query }),
+      }).then(response => response.json());
+    // Subqueries on the class whose trigger returns objects
+    const subqueries = () => {
+      const relatedTo = {
+        $relatedTo: {
+          object: { __type: 'Pointer', className: 'Holder', objectId: holder.id },
+          key: 'vaults',
+        },
+      };
+      const secret = { code: { $regex: '^SEC' } };
+      return {
+        $inQuery: { vault: { $inQuery: { className: 'Vault', where: secret } } },
+        $notInQuery: { vault: { $notInQuery: { className: 'Vault', where: secret } } },
+        $select: {
+          name: { $select: { query: { className: 'Vault', where: secret }, key: 'name' } },
+        },
+        $dontSelect: {
+          name: { $dontSelect: { query: { className: 'Vault', where: secret }, key: 'name' } },
+        },
+        '$inQuery redirected to the class': {
+          vault: {
+            $inQuery: { className: 'Holder', where: relatedTo, redirectClassNameForKey: 'vaults' },
+          },
+        },
+      };
+    };
+
+    beforeEach(async () => {
+      await reconfigureServer({
+        mountGraphQL: true,
+        requestComplexity: { allowInclude: false, allowSubqueries: false },
+      });
+      const visible = new Parse.Object('Vault', { name: 'visible', code: 'PUB-111' });
+      const hidden = new Parse.Object('Vault', { name: 'hidden', code: 'SECRET-777' });
+      await Parse.Object.saveAll([visible, hidden]);
+      holder = new Parse.Object('Holder', { name: 'hidden', vault: hidden });
+      holder.relation('vaults').add([visible, hidden]);
+      await holder.save();
+      // The trigger returns only the visible object
+      Parse.Cloud.beforeFind('Vault', () => [visible]);
+    });
+
+    it('rejects an include of the class without the master key when includes are not allowed', async () => {
+      const options = {
+        include: { include: 'vault' },
+        'include=*': { include: '*' },
+        keys: { keys: 'vault.code' },
+        excludeKeys: { excludeKeys: 'vault.name' },
+      };
+      for (const [context, params] of Object.entries(options)) {
+        expect(await find(params))
+          .withContext(context)
+          .toEqual(includeNotAllowed);
+      }
+    });
+
+    it('rejects a subquery on the class without the master key when subqueries are not allowed', async () => {
+      for (const [context, where] of Object.entries(subqueries())) {
+        expect(await find({ where: JSON.stringify(where) }))
+          .withContext(context)
+          .toEqual({
+            code: Parse.Error.INVALID_QUERY,
+            error: `${context.split(' ')[0]} operator is not allowed`,
+          });
+      }
+    });
+
+    it('rejects an include and a subquery of the class through the GraphQL API without the master key', async () => {
+      const include = await graphQL('{ holders { edges { node { vault { code } } } } }');
+      expect(include.errors?.[0]?.extensions?.code).toBe(Parse.Error.INVALID_QUERY);
+      expect(include.errors?.[0]?.message).toBe(includeNotAllowed.error);
+      const subquery = await graphQL(
+        '{ holders(where: { vault: { have: { code: { equalTo: "SECRET-777" } } } }) { edges { node { name } } } }'
+      );
+      expect(subquery.errors?.[0]?.extensions?.code).toBe(Parse.Error.INVALID_QUERY);
+      expect(subquery.errors?.[0]?.message).toBe('$inQuery operator is not allowed');
+    });
+
+    it('allows a GraphQL query that selects no field of a pointer field when includes are not allowed', async () => {
+      const response = await graphQL('{ holders { edges { node { name } } } }');
+      expect(response.errors).toBeUndefined();
+      expect(response.data.holders.edges.map(edge => edge.node.name)).toEqual(['hidden']);
+    });
+
+    it('allows an include and a subquery with the master key when they are not allowed for clients', async () => {
+      const included = await find({ include: 'vault' }, masterKey);
+      expect(included.results.map(result => result.vault.name)).toEqual(['hidden']);
+      for (const [context, where] of Object.entries(subqueries())) {
+        const response = await find({ where: JSON.stringify(where) }, masterKey);
+        expect(response.results).withContext(context).toBeInstanceOf(Array);
+      }
+    });
+  });
+
+  describe('(GHSA-wf5f-gj9p-3m4h) Relation query of an object whose class has a beforeFind trigger', () => {
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+    };
+    const notAllowed = {
+      code: Parse.Error.INVALID_QUERY,
+      error: '$relatedTo operator is not allowed',
+    };
+    let member;
+    let team;
+
+    const find = (className, where, extraHeaders = {}) =>
+      request({
+        url: `http://localhost:8378/1/classes/${className}`,
+        headers: { ...headers, ...extraHeaders },
+        qs: { where: JSON.stringify(where) },
+      }).then(
+        response => response.data,
+        error => error.data
+      );
+    const relatedTo = () => ({
+      $relatedTo: {
+        object: { __type: 'Pointer', className: 'Team', objectId: team.id },
+        key: 'members',
+      },
+    });
+
+    beforeEach(async () => {
+      await reconfigureServer({ requestComplexity: { allowRelatedTo: false } });
+      member = new Parse.Object('Member', { name: 'member' });
+      const other = new Parse.Object('Member', { name: 'other' });
+      await Parse.Object.saveAll([member, other]);
+      team = new Parse.Object('Team', { name: 'team' });
+      team.relation('members').add(member);
+      await team.save();
+      await new Parse.Object('Badge', { name: 'badge', member }).save();
+      // Clients cannot read the object that has the relation
+      Parse.Cloud.beforeFind('Team', () => {}, { requireMaster: true });
+    });
+
+    it('rejects a relation query without the master key when relation queries are not allowed', async () => {
+      expect((await find('Team', {})).code).toBe(Parse.Error.VALIDATION_ERROR);
+      const wheres = {
+        relation: relatedTo(),
+        'relation and object ID': { ...relatedTo(), objectId: member.id },
+        $or: { $or: [relatedTo(), { name: 'none' }] },
+        $and: { $and: [relatedTo()] },
+        $nor: { $nor: [relatedTo()] },
+      };
+      for (const [context, where] of Object.entries(wheres)) {
+        expect(await find('Member', where))
+          .withContext(context)
+          .toEqual(notAllowed);
+      }
+    });
+
+    it('rejects a relation query in a subquery without the master key when relation queries are not allowed', async () => {
+      const query = { className: 'Member', where: relatedTo() };
+      const wheres = {
+        $inQuery: { member: { $inQuery: query } },
+        $notInQuery: { member: { $notInQuery: query } },
+        $select: { name: { $select: { query, key: 'name' } } },
+        $dontSelect: { name: { $dontSelect: { query, key: 'name' } } },
+      };
+      for (const [context, where] of Object.entries(wheres)) {
+        expect(await find('Badge', where))
+          .withContext(context)
+          .toEqual(notAllowed);
+      }
+    });
+
+    it('rejects a relation query of the SDK without the master key when relation queries are not allowed', async () => {
+      const query = team.relation('members').query();
+      expect(query.className).toBe('Member');
+      await expectAsync(query.find()).toBeRejectedWith(
+        new Parse.Error(notAllowed.code, notAllowed.error)
+      );
+    });
+
+    it('allows a relation query with the master key and the maintenance key when relation queries are not allowed for clients', async () => {
+      for (const key of [
+        { 'X-Parse-Master-Key': 'test' },
+        { 'X-Parse-Maintenance-Key': 'testing' },
+      ]) {
+        const response = await find('Member', relatedTo(), key);
+        expect(response.results.map(result => result.name))
+          .withContext(Object.keys(key)[0])
+          .toEqual(['member']);
+      }
+    });
+  });
+
+  describe('(GHSA-94mf-rrch-cwmc) Query with a "__proto__" key on a class with pointer permissions', () => {
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+    };
+    const invalidKeyName = {
+      code: Parse.Error.INVALID_KEY_NAME,
+      error: 'Invalid key name: __proto__',
+    };
+    // Permissions that limit a query to the objects that point to the user
+    const permissions = {
+      ReadUserFields: { find: {}, count: {}, readUserFields: ['owner'] },
+      PointerFields: { find: { pointerFields: ['owner'] }, count: { pointerFields: ['owner'] } },
+      TwoFields: { find: {}, count: {}, readUserFields: ['owner', 'editor'] },
+      ArrayField: { find: {}, count: {}, readUserFields: ['members'] },
+    };
+    // The computed key is an own key as in parsed JSON; a literal key would set the prototype
+    const proto = constraints => ({ ['__proto__']: constraints });
+    let other;
+    let user;
+
+    const send = (options, keys = { 'X-Parse-Session-Token': user.getSessionToken() }) =>
+      request({ ...options, headers: { ...headers, ...keys } }).then(
+        response => response.data,
+        error => error.data
+      );
+    const find = (className, where, { keys, ...options } = {}) =>
+      send(
+        {
+          url: `${Parse.serverURL}/classes/${className}`,
+          qs: { where: JSON.stringify(where), ...options },
+        },
+        keys
+      );
+    const count = (className, where) => find(className, where, { count: 1, limit: 0 });
+
+    beforeEach(async () => {
+      // The default denylist already rejects the key before the query is processed
+      await reconfigureServer({ requestKeywordDenylist: [] });
+      other = await Parse.User.signUp('other', 'password');
+      user = await Parse.User.signUp('user', 'password');
+      for (const [className, permission] of Object.entries(permissions)) {
+        const schema = new Parse.Schema(className)
+          .addPointer('owner', '_User')
+          .addPointer('editor', '_User')
+          .addArray('members')
+          .addString('name')
+          .addString('secret');
+        schema.setCLP({ ...permission, protectedFields: { '*': ['secret'] } });
+        await schema.save();
+        const objects = [other, user].map(owner => {
+          const name = owner.getUsername();
+          const pointer = owner.toPointer();
+          return new Parse.Object(className, {
+            owner: pointer,
+            editor: pointer,
+            members: [pointer],
+            name,
+            secret: name,
+          });
+        });
+        await Parse.Object.saveAll(objects, { useMasterKey: true });
+      }
+    });
+
+    it('rejects the key in a find and a count query', async () => {
+      const wheres = {
+        'stored pointer field': proto({ _p_owner: { $exists: true } }),
+        'pointer field': proto({ owner: other.toPointer() }),
+        'protected field': proto({ secret: { $regex: '^user' } }),
+        $where: proto({ $where: 'return true;' }),
+        $or: proto({ $or: [{ name: 'other' }, { secret: 'user' }] }),
+        'next to another key': { name: 'user', ...proto({ secret: 'user' }) },
+        nested: proto(proto({ secret: 'user' })),
+      };
+      for (const className of Object.keys(permissions)) {
+        for (const [context, where] of Object.entries(wheres)) {
+          expect(await find(className, where))
+            .withContext(`find ${className}, ${context}`)
+            .toEqual(invalidKeyName);
+          expect(await count(className, where))
+            .withContext(`count ${className}, ${context}`)
+            .toEqual(invalidKeyName);
+        }
+      }
+    });
+
+    it('rejects the key in a query that is sent in a POST request or a batch request', async () => {
+      const where = proto({ _p_owner: { $exists: true } });
+      const post = await send({
+        method: 'POST',
+        url: `${Parse.serverURL}/classes/ReadUserFields`,
+        body: JSON.stringify({ _method: 'GET', where }),
+      });
+      expect(post).toEqual(invalidKeyName);
+      const batch = await send({
+        method: 'POST',
+        url: `${Parse.serverURL}/batch`,
+        body: JSON.stringify({
+          requests: [{ method: 'GET', path: '/1/classes/ReadUserFields', body: { where } }],
+        }),
+      });
+      expect(batch).toEqual([{ error: invalidKeyName }]);
+    });
+
+    it('rejects the key in a subquery', async () => {
+      const documents = await new Parse.Query('ReadUserFields').find({ useMasterKey: true });
+      await Parse.Object.saveAll(
+        documents.map(document => new Parse.Object('Note', { name: document.get('name'), document }))
+      );
+      const query = { className: 'ReadUserFields', where: proto({ _p_owner: { $exists: true } }) };
+      const wheres = {
+        $inQuery: { document: { $inQuery: query } },
+        $notInQuery: { document: { $notInQuery: query } },
+        $select: { name: { $select: { query, key: 'name' } } },
+        $dontSelect: { name: { $dontSelect: { query, key: 'name' } } },
+      };
+      for (const [context, where] of Object.entries(wheres)) {
+        expect(await find('Note', where))
+          .withContext(context)
+          .toEqual(invalidKeyName);
+      }
+    });
+
+    it('rejects the key in a query for users', async () => {
+      const schema = await new Parse.Schema('_User').get();
+      await new Parse.Schema('_User')
+        .addPointer('manager', '_User')
+        .setCLP({
+          ...schema.classLevelPermissions,
+          find: { pointerFields: ['manager'] },
+          protectedFields: { '*': ['email'] },
+        })
+        .update();
+      const acl = new Parse.ACL();
+      acl.setPublicReadAccess(true);
+      await other.save(
+        { manager: user.toPointer(), email: 'other@example.com', ACL: acl },
+        { useMasterKey: true }
+      );
+      const response = await find('_User', {});
+      expect(response.results.map(result => [result.username, result.email])).toEqual([
+        ['other', undefined],
+      ]);
+      const where = proto({ objectId: user.id, _id: { $exists: true } });
+      expect(await find('_User', where)).toEqual(invalidKeyName);
+    });
+
+    it('rejects a regular expression in the key when regular expressions are not allowed', async () => {
+      await reconfigureServer({
+        requestComplexity: { allowRegex: false },
+        requestKeywordDenylist: [],
+      });
+      const notAllowed = {
+        code: Parse.Error.INVALID_QUERY,
+        error: '$regex operator is not allowed',
+      };
+      const constraint = { name: { $regex: '^user' } };
+      expect(await find('ReadUserFields', constraint)).toEqual(notAllowed);
+      expect(await find('ReadUserFields', proto(constraint))).toEqual(notAllowed);
+    });
+
+    it('rejects the key with the master key and the maintenance key', async () => {
+      const where = proto({ _p_owner: { $exists: true } });
+      for (const keys of [
+        { 'X-Parse-Master-Key': 'test' },
+        { 'X-Parse-Maintenance-Key': 'testing' },
+      ]) {
+        expect(await find('ReadUserFields', where, { keys }))
+          .withContext(Object.keys(keys)[0])
+          .toEqual(invalidKeyName);
+      }
+    });
+
+    it('rejects the key with the default `requestKeywordDenylist`', async () => {
+      await reconfigureServer();
+      for (const className of Object.keys(permissions)) {
+        expect(await find(className, proto({ _p_owner: { $exists: true } })))
+          .withContext(className)
+          .toEqual({
+            code: Parse.Error.INVALID_KEY_NAME,
+            error: 'Prohibited keyword in request data: {"key":"__proto__"}.',
+          });
+      }
+    });
+
+    it('returns only the objects that point to the user for a query without the key', async () => {
+      for (const className of Object.keys(permissions)) {
+        for (const [name, names] of [
+          [undefined, ['user']],
+          ['user', ['user']],
+          ['other', []],
+        ]) {
+          const context = `${className}, ${name}`;
+          const { results } = await find(className, { name });
+          expect(results.map(result => result.name))
+            .withContext(context)
+            .toEqual(names);
+          expect(results.some(result => 'secret' in result))
+            .withContext(context)
+            .toBeFalse();
+          expect((await count(className, { name })).count)
+            .withContext(context)
+            .toBe(names.length);
+        }
+        expect((await find(className, {}, { keys: {} })).results)
+          .withContext(`${className}, without a session`)
+          .toEqual([]);
+      }
+    });
+  });
+
+  describe('(GHSA-xhxg-xrq9-866m) Array operation in a write and in its response for a caller without read access', () => {
+    const headers = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+      'Content-Type': 'application/json',
+    };
+    // A body that is text is sent as it is, so that a value such as -0 arrives as written
+    const send = async (method, path, body, extraHeaders) => {
+      const start = Date.now();
+      const response = await request({
+        method,
+        url: `${Parse.serverURL}${path}`,
+        headers: { ...headers, ...extraHeaders },
+        body: typeof body === 'string' ? body : JSON.stringify(body),
+      }).catch(e => e);
+      return { status: response.status, data: response.data, elapsed: Date.now() - start };
+    };
+    const create = async (path, body) => {
+      const response = await send('POST', path, body);
+      expect(response.status).toBe(201);
+      return response.data;
+    };
+    // The object as it is stored
+    const stored = async objectId =>
+      (await send('GET', `/classes/Item/${objectId}`, undefined, { 'X-Parse-Master-Key': 'test' }))
+        .data;
+    // An ACL without read access, which the request sets on the object that it writes
+    const ACL = { '*': { write: true } };
+    const addUnique = objects => ({ __op: 'AddUnique', objects });
+    const many = {
+      strings: () => Array.from({ length: 100000 }, (_, i) => `value${i}`),
+      objects: () => Array.from({ length: 20000 }, (_, i) => ({ index: i })),
+    };
+
+    for (const kind of ['strings', 'objects']) {
+      it(`updates an object with an AddUnique of many ${kind} on a dot notation key in time`, async () => {
+        const objects = many[kind]();
+        const { objectId } = await create('/classes/Item', {});
+        const response = await send('PUT', `/classes/Item/${objectId}`, {
+          'field.items': addUnique(objects),
+          ACL,
+        });
+        expect(response.status).toBe(200);
+        expect(response.data.field.items.length).toBe(objects.length);
+        expect(response.elapsed).toBeLessThan(2000);
+      });
+    }
+
+    it('creates an object with an AddUnique of many strings on a dot notation key in time', async () => {
+      const objects = many.strings();
+      const response = await send('POST', '/classes/Item', {
+        'field.items': addUnique(objects),
+        ACL,
+      });
+      expect(response.status).toBe(201);
+      expect(response.data.field.items.length).toBe(objects.length);
+      expect(response.elapsed).toBeLessThan(2000);
+    });
+
+    it('creates an object with an AddUnique of many strings on a pointer permission field in time', async () => {
+      const schema = new Parse.Schema('SharedItem');
+      schema.addArray('readers');
+      schema.setCLP({
+        find: {},
+        get: {},
+        count: {},
+        create: { '*': true },
+        update: {},
+        delete: {},
+        addField: {},
+        readUserFields: ['readers'],
+      });
+      await schema.save();
+      const { sessionToken } = await create('/users', { username: 'user', password: 'password' });
+      const response = await send(
+        'POST',
+        '/classes/SharedItem',
+        { readers: addUnique(many.strings()) },
+        { 'X-Parse-Session-Token': sessionToken }
+      );
+      expect(response.status).toBe(201);
+      expect(response.data).toEqual({
+        objectId: jasmine.any(String),
+        createdAt: jasmine.any(String),
+      });
+      expect(response.elapsed).toBeLessThan(2000);
+    });
+
+    // PostgreSQL stores the operation of a dot notation key as it is written, also if its objects
+    // are not an array
+    it_only_db('postgres')(
+      'updates an object with an AddUnique of a value that is not an array on a dot notation key in time',
+      async () => {
+        const { objectId } = await create('/classes/Item', {});
+        let elapsed = 0;
+        for (const objects of [{ length: 1000000000 }, 'value']) {
+          const response = await send('PUT', `/classes/Item/${objectId}`, {
+            'field.items': addUnique(objects),
+            ACL,
+          });
+          const context = JSON.stringify(objects);
+          expect(response.status).withContext(context).toBe(200);
+          expect(response.data)
+            .withContext(context)
+            .toEqual({ updatedAt: jasmine.any(String), field: { items: objects } });
+          elapsed += response.elapsed;
+        }
+        expect(elapsed).toBeLessThan(2000);
+      }
+    );
+
+    // Writes an array and the keys below it by a caller who cannot read the object; PostgreSQL
+    // accepts such keys in an update, MongoDB in a create
+    const writeBelowArray = async keys => {
+      const body = { 'field.items': addUnique([1]), ...keys, ACL };
+      if (process.env.PARSE_SERVER_TEST_DB === 'postgres') {
+        const { objectId } = await create('/classes/Item', {});
+        return send('PUT', `/classes/Item/${objectId}`, body);
+      }
+      return send('POST', '/classes/Item', body);
+    };
+
+    for (const [name, [keys, items]] of Object.entries({
+      'sets the length': [{ 'field.items.length': 200000000 }, { length: 200000000 }],
+      'sets an element at a large index': [{ 'field.items.200000000': 2 }, { 200000000: 2 }],
+    })) {
+      it(`returns a response in time for a dot notation key that ${name} of an array of the request`, async () => {
+        const response = await writeBelowArray(keys);
+        expect(response.data.field).toEqual({ items });
+        expect(response.elapsed).toBeLessThan(2000);
+      });
+    }
+
+    for (const [name, [keys, items]] of Object.entries({
+      'sets a negative length': [{ 'field.items.length': -1 }, { length: -1 }],
+      'sets a key below the length': [{ 'field.items.length.key': 1 }, { length: { key: 1 } }],
+    })) {
+      it(`returns a response for a dot notation key that ${name} of an array of the request`, async () => {
+        const response = await writeBelowArray(keys);
+        expect(response.data.field).toEqual({ items });
+      });
+    }
+
+    it_only_db('mongo')(
+      'creates an object with a dot notation key that sets the length of an array value of the request in time',
+      async () => {
+        // The response is built from the request only if it has a field, which the Increment gives it
+        const response = await send('POST', '/classes/Item', {
+          count: { __op: 'Increment', amount: 1 },
+          'field.items': [1],
+          'field.items.length': 200000000,
+          ACL,
+        });
+        expect(response.data).toEqual({
+          objectId: jasmine.any(String),
+          createdAt: jasmine.any(String),
+          field: { items: { length: 200000000 } },
+        });
+        expect(response.elapsed).toBeLessThan(2000);
+      }
+    );
+
+    for (const trigger of ['no trigger', 'beforeSave', 'afterSave']) {
+      it(`stores each value of an AddUnique once in a create and in an update with ${trigger}`, async () => {
+        if (trigger !== 'no trigger') {
+          Parse.Cloud[trigger]('Item', () => {});
+        }
+        const tags = addUnique(['x', 'x', 'y']);
+        const created = await create('/classes/Item', { tags });
+        const { objectId } = await create('/classes/Item', {});
+        const updated = await send('PUT', `/classes/Item/${objectId}`, { tags });
+        expect(created.tags).toEqual(['x', 'y']);
+        expect((await stored(created.objectId)).tags).toEqual(['x', 'y']);
+        // The order of the values after an update is the order of the database
+        expect(updated.data.tags).toEqual(jasmine.arrayWithExactContents(['x', 'y']));
+        expect((await stored(objectId)).tags).toEqual(jasmine.arrayWithExactContents(['x', 'y']));
+      });
+    }
+
+    it('stores each value once that a beforeSave trigger adds with an AddUnique', async () => {
+      Parse.Cloud.beforeSave('Item', ({ object }) => {
+        object.addAllUnique('tags', [{ a: 1, b: 2 }, { a: 1, b: 2 }, { b: 2, a: 1 }]);
+      });
+      const { objectId } = await create('/classes/Item', {});
+      expect((await stored(objectId)).tags).toEqual([{ a: 1, b: 2 }]);
+    });
+
+    it('stores each value once in an update with an AddUnique of objects with their keys in another order', async () => {
+      const { objectId } = await create('/classes/Item', {});
+      const response = await send(
+        'PUT',
+        `/classes/Item/${objectId}`,
+        '{"tags":{"__op":"AddUnique","objects":[{"a":1,"b":2},{"b":2,"a":1}]}}'
+      );
+      expect(response.status).toBe(200);
+      expect(response.data.tags).toEqual([{ a: 1, b: 2 }]);
+      expect((await stored(objectId)).tags).toEqual([{ a: 1, b: 2 }]);
+    });
+
+    it('returns each value once for an AddUnique of objects with their keys in another order on a dot notation key', async () => {
+      const { objectId } = await create('/classes/Item', {});
+      const response = await send(
+        'PUT',
+        `/classes/Item/${objectId}`,
+        '{"field.items":{"__op":"AddUnique","objects":[{"a":1,"b":2},{"b":2,"a":1}]},"ACL":{"*":{"write":true}}}'
+      );
+      expect(response.status).toBe(200);
+      expect(response.data.field.items).toEqual([{ a: 1, b: 2 }]);
+    });
+
+    it('returns each value once for an AddUnique of objects that differ in the sign of a zero on a dot notation key', async () => {
+      const { objectId } = await create('/classes/Item', {});
+      const response = await send(
+        'PUT',
+        `/classes/Item/${objectId}`,
+        '{"field.items":{"__op":"AddUnique","objects":[{"n":0},{"n":-0},{"n":-0}]},"ACL":{"*":{"write":true}}}'
+      );
+      expect(response.status).toBe(200);
+      expect(response.data.field.items).toEqual([{ n: 0 }]);
+    });
+
+    it('updates an object with an AddUnique of many arrays that differ in the signs of their zeros on a dot notation key in time', async () => {
+      // Every sign pattern of 14 zeros
+      const count = 2 ** 14;
+      const objects = Array.from(
+        { length: count },
+        (_, i) => `[${Array.from({ length: 14 }, (_, bit) => ((i >> bit) & 1 ? '-0' : '0'))}]`
+      );
+      const { objectId } = await create('/classes/Item', {});
+      const response = await send(
+        'PUT',
+        `/classes/Item/${objectId}`,
+        `{"field.items":{"__op":"AddUnique","objects":[${objects}]},"ACL":{"*":{"write":true}}}`
+      );
+      expect(response.status).toBe(200);
+      expect(response.data.field.items.length).toBe(1);
+      expect(response.elapsed).toBeLessThan(2000);
+    });
+
+    it('updates an object with an AddUnique of many arrays that differ in numbers that are not finite on a dot notation key in time', async () => {
+      // Every pattern of null and a number that is not finite in 14 places
+      const count = 2 ** 14;
+      const objects = Array.from(
+        { length: count },
+        (_, i) => `[${Array.from({ length: 14 }, (_, bit) => ((i >> bit) & 1 ? '1e999' : 'null'))}]`
+      );
+      const { objectId } = await create('/classes/Item', {});
+      const response = await send(
+        'PUT',
+        `/classes/Item/${objectId}`,
+        `{"field.items":{"__op":"AddUnique","objects":[${objects}]},"ACL":{"*":{"write":true}}}`
+      );
+      expect(response.status).toBe(200);
+      expect(response.data.field.items.length).toBe(count);
+      expect(response.elapsed).toBeLessThan(2000);
+    });
+
+    // Server code can pass values that have no JSON text, which cannot be compared
+    it('writes an AddUnique of values without a JSON text as it writes an array of them', async () => {
+      const auth = require('../lib/Auth');
+      const rest = require('../lib/rest');
+      const config = Config.get('test');
+      const objects = () => [{ a: 1n }, { a: 1n }];
+      // The number of values that are stored, or the error of the write
+      const write = tags =>
+        rest.create(config, auth.master(config), 'Item', { tags }).then(
+          async ({ response }) => (await stored(response.objectId)).tags.length,
+          error => error.message
+        );
+      expect(await write(addUnique(objects()))).toBe(await write(objects()));
+    });
+
+    it('rejects a create with an AddUnique of a value that is not an array', async () => {
+      const response = await send('POST', '/classes/Item', { tags: addUnique('value') });
+      expect(response.status).toBe(400);
+      expect(response.data).toEqual({
+        code: Parse.Error.INVALID_JSON,
+        error: 'objects to add must be an array',
+      });
+    });
+
+    // The values of an AddUnique as JSON text, and the values that a create stores for them
+    const long = 'x'.repeat(2000);
+    const repeated = {
+      'strings in a mixed order': ['"b","a","b","c","a"', ['b', 'a', 'c']],
+      'equal numbers': ['1,1.0,1e0', [1]],
+      'zero and negative zero': ['0,-0', [0]],
+      'null values': ['null,null', [null]],
+      'a value and the string of its text': [
+        '1,"1",true,"true",null,"null"',
+        [1, '1', true, 'true', null, 'null'],
+      ],
+      'a number and the repeated string of its text': ['1,"1","1"', [1, '1']],
+      'equal objects': ['{"a":1,"b":2},{"a":1,"b":2}', [{ a: 1, b: 2 }]],
+      'objects with their keys in another order': ['{"a":1,"b":2},{"b":2,"a":1}', [{ a: 1, b: 2 }]],
+      'nested objects with their keys in another order': [
+        '{"a":{"b":1,"c":[{"d":2,"e":3}]}},{"a":{"c":[{"e":3,"d":2}],"b":1}}',
+        [{ a: { b: 1, c: [{ d: 2, e: 3 }] } }],
+      ],
+      'pointers with their keys in another order': [
+        '{"__type":"Pointer","className":"Other","objectId":"id"},' +
+          '{"objectId":"id","className":"Other","__type":"Pointer"}',
+        [{ __type: 'Pointer', className: 'Other', objectId: 'id' }],
+      ],
+      'objects that differ in a value': [
+        '{"a":1,"b":2},{"b":3,"a":1}',
+        [
+          { a: 1, b: 2 },
+          { a: 1, b: 3 },
+        ],
+      ],
+      'equal arrays': ['[1,2],[1,2]', [[1, 2]]],
+      'arrays of objects with their keys in another order': [
+        '[{"a":1,"b":2}],[{"b":2,"a":1}]',
+        [[{ a: 1, b: 2 }]],
+      ],
+      'arrays with their elements in another order': [
+        '[1,2],[2,1]',
+        [
+          [1, 2],
+          [2, 1],
+        ],
+      ],
+      'equal objects with a null value': ['{"a":null},{"a":null}', [{ a: null }]],
+      // A number that is not finite is read back as null
+      'null and a number that is not finite': ['null,1e999', [null, null]],
+      'objects that differ in a number that is not finite': [
+        '{"a":null},{"a":1e999}',
+        [{ a: null }, { a: null }],
+      ],
+      'arrays that differ in a number that is not finite': ['[null],[1e999]', [[null], [null]]],
+      'objects that differ in the sign of a number that is not finite': [
+        '{"a":1e999},{"a":-1e999}',
+        [{ a: null }, { a: null }],
+      ],
+      // A zero and a negative zero are one value
+      'objects that differ in the sign of a zero': ['{"n":0},{"n":-0},{"n":-0}', [{ n: 0 }]],
+      'arrays that differ in the sign of a zero': ['[0],[-0],[-0]', [[0]]],
+      'arrays that differ in the place of a negative zero': [
+        '[0,-0],[-0,0],[0,-0],[-0,0]',
+        [[0, 0]],
+      ],
+      'arrays of objects that differ in the sign of a zero': [
+        '[{"n":0}],[{"n":-0}]',
+        [[{ n: 0 }]],
+      ],
+      'nested objects that differ in the sign of a zero and in the order of their keys': [
+        '{"a":{"b":0,"c":[1,-0]}},{"a":{"c":[1,0],"b":-0}},{"a":{"b":0,"c":[1,0]}}',
+        [{ a: { b: 0, c: [1, 0] } }],
+      ],
+      'objects that differ in the sign of a zero and in another value': [
+        '{"a":0,"b":1},{"a":-0,"b":2},{"a":-0,"b":1}',
+        [
+          { a: 0, b: 1 },
+          { a: 0, b: 2 },
+        ],
+      ],
+      'objects in a mixed order': [
+        '{"n":0},{"n":1},{"n":2},{"n":0},{"n":1},{"n":2}',
+        [{ n: 0 }, { n: 1 }, { n: 2 }],
+      ],
+      'equal long strings': [`"${long}a","${long}a"`, [`${long}a`]],
+      'long strings that differ in their last character': [
+        `"${long}a","${long}b"`,
+        [`${long}a`, `${long}b`],
+      ],
+    };
+    for (const [name, [objects, expected]] of Object.entries(repeated)) {
+      it(`stores each value once in a create with an AddUnique of ${name}`, async () => {
+        const { objectId } = await create(
+          '/classes/Item',
+          `{"tags":{"__op":"AddUnique","objects":[${objects}]}}`
+        );
+        expect((await stored(objectId)).tags).toEqual(expected);
+      });
+    }
+
+    // PostgreSQL does not store a string with a lone surrogate
+    it_only_db('mongo')(
+      'returns each value once for an AddUnique of long strings that differ in a lone surrogate on a dot notation key',
+      async () => {
+        const { objectId } = await create('/classes/Item', {});
+        const response = await send(
+          'PUT',
+          `/classes/Item/${objectId}`,
+          `{"field.items":{"__op":"AddUnique","objects":["${long}\\ud800","${long}\\ud801","${long}\\ud801"]},"ACL":{"*":{"write":true}}}`
+        );
+        expect(response.status).toBe(200);
+        expect(response.data.field.items).toEqual([`${long}\ud800`, `${long}\ud801`]);
+      }
+    );
+  });
+
+  describe('(GHSA-xhxg-xrq9-866m) Limits for the data of a write', () => {
+    const headers = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+      'Content-Type': 'application/json',
+    };
+    const send = async (method, path, body, extraHeaders) => {
+      const start = Date.now();
+      const response = await request({
+        method,
+        url: `${Parse.serverURL}${path}`,
+        headers: { ...headers, ...extraHeaders },
+        body: typeof body === 'string' ? body : JSON.stringify(body),
+      }).catch(e => e);
+      return { status: response.status, data: response.data, elapsed: Date.now() - start };
+    };
+    // The number of stored objects; a count without a condition is an estimate on PostgreSQL
+    const count = async () => (await new Parse.Query('Item').find({ useMasterKey: true })).length;
+    const list = (length, element) => Array.from({ length }, (_, i) => element(i)).join(',');
+    // A limit for each option, and a request body as JSON text whose data exceeds it
+    const limits = { dataDepth: 100, dataArrayLength: 10000, dataObjectKeys: 10000, dataEntries: 100000 };
+    const bodies = {
+      dataDepth: () => `{"items":[${list(100, () => '['.repeat(2500) + ']'.repeat(2500))}]}`,
+      dataArrayLength: () =>
+        `{"items":{"__op":"AddUnique","objects":[${list(200000, i => `{"a":${i}}`)}]}}`,
+      dataObjectKeys: () => `{"item":{${list(200000, i => `"key${i}":1`)}}}`,
+      dataEntries: () =>
+        `{${list(20, field => `"items${field}":[${list(10000, i => `{"a":${i}}`)}]`)}}`,
+    };
+
+    for (const option of Object.keys(limits)) {
+      it(`rejects data beyond ${option} in time and stores nothing`, async () => {
+        await reconfigureServer({ requestComplexity: { [option]: limits[option] } });
+        const response = await send('POST', '/classes/Item', bodies[option]());
+        expect(response.status).toBe(400);
+        expect(response.data.code).toBe(Parse.Error.OBJECT_TOO_LARGE);
+        expect(response.elapsed).toBeLessThan(2000);
+        expect(await count()).toBe(0);
+      });
+    }
+
+    describe('with every limit set to 1', () => {
+      const data = { a: 1, list: [[1, 2]] };
+
+      beforeEach(() =>
+        reconfigureServer({
+          requestComplexity: { dataDepth: 1, dataArrayLength: 1, dataObjectKeys: 1, dataEntries: 1 },
+        })
+      );
+
+      it('rejects a create and an update', async () => {
+        const item = await new Parse.Object('Item').save(null, { useMasterKey: true });
+        for (const [method, path] of [
+          ['POST', '/classes/Item'],
+          ['PUT', `/classes/Item/${item.id}`],
+        ]) {
+          const response = await send(method, path, data);
+          expect(response.status).withContext(method).toBe(400);
+          expect(response.data.code).withContext(method).toBe(Parse.Error.OBJECT_TOO_LARGE);
+        }
+        expect(await count()).toBe(1);
+      });
+
+      it('rejects each request of a batch on its own', async () => {
+        const response = await send('POST', '/batch', {
+          requests: [
+            { method: 'POST', path: '/1/classes/Item', body: data },
+            { method: 'POST', path: '/1/classes/Item', body: { a: 1 } },
+          ],
+        });
+        expect(response.status).toBe(200);
+        expect(response.data[0].error.code).toBe(Parse.Error.OBJECT_TOO_LARGE);
+        expect(response.data[1].success.objectId).toEqual(jasmine.any(String));
+      });
+
+      it('rejects a save in Cloud Code without the master key', async () => {
+        Parse.Cloud.define('save', ({ params }) =>
+          new Parse.Object('Item').save(data, { useMasterKey: params.useMasterKey })
+        );
+        await expectAsync(Parse.Cloud.run('save', { useMasterKey: false })).toBeRejectedWith(
+          jasmine.objectContaining({ code: Parse.Error.OBJECT_TOO_LARGE })
+        );
+        await expectAsync(Parse.Cloud.run('save', { useMasterKey: true })).toBeResolved();
+      });
+
+      it('applies no limit with the master key or the maintenance key', async () => {
+        for (const key of [{ 'X-Parse-Master-Key': 'test' }, { 'X-Parse-Maintenance-Key': 'testing' }]) {
+          const response = await send('POST', '/classes/Item', data, key);
+          expect(response.status).withContext(Object.keys(key)[0]).toBe(201);
+        }
+      });
+    });
+
+    it('applies no limit by default', async () => {
+      const response = await send('POST', '/classes/Item', `{"items":[${list(20000, i => i)}]}`);
+      expect(response.status).toBe(201);
+    });
+  });
+
+  describe('(GHSA-q66x-x45g-6mr8) Typed value with an operation key in a write', () => {
+    const headers = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+      'Content-Type': 'application/json',
+    };
+    const masterKey = { 'X-Parse-Master-Key': 'test' };
+    const nestedKeyError = {
+      code: Parse.Error.INVALID_NESTED_KEY,
+      error: "Nested keys should not be named '__op'",
+    };
+    const send = async (method, path, body, extraHeaders) => {
+      const response = await request({
+        method,
+        url: `${Parse.serverURL}${path}`,
+        headers: { ...headers, ...extraHeaders },
+        body: JSON.stringify(body),
+      }).catch(e => e);
+      return { status: response.status, data: response.data };
+    };
+    const create = async (fields, className = 'Item') =>
+      (await send('POST', `/classes/${className}`, fields, masterKey)).data.objectId;
+    const get = async path => (await send('GET', path, undefined, masterKey)).data;
+    const signUp = async username =>
+      (await send('POST', '/users', { username, password: 'password' })).data;
+    const sessionToken = user => ({ 'X-Parse-Session-Token': user.sessionToken });
+    // A value of each type that is sent as an object with a type
+    const typedValues = {
+      Bytes: { __type: 'Bytes', base64: 'AA==' },
+      Date: { __type: 'Date', iso: '2020-01-01T00:00:00.000Z' },
+      Pointer: { __type: 'Pointer', className: 'Other', objectId: 'abc' },
+      GeoPoint: { __type: 'GeoPoint', latitude: 1, longitude: 2 },
+      File: { __type: 'File', name: 'file.txt' },
+      Polygon: { __type: 'Polygon', coordinates: [[0, 0], [0, 1], [1, 1], [1, 0], [0, 0]] },
+    };
+    const bytes = typedValues.Bytes;
+    // An update with a typed value that has the keys of an operation on the key `data.x`
+    const update = (name, value = bytes) => ({ 'data.x': { ...value, __op: name, arg: 'other' } });
+    // The headers of a user, of the master key and of the maintenance key
+    const credentials = async () => ({
+      'session token': sessionToken(await signUp('user')),
+      'master key': masterKey,
+      'maintenance key': { 'X-Parse-Maintenance-Key': 'testing' },
+    });
+
+    describe('update', () => {
+      let objectId;
+
+      beforeEach(async () => {
+        objectId = await create({ data: { x: 'a' }, other: 'b' });
+      });
+
+      // A request is handled in the process of the specs
+      afterEach(() => {
+        delete Object.prototype['data.x'];
+        delete Object['data.x'];
+      });
+
+      const expectUnchanged = async () => {
+        const item = await get(`/classes/Item/${objectId}`);
+        expect(item.data).toEqual({ x: 'a' });
+        expect(item.other).toBe('b');
+        expect(item.updatedAt).toBe(item.createdAt);
+      };
+
+      for (const [type, value] of Object.entries(typedValues)) {
+        it(`rejects a ${type} value with an operation key on a dot notation key`, async () => {
+          const response = await send('PUT', `/classes/Item/${objectId}`, update('$rename', value));
+          expect(response.status).toBe(400);
+          expect(response.data).toEqual(nestedKeyError);
+          await expectUnchanged();
+        });
+      }
+
+      it('rejects an operation key whose value is not a string', async () => {
+        for (const name of [['$rename'], [['$rename']], 1, null]) {
+          const response = await send('PUT', `/classes/Item/${objectId}`, update(name));
+          expect(response.status).withContext(JSON.stringify(name)).toBe(400);
+          expect(response.data).withContext(JSON.stringify(name)).toEqual(nestedKeyError);
+        }
+        await expectUnchanged();
+      });
+
+      it('rejects the value on a key without a dot', async () => {
+        const date = typedValues.Date;
+        const id = await create({ date });
+        for (const name of ['Delete', 'Increment', 'Unknown']) {
+          const response = await send('PUT', `/classes/Item/${id}`, {
+            date: { ...date, iso: '2021-01-01T00:00:00.000Z', __op: name, amount: 1 },
+          });
+          expect(response.status).withContext(name).toBe(400);
+          expect(response.data).withContext(name).toEqual(nestedKeyError);
+        }
+        expect((await get(`/classes/Item/${id}`)).date).toEqual(date);
+      });
+
+      it('rejects the value with a session token, the master key and the maintenance key', async () => {
+        for (const [name, key] of Object.entries(await credentials())) {
+          const response = await send('PUT', `/classes/Item/${objectId}`, update('$rename'), key);
+          expect(response.status).withContext(name).toBe(400);
+          expect(response.data).withContext(name).toEqual(nestedKeyError);
+        }
+        await expectUnchanged();
+      });
+
+      it('rejects the value in a request of a batch', async () => {
+        const response = await send('POST', '/batch', {
+          requests: [
+            { method: 'PUT', path: `/1/classes/Item/${objectId}`, body: update('$rename') },
+          ],
+        });
+        expect(response.status).toBe(200);
+        expect(response.data[0].error).toEqual(nestedKeyError);
+        await expectUnchanged();
+      });
+
+      it('rejects the value as a parameter of the config', async () => {
+        const params = { x: 'a', other: 'b' };
+        const stored = await send('PUT', '/config', { params }, masterKey);
+        expect(stored.status).toBe(200);
+        const response = await send(
+          'PUT',
+          '/config',
+          { params: { x: { ...bytes, __op: '$rename', arg: 'params.other' } } },
+          masterKey
+        );
+        expect(response.status).toBe(400);
+        expect(response.data).toEqual(nestedKeyError);
+        expect((await get('/config')).params).toEqual(params);
+      });
+
+      it('rejects a relation value with an operation key', async () => {
+        const other = await create({}, 'Other');
+        const response = await send('PUT', `/classes/Item/${objectId}`, {
+          others: {
+            __type: 'Relation',
+            className: 'Other',
+            __op: 'AddRelation',
+            objects: [{ __type: 'Pointer', className: 'Other', objectId: other }],
+          },
+        });
+        expect(response.status).toBe(400);
+        expect(response.data).toEqual(nestedKeyError);
+        await expectUnchanged();
+      });
+
+      it('rejects the value as a Batch operation and in a Batch operation', async () => {
+        const cases = [
+          { 'data.x': { ...bytes, __op: 'Batch', ops: [] } },
+          { others: { __op: 'Batch', ops: [{ ...bytes, __op: 'AddRelation', objects: [] }] } },
+        ];
+        for (const fields of cases) {
+          const response = await send('PUT', `/classes/Item/${objectId}`, fields);
+          expect(response.status).withContext(JSON.stringify(fields)).toBe(400);
+          expect(response.data).withContext(JSON.stringify(fields)).toEqual(nestedKeyError);
+        }
+        await expectUnchanged();
+      });
+
+      it('rejects the value on a class with an afterSave trigger and does not run the trigger', async () => {
+        let calls = 0;
+        Parse.Cloud.afterSave('Item', () => {
+          calls++;
+        });
+        for (const name of ['$rename', ['$rename']]) {
+          const response = await send('PUT', `/classes/Item/${objectId}`, update(name));
+          expect(response.status).withContext(JSON.stringify(name)).toBe(400);
+          expect(response.data).withContext(JSON.stringify(name)).toEqual(nestedKeyError);
+        }
+        expect(calls).toBe(0);
+        await expectUnchanged();
+      });
+
+      it('rejects an operation key whose value is not a string on a class with a beforeSave trigger before the trigger runs', async () => {
+        let calls = 0;
+        Parse.Cloud.beforeSave('Item', () => {
+          calls++;
+        });
+        const response = await send('PUT', `/classes/Item/${objectId}`, update(['$rename']));
+        expect(response.status).toBe(400);
+        expect(response.data).toEqual(nestedKeyError);
+        expect(calls).toBe(0);
+        await expectUnchanged();
+      });
+
+      it('does not set a property on a built-in object', async () => {
+        for (const name of ['__proto__', ['__proto__'], 'constructor']) {
+          const response = await send('PUT', `/classes/Item/${objectId}`, update(name));
+          const changed = [Object.prototype, Object].some(object => Object.hasOwn(object, 'data.x'));
+          // Removed before the next request, which would be handled with the property
+          delete Object.prototype['data.x'];
+          delete Object['data.x'];
+          expect(changed).withContext(JSON.stringify(name)).toBe(false);
+          expect(response.status).withContext(JSON.stringify(name)).toBe(400);
+          expect(response.data).withContext(JSON.stringify(name)).toEqual(nestedKeyError);
+        }
+        await expectUnchanged();
+      });
+
+      it('does not let a user take the name of another role', async () => {
+        const administrators = await send(
+          'POST',
+          '/roles',
+          { name: 'Administrators', ACL: {} },
+          masterKey
+        );
+        expect(administrators.status).toBe(201);
+        const secret = await create(
+          { ACL: { 'role:Administrators': { read: true, write: true } } },
+          'Secret'
+        );
+        expect((await get(`/classes/Secret/${secret}`)).objectId).toBe(secret);
+        const user = (
+          await send('POST', '/users', {
+            authData: { anonymous: { id: '00000000-0000-4000-8000-000000000000' } },
+          })
+        ).data;
+        const role = await send(
+          'POST',
+          '/roles',
+          {
+            name: 'Other',
+            ACL: { [user.objectId]: { read: true, write: true } },
+            users: {
+              __op: 'AddRelation',
+              objects: [{ __type: 'Pointer', className: '_User', objectId: user.objectId }],
+            },
+            data: { x: [['Administrators']] },
+          },
+          sessionToken(user)
+        );
+        expect(role.status).toBe(201);
+
+        const response = await send(
+          'PUT',
+          `/roles/${role.data.objectId}`,
+          { 'data.x': { ...bytes, __op: '$rename', arg: 'name' } },
+          sessionToken(user)
+        );
+        expect(response.status).toBe(400);
+        expect(response.data).toEqual(nestedKeyError);
+        expect((await get(`/roles/${role.data.objectId}`)).name).toBe('Other');
+        const read = await send('GET', `/classes/Secret/${secret}`, undefined, sessionToken(user));
+        expect(read.status).toBe(404);
+      });
+
+      it('does not let a user set the user of the own session', async () => {
+        const other = await signUp('other');
+        const user = await signUp('user');
+        const session = await send('GET', '/sessions/me', undefined, sessionToken(user));
+        const path = `/sessions/${session.data.objectId}`;
+        const stored = await send(
+          'PUT',
+          path,
+          { data: { x: `_User$${other.objectId}` } },
+          sessionToken(user)
+        );
+        expect(stored.status).toBe(200);
+
+        const response = await send(
+          'PUT',
+          path,
+          { 'data.x': { ...bytes, __op: '$rename', arg: '_p_user' } },
+          sessionToken(user)
+        );
+        expect(response.status).toBe(400);
+        expect(response.data).toEqual(nestedKeyError);
+        // The session is read from the database again
+        await Config.get(Parse.applicationId).cacheController.clear();
+        const me = await send('GET', '/users/me', undefined, sessionToken(user));
+        expect(me.data.objectId).toBe(user.objectId);
+      });
+
+      it('does not let a user log in as another user', async () => {
+        const other = await signUp('other');
+        const user = await signUp('user');
+        const path = `/users/${user.objectId}`;
+        const stored = await send('PUT', path, { data: { x: other.objectId } }, sessionToken(user));
+        expect(stored.status).toBe(200);
+
+        const response = await send(
+          'PUT',
+          path,
+          { 'data.x': { ...bytes, __op: '$rename', arg: 'objectId' } },
+          sessionToken(user)
+        );
+        expect(response.status).toBe(400);
+        expect(response.data).toEqual(nestedKeyError);
+        const login = await send('POST', '/login', { username: 'user', password: 'password' });
+        expect(login.status).toBe(200);
+        expect(login.data.objectId).toBe(user.objectId);
+      });
+    });
+
+    describe('create', () => {
+      const pointer = { __type: 'Pointer', className: '_User', objectId: 'abc' };
+      const cases = {
+        'a Pointer value with an Add operation': { ...pointer, __op: 'Add', objects: [1] },
+        'a Date value with an Increment operation': {
+          ...typedValues.Date,
+          __op: 'Increment',
+          amount: 1,
+        },
+        'a GeoPoint value with an AddUnique operation': {
+          ...typedValues.GeoPoint,
+          __op: 'AddUnique',
+          objects: [1],
+        },
+        'a File value with a Remove operation': { ...typedValues.File, __op: 'Remove', objects: [1] },
+        'a Bytes value with a Delete operation': { ...bytes, __op: 'Delete' },
+      };
+      const expectNothingStored = async (className = 'Item') => {
+        const found = await send('GET', `/classes/${className}`, undefined, masterKey);
+        expect(found.status).toBe(200);
+        expect(found.data.results).toEqual([]);
+      };
+
+      for (const [name, value] of Object.entries(cases)) {
+        it(`rejects ${name}`, async () => {
+          const response = await send('POST', '/classes/Item', { field: value });
+          expect(response.status).toBe(400);
+          expect(response.data).toEqual(nestedKeyError);
+          await expectNothingStored();
+        });
+      }
+
+      it('rejects the value on a dot notation key', async () => {
+        const response = await send('POST', '/classes/Item', update('$rename'));
+        expect(response.status).toBe(400);
+        expect(response.data).toEqual(nestedKeyError);
+        await expectNothingStored();
+      });
+
+      describe('operation with a "$ne" key', () => {
+        // The value of the key is a typed value, the other keys are those of an operation
+        const operation = { __op: 'Add', objects: [1], $ne: pointer };
+
+        it('stores the value of the operation in a field of its type', async () => {
+          const response = await send('POST', '/classes/Item', { field: operation });
+          expect(response.status).toBe(201);
+          expect((await get('/schemas/Item')).fields.field).toEqual({ type: 'Array' });
+          const found = await send('GET', '/classes/Item', undefined, masterKey);
+          expect(found.status).toBe(200);
+          expect(found.data.results.map(item => item.field)).toEqual([[1]]);
+        });
+
+        it('rejects a value that has only the "$ne" key', async () => {
+          const response = await send('POST', '/classes/Item', { field: { $ne: pointer } });
+          expect(response.status).toBe(400);
+          expect(response.data.code).toBe(Parse.Error.INVALID_NESTED_KEY);
+          await expectNothingStored();
+        });
+
+        it('rejects the operation on a field of the type of the typed value', async () => {
+          const objectId = await create({ field: pointer });
+          const response = await send('POST', '/classes/Item', { field: operation });
+          expect(response.status).toBe(400);
+          expect(response.data.code).toBe(Parse.Error.INCORRECT_TYPE);
+          const found = await send('GET', '/classes/Item', undefined, masterKey);
+          expect(found.status).toBe(200);
+          expect(found.data.results.map(item => item.objectId)).toEqual([objectId]);
+        });
+
+        it('rejects the operation on sign-up for a field of the type of the typed value', async () => {
+          const user = await signUp('other');
+          const stored = await send(
+            'PUT',
+            `/users/${user.objectId}`,
+            { field: pointer },
+            sessionToken(user)
+          );
+          expect(stored.status).toBe(200);
+          const response = await send('POST', '/users', {
+            username: 'user',
+            password: 'password',
+            field: operation,
+          });
+          expect(response.status).toBe(400);
+          expect(response.data.code).toBe(Parse.Error.INCORRECT_TYPE);
+          const found = await send('GET', '/classes/_User', undefined, masterKey);
+          expect(found.status).toBe(200);
+          expect(found.data.results.map(item => item.objectId)).toEqual([user.objectId]);
+        });
+      });
+
+      it('rejects the value with a session token, the master key and the maintenance key', async () => {
+        for (const [name, key] of Object.entries(await credentials())) {
+          const response = await send('POST', '/classes/Item', { field: Object.values(cases)[0] }, key);
+          expect(response.status).withContext(name).toBe(400);
+          expect(response.data).withContext(name).toEqual(nestedKeyError);
+        }
+        await expectNothingStored();
+      });
+
+      it('rejects the value in a request of a batch', async () => {
+        const response = await send('POST', '/batch', {
+          requests: [
+            { method: 'POST', path: '/1/classes/Item', body: { field: Object.values(cases)[0] } },
+          ],
+        });
+        expect(response.status).toBe(200);
+        expect(response.data[0].error).toEqual(nestedKeyError);
+        await expectNothingStored();
+      });
+
+      it('rejects the value on sign-up', async () => {
+        const response = await send('POST', '/users', {
+          username: 'user',
+          password: 'password',
+          field: Object.values(cases)[0],
+        });
+        expect(response.status).toBe(400);
+        expect(response.data).toEqual(nestedKeyError);
+        await expectNothingStored('_User');
+      });
+    });
+
+    it_only_db('mongo')('stores the value as data in an update of the storage adapter', async () => {
+      const objectId = await create({ data: { x: 'a' }, other: 'b' });
+      const { database } = Config.get(Parse.applicationId);
+      const schema = await (await database.loadSchema()).getOneSchema('Item');
+      for (const name of ['$rename', ['$rename'], '__proto__']) {
+        const value = { ...bytes, __op: name, arg: 'other' };
+        let changed;
+        try {
+          await database.adapter.findOneAndUpdate('Item', schema, { objectId }, { 'data.x': value });
+          changed = Object.hasOwn(Object.prototype, 'data.x');
+        } finally {
+          delete Object.prototype['data.x'];
+        }
+        expect(changed).withContext(JSON.stringify(name)).toBe(false);
+        const item = await get(`/classes/Item/${objectId}`);
+        expect(item.data).withContext(JSON.stringify(name)).toEqual({ x: value });
+        expect(item.other).withContext(JSON.stringify(name)).toBe('b');
+      }
+    });
+
+    describe('value that is a typed value or an operation', () => {
+      for (const [type, value] of Object.entries(typedValues)) {
+        it(`stores a ${type} value of a dot notation key`, async () => {
+          const objectId = await create({ data: { a: 1 } });
+          const response = await send('PUT', `/classes/Item/${objectId}`, { 'data.x': value });
+          expect(response.status).toBe(200);
+          const { data } = await get(`/classes/Item/${objectId}`);
+          expect(data.a).toBe(1);
+          expect(data.x).toEqual(jasmine.objectContaining(value));
+        });
+      }
+
+      it('applies the operations of dot notation keys', async () => {
+        const objectId = await create({ data: { count: 1, old: 1 } });
+        const response = await send('PUT', `/classes/Item/${objectId}`, {
+          'data.count': { __op: 'Increment', amount: 2 },
+          'data.old': { __op: 'Delete' },
+        });
+        expect(response.status).toBe(200);
+        expect((await get(`/classes/Item/${objectId}`)).data).toEqual({ count: 3 });
+      });
+
+      it('applies an operation whose objects are typed values', async () => {
+        const pointer = { __type: 'Pointer', className: 'Other', objectId: await create({}, 'Other') };
+        const objectId = await create({ list: [] });
+        const response = await send('PUT', `/classes/Item/${objectId}`, {
+          list: { __op: 'Add', objects: [pointer, typedValues.Date] },
+          others: { __op: 'AddRelation', objects: [pointer] },
+        });
+        expect(response.status).toBe(200);
+        const item = await get(`/classes/Item/${objectId}`);
+        expect(item.list).toEqual([pointer, typedValues.Date]);
+        expect(item.others).toEqual({ __type: 'Relation', className: 'Other' });
+      });
+    });
+  });
+
+  describe('(GHSA-gxf4-jwxj-c68g) Email address change that starts no email verification', () => {
+    const headers = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+      'Content-Type': 'application/json',
+    };
+    const masterKey = { 'X-Parse-Master-Key': 'test' };
+    const maintenanceKey = { 'X-Parse-Maintenance-Key': 'testing' };
+    let sendVerificationEmail;
+    const configure = options => {
+      sendVerificationEmail = jasmine.createSpy('sendVerificationEmail');
+      return reconfigureServer({
+        appName: 'test',
+        publicServerURL: Parse.serverURL,
+        emailAdapter: {
+          sendVerificationEmail,
+          sendPasswordResetEmail: () => Promise.resolve(),
+          sendMail: () => {},
+        },
+        ...options,
+      });
+    };
+    const send = async (method, path, body, extraHeaders) => {
+      const response = await request({
+        method,
+        url: `${Parse.serverURL}${path}`,
+        headers: { ...headers, ...extraHeaders },
+        body: JSON.stringify(body),
+      }).catch(e => e);
+      return { status: response.status, data: response.data };
+    };
+    const sessionToken = user => ({ 'X-Parse-Session-Token': user.sessionToken });
+    const signUp = async username =>
+      (await send('POST', '/users', {
+        username,
+        password: 'password',
+        email: `${username}@example.com`,
+      })).data;
+    // The stored user with its internal fields
+    const stored = async user =>
+      (await send('GET', `/classes/_User/${user.objectId}`, undefined, maintenanceKey)).data;
+    // An update that the server accepts
+    const update = async (user, body, credentials = sessionToken(user)) => {
+      const response = await send('PUT', `/users/${user.objectId}`, body, credentials);
+      expect(response.status).toBe(200);
+    };
+    const openLink = token =>
+      request({
+        url: `${Parse.serverURL}/apps/test/verify_email?token=${token}`,
+        followRedirects: false,
+      }).catch(e => e);
+    // The credentials that can write the email address of a user
+    const credentials = {
+      'session token': undefined,
+      'master key': masterKey,
+      'maintenance key': maintenanceKey,
+    };
+    const privileged = ['master key', 'maintenance key'];
+    // The values that remove the email address
+    const removals = { 'a delete operation': { __op: 'Delete' }, 'an empty string': '', null: null };
+
+    describe('with email verification', () => {
+      beforeEach(() => configure({ verifyUserEmails: true }));
+
+      // Signs up a user and opens the verification link
+      const signUpVerified = async username => {
+        const user = await signUp(username);
+        await openLink((await stored(user))._email_verify_token);
+        expect((await stored(user)).emailVerified).toBe(true);
+        return user;
+      };
+      // An update after which no verification email is sent; the email is sent after the response
+      const updateWithoutEmail = async (user, body) => {
+        sendVerificationEmail.calls.reset();
+        await update(user, body);
+        await jasmine.timeout();
+        expect(sendVerificationEmail).not.toHaveBeenCalled();
+      };
+      // The auth data of the request, built for the user
+      const authData = {
+        'a provider that is not linked': () => ({ x: null }),
+        'the anonymous provider and another provider': () => ({ anonymous: null, x: null }),
+        'a linked provider as stored': async user => {
+          const myoauth = { id: '12345', access_token: '12345' };
+          await update(user, { authData: { myoauth } });
+          return { myoauth };
+        },
+      };
+
+      for (const [name, build] of Object.entries(authData)) {
+        it(`resets the verified state on an email change with the auth data of ${name}`, async () => {
+          const user = await signUpVerified('user');
+          await updateWithoutEmail(user, {
+            email: 'other@example.com',
+            authData: await build(user),
+          });
+          const { email, emailVerified, _email_verify_token: token } = await stored(user);
+          expect(email).toBe('other@example.com');
+          expect(emailVerified).toBe(false);
+          expect(token).toBeUndefined();
+        });
+      }
+
+      for (const name of privileged) {
+        it(`resets the verified state on an email change with auth data by the ${name}`, async () => {
+          const user = await signUpVerified('user');
+          await update(user, { email: 'other@example.com', authData: { x: null } }, credentials[name]);
+          const { email, emailVerified } = await stored(user);
+          expect(email).toBe('other@example.com');
+          expect(emailVerified).toBe(false);
+        });
+      }
+
+      it('keeps an unset verified state unset on an email change with auth data', async () => {
+        const myoauth = { id: '12345', access_token: '12345' };
+        const user = (await send('POST', '/users', { email: 'user@example.com', authData: { myoauth } }))
+          .data;
+        expect((await stored(user)).emailVerified).toBeUndefined();
+        await update(user, { email: 'other@example.com', authData: { myoauth } });
+        const { email, emailVerified } = await stored(user);
+        expect(email).toBe('other@example.com');
+        expect(emailVerified).toBeUndefined();
+      });
+
+      it('resets the verified state on an email change with auth data when the class has a beforeSave trigger', async () => {
+        const user = await signUpVerified('user');
+        Parse.Cloud.beforeSave(Parse.User, ({ object }) => {
+          object.set('name', 'name');
+        });
+        await update(user, { email: 'other@example.com', authData: { x: null } });
+        const { email, emailVerified, name } = await stored(user);
+        expect(email).toBe('other@example.com');
+        expect(emailVerified).toBe(false);
+        expect(name).toBe('name');
+      });
+
+      it('refuses the login after an email change with auth data', async () => {
+        await configure({ verifyUserEmails: true, preventLoginWithUnverifiedEmail: true });
+        const user = await signUpVerified('user');
+        const logIn = () => send('POST', '/login', { username: 'user', password: 'password' });
+        const session = (await logIn()).data;
+        expect(session.sessionToken).toBeDefined();
+        await update(user, { email: 'other@example.com', authData: { x: null } }, sessionToken(session));
+        const { status, data } = await logIn();
+        expect(status).toBe(400);
+        expect(data.code).toBe(Parse.Error.EMAIL_NOT_FOUND);
+      });
+
+      it('does not verify the address with a link that was sent to an earlier address', async () => {
+        const user = await signUpVerified('user');
+        await update(user, { email: 'second@example.com' });
+        const { _email_verify_token: token } = await stored(user);
+        expect(token).toBeDefined();
+        await update(user, { email: 'other@example.com', authData: { x: null } });
+        await openLink(token);
+        const { email, emailVerified } = await stored(user);
+        expect(email).toBe('other@example.com');
+        expect(emailVerified).toBe(false);
+      });
+
+      it('discards the pending token and its expiry on an email change with auth data', async () => {
+        await configure({ verifyUserEmails: true, emailVerifyTokenValidityDuration: 60 });
+        const user = await signUp('user');
+        const before = await stored(user);
+        expect(before._email_verify_token).toBeDefined();
+        expect(before._email_verify_token_expires_at).toBeDefined();
+        await update(user, { email: 'other@example.com', authData: { x: null } });
+        const after = await stored(user);
+        expect(after.emailVerified).toBe(false);
+        expect(after._email_verify_token).toBeUndefined();
+        expect(after._email_verify_token_expires_at).toBeUndefined();
+      });
+
+      describe('and a verification function', () => {
+        let verify;
+
+        beforeEach(async () => {
+          verify = true;
+          await configure({ verifyUserEmails: () => verify });
+        });
+
+        it('resets the verified state on an email change that the function declines', async () => {
+          const user = await signUpVerified('user');
+          verify = false;
+          await updateWithoutEmail(user, { email: 'other@example.com' });
+          const { email, emailVerified, _email_verify_token: token } = await stored(user);
+          expect(email).toBe('other@example.com');
+          expect(emailVerified).toBe(false);
+          expect(token).toBeUndefined();
+        });
+
+        it('discards the pending token on an email change that the function declines', async () => {
+          const user = await signUp('user');
+          const { _email_verify_token: token } = await stored(user);
+          expect(token).toBeDefined();
+          verify = false;
+          await update(user, { email: 'other@example.com' });
+          verify = true;
+          await openLink(token);
+          const { emailVerified, _email_verify_token: pending } = await stored(user);
+          expect(emailVerified).toBe(false);
+          expect(pending).toBeUndefined();
+        });
+
+        it('keeps an unset verified state unset on an email change that the function declines', async () => {
+          verify = false;
+          const user = await signUp('user');
+          expect((await stored(user)).emailVerified).toBeUndefined();
+          await update(user, { email: 'other@example.com' });
+          const { email, emailVerified } = await stored(user);
+          expect(email).toBe('other@example.com');
+          expect(emailVerified).toBeUndefined();
+        });
+
+        it('keeps an unset verified state unset when the email is removed', async () => {
+          verify = false;
+          const user = await signUp('user');
+          expect((await stored(user)).emailVerified).toBeUndefined();
+          await update(user, { email: { __op: 'Delete' } });
+          const { email, emailVerified } = await stored(user);
+          expect(email).toBeUndefined();
+          expect(emailVerified).toBeUndefined();
+        });
+
+        it('discards the token of a user with an unset verified state on an email change that the function declines', async () => {
+          verify = false;
+          const user = await signUp('user');
+          await update(user, { _email_verify_token: 'token' }, maintenanceKey);
+          const before = await stored(user);
+          expect(before.emailVerified).toBeUndefined();
+          expect(before._email_verify_token).toBe('token');
+          await update(user, { email: 'other@example.com' });
+          verify = true;
+          await openLink('token');
+          const { emailVerified, _email_verify_token: token } = await stored(user);
+          expect(emailVerified).toBeUndefined();
+          expect(token).toBeUndefined();
+        });
+
+        it('does not keep a verified state that is stored between the read and the write of an email change', async () => {
+          const DatabaseController = require('../lib/Controllers/DatabaseController');
+          verify = false;
+          const user = await signUp('user');
+          expect((await stored(user)).emailVerified).toBeUndefined();
+          const databaseUpdate = DatabaseController.prototype.update;
+          let concurrent;
+          // Simulate a verified state that is stored between the read and the write of the update
+          spyOn(DatabaseController.prototype, 'update').and.callFake(async function (...args) {
+            const [className, , , , , validateOnly] = args;
+            if (className === '_User' && !validateOnly && !concurrent) {
+              concurrent = update(user, { emailVerified: true }, masterKey);
+              await concurrent;
+            }
+            return databaseUpdate.apply(this, args);
+          });
+          await update(user, { email: 'other@example.com' });
+          expect(concurrent).toBeDefined();
+          const { email, emailVerified } = await stored(user);
+          expect(email).toBe('other@example.com');
+          expect(emailVerified).toBeUndefined();
+        });
+
+        it('keeps the verified state on an update of the same address that the function declines', async () => {
+          const user = await signUpVerified('user');
+          verify = false;
+          await update(user, { email: 'user@example.com', name: 'name' });
+          const { emailVerified, name } = await stored(user);
+          expect(emailVerified).toBe(true);
+          expect(name).toBe('name');
+        });
+
+        it('keeps a verified state that a beforeSave trigger sets on an email change that the function declines', async () => {
+          const user = await signUp('user');
+          expect((await stored(user)).emailVerified).toBe(false);
+          Parse.Cloud.beforeSave(Parse.User, ({ object }) => {
+            object.set('emailVerified', true);
+          });
+          verify = false;
+          await update(user, { email: 'other@example.com' });
+          const { email, emailVerified, _email_verify_token: token } = await stored(user);
+          expect(email).toBe('other@example.com');
+          expect(emailVerified).toBe(true);
+          expect(token).toBeUndefined();
+        });
+      });
+
+      it('discards the pending token on an email change while email verification is not set', async () => {
+        const user = await signUp('user');
+        expect((await stored(user))._email_verify_token).toBeDefined();
+        await configure();
+        await update(user, { email: 'other@example.com' });
+        const { emailVerified, _email_verify_token: token } = await stored(user);
+        expect(emailVerified).toBe(false);
+        expect(token).toBeUndefined();
+      });
+
+      for (const [name, email] of Object.entries(removals)) {
+        it(`resets the verified state when the email is removed with ${name}`, async () => {
+          const user = await signUpVerified('user');
+          await update(user, { email });
+          expect((await stored(user)).emailVerified).toBe(false);
+        });
+      }
+
+      for (const name of privileged) {
+        it(`resets the verified state when the ${name} removes the email`, async () => {
+          const user = await signUpVerified('user');
+          await update(user, { email: { __op: 'Delete' } }, credentials[name]);
+          const { email, emailVerified } = await stored(user);
+          expect(email).toBeUndefined();
+          expect(emailVerified).toBe(false);
+        });
+      }
+
+      it('discards the pending token when the email is removed', async () => {
+        const user = await signUp('user');
+        const { _email_verify_token: token } = await stored(user);
+        expect(token).toBeDefined();
+        await update(user, { email: { __op: 'Delete' } });
+        await openLink(token);
+        const { emailVerified, _email_verify_token: pending } = await stored(user);
+        expect(emailVerified).toBe(false);
+        expect(pending).toBeUndefined();
+      });
+
+      it('keeps the verified state on an update with auth data that does not change the address', async () => {
+        const user = await signUpVerified('user');
+        await update(user, { email: 'user@example.com', name: 'name', authData: { x: null } });
+        const { email, emailVerified, name } = await stored(user);
+        expect(email).toBe('user@example.com');
+        expect(emailVerified).toBe(true);
+        expect(name).toBe('name');
+      });
+
+      it('keeps the verified state on an update with auth data that writes the address in another letter case, with emails stored in lower case', async () => {
+        await configure({ verifyUserEmails: true, convertEmailToLowercase: true });
+        const user = await signUpVerified('user');
+        await update(user, { email: 'User@Example.com', name: 'name', authData: { x: null } });
+        const { email, emailVerified, name } = await stored(user);
+        expect(email).toBe('user@example.com');
+        expect(emailVerified).toBe(true);
+        expect(name).toBe('name');
+      });
+
+      it('keeps the verified state on an update with auth data that does not change an address stored before emails were stored in lower case', async () => {
+        const user = await signUpVerified('User');
+        await configure({ verifyUserEmails: true, convertEmailToLowercase: true });
+        await update(user, { email: 'User@example.com', name: 'name', authData: { x: null } });
+        const { emailVerified, name } = await stored(user);
+        expect(emailVerified).toBe(true);
+        expect(name).toBe('name');
+      });
+
+      it('keeps the pending token on an update with auth data that does not change the address', async () => {
+        const user = await signUp('user');
+        const { _email_verify_token: token } = await stored(user);
+        expect(token).toBeDefined();
+        await update(user, { email: 'user@example.com', name: 'name', authData: { x: null } });
+        const { name, _email_verify_token: pending } = await stored(user);
+        expect(pending).toBe(token);
+        expect(name).toBe('name');
+      });
+
+      for (const name of privileged) {
+        it(`keeps a verified state that the ${name} writes with the address and auth data`, async () => {
+          const user = await signUp('user');
+          await update(
+            user,
+            { email: 'other@example.com', emailVerified: true, authData: { x: null } },
+            credentials[name]
+          );
+          const { email, emailVerified, _email_verify_token: token } = await stored(user);
+          expect(email).toBe('other@example.com');
+          expect(emailVerified).toBe(true);
+          expect(token).toBeUndefined();
+        });
+      }
+
+      it('does not write an unchanged address over a concurrent email change', async () => {
+        const DatabaseController = require('../lib/Controllers/DatabaseController');
+        const user = await signUp('user');
+        const databaseUpdate = DatabaseController.prototype.update;
+        let concurrent;
+        // Simulate an email change that is stored between the read and the write of the update
+        spyOn(DatabaseController.prototype, 'update').and.callFake(async function (...args) {
+          const [className, , , , , validateOnly] = args;
+          if (className === '_User' && !validateOnly && !concurrent) {
+            concurrent = update(user, { email: 'own@example.com' });
+            await concurrent;
+          }
+          return databaseUpdate.apply(this, args);
+        });
+        await update(user, { email: 'user@example.com', name: 'name', authData: { x: null } });
+        expect(concurrent).toBeDefined();
+        // The link that the concurrent change sent to its address
+        await openLink((await stored(user))._email_verify_token);
+        const { email, emailVerified, name } = await stored(user);
+        expect(email).toBe('own@example.com');
+        expect(emailVerified).toBe(true);
+        expect(name).toBe('name');
+      });
+
+      it('writes the stored address with a verified state from a beforeSave trigger', async () => {
+        const user = await signUp('user');
+        const { _email_verify_token: token } = await stored(user);
+        expect(token).toBeDefined();
+        Parse.Cloud.beforeSave(Parse.User, ({ object }) => {
+          if (object.dirty('email')) {
+            object.set('emailVerified', false);
+          }
+        });
+        await update(user, { email: 'user@example.com', name: 'name', authData: { x: null } });
+        const { email, emailVerified, name, _email_verify_token: pending } = await stored(user);
+        expect(email).toBe('user@example.com');
+        expect(emailVerified).toBe(false);
+        expect(name).toBe('name');
+        expect(pending).toBe(token);
+      });
+
+      it('does not apply a verified state that a beforeSave trigger writes with the stored address to a concurrently changed address', async () => {
+        const DatabaseController = require('../lib/Controllers/DatabaseController');
+        const user = await signUp('user');
+        Parse.Cloud.beforeSave(Parse.User, ({ object }) => {
+          if (object.get('name')) {
+            object.set('emailVerified', true);
+          }
+        });
+        const databaseUpdate = DatabaseController.prototype.update;
+        let concurrent;
+        // Simulate an email change that is stored between the read and the write of the update
+        spyOn(DatabaseController.prototype, 'update').and.callFake(async function (...args) {
+          const [className, , , , , validateOnly] = args;
+          if (className === '_User' && !validateOnly && !concurrent) {
+            concurrent = update(user, { email: 'own@example.com' });
+            await concurrent;
+          }
+          return databaseUpdate.apply(this, args);
+        });
+        const response = await send(
+          'PUT',
+          `/users/${user.objectId}`,
+          { email: 'user@example.com', name: 'name', authData: { x: null } },
+          sessionToken(user)
+        );
+        expect(concurrent).toBeDefined();
+        expect(response.data.code).toBe(Parse.Error.SESSION_MISSING);
+        const { email, emailVerified, name } = await stored(user);
+        expect(email).toBe('own@example.com');
+        expect(emailVerified).toBe(false);
+        expect(name).toBeUndefined();
+      });
+
+      it('keeps the pending token on an update of the stored address with a verified state from the master key', async () => {
+        const user = await signUp('user');
+        const { _email_verify_token: token } = await stored(user);
+        expect(token).toBeDefined();
+        await update(
+          user,
+          { email: 'user@example.com', emailVerified: false, authData: { x: null } },
+          masterKey
+        );
+        const { emailVerified, _email_verify_token: pending } = await stored(user);
+        expect(emailVerified).toBe(false);
+        expect(pending).toBe(token);
+      });
+
+      // What a response exposes: its internal fields, and whether it carries the token
+      const exposed = (response, token) => ({
+        internalFields: Object.keys(response.data).filter(key => key.startsWith('_')),
+        token: JSON.stringify(response.data).includes(token),
+      });
+
+      it('does not return the verification token of an email change', async () => {
+        await configure({ verifyUserEmails: true, emailVerifyTokenValidityDuration: 60 });
+        const user = await signUpVerified('user');
+        const response = await send(
+          'PUT',
+          `/users/${user.objectId}`,
+          { email: 'other@example.com' },
+          sessionToken(user)
+        );
+        expect(response.status).toBe(200);
+        const { _email_verify_token: token, _email_verify_token_expires_at: expiry } =
+          await stored(user);
+        expect(token).toBeDefined();
+        expect(expiry).toBeDefined();
+        expect(exposed(response, token)).toEqual({ internalFields: [], token: false });
+      });
+
+      it('does not return the verification token fields of an email change that starts no verification', async () => {
+        await configure({ verifyUserEmails: true, emailVerifyTokenValidityDuration: 60 });
+        const user = await signUp('user');
+        const { _email_verify_token: token } = await stored(user);
+        expect(token).toBeDefined();
+        const response = await send(
+          'PUT',
+          `/users/${user.objectId}`,
+          { email: 'other@example.com', authData: { x: null } },
+          sessionToken(user)
+        );
+        expect(response.status).toBe(200);
+        expect(exposed(response, token)).toEqual({ internalFields: [], token: false });
+      });
+
+      it('does not return the verification token of an email change when a beforeSave trigger sets the verified state', async () => {
+        const user = await signUpVerified('user');
+        Parse.Cloud.beforeSave(Parse.User, ({ object }) => {
+          if (object.dirty('email')) {
+            object.set('emailVerified', false);
+          }
+        });
+        // An email change that starts a verification, then one that starts none
+        const change = await send(
+          'PUT',
+          `/users/${user.objectId}`,
+          { email: 'other@example.com' },
+          sessionToken(user)
+        );
+        const { _email_verify_token: token } = await stored(user);
+        expect(token).toBeDefined();
+        const changeWithoutVerification = await send(
+          'PUT',
+          `/users/${user.objectId}`,
+          { email: 'another@example.com', authData: { x: null } },
+          sessionToken(user)
+        );
+        for (const response of [change, changeWithoutVerification]) {
+          expect(response.status).toBe(200);
+          // The response has the field that the trigger changed
+          expect(response.data.emailVerified).toBe(false);
+          expect(exposed(response, token)).toEqual({ internalFields: [], token: false });
+        }
+      });
+
+      it('does not pass the verification token to an afterSave trigger', async () => {
+        const user = await signUp('user');
+        const tokens = [(await stored(user))._email_verify_token];
+        const objects = [];
+        Parse.Cloud.afterSave(Parse.User, ({ object }) => {
+          objects.push(object.toJSON());
+        });
+        // An email change that starts a verification, then one that starts none
+        await update(user, { email: 'other@example.com' });
+        tokens.push((await stored(user))._email_verify_token);
+        await update(user, { email: 'another@example.com', authData: { x: null } });
+        await jasmine.timeout();
+        expect(tokens.every(token => typeof token === 'string')).toBe(true);
+        expect(objects.length).toBe(2);
+        for (const object of objects) {
+          expect(Object.keys(object).filter(key => key.startsWith('_'))).toEqual([]);
+          expect(tokens.some(token => JSON.stringify(object).includes(token))).toBe(false);
+        }
+      });
+    });
+
+    describe('without email verification', () => {
+      beforeEach(() => configure());
+
+      // Signs up a user whose verified state the master key writes
+      const signUpWithState = async (username, emailVerified) => {
+        const user = await signUp(username);
+        if (emailVerified !== undefined) {
+          await update(user, { emailVerified }, masterKey);
+        }
+        expect((await stored(user)).emailVerified).toBe(emailVerified);
+        return user;
+      };
+
+      for (const name of Object.keys(credentials)) {
+        it(`resets the verified state on an email change with the ${name}`, async () => {
+          const user = await signUpWithState('user', true);
+          await update(user, { email: 'other@example.com' }, credentials[name]);
+          const { email, emailVerified } = await stored(user);
+          expect(email).toBe('other@example.com');
+          expect(emailVerified).toBe(false);
+        });
+      }
+
+      for (const [name, email] of Object.entries(removals)) {
+        it(`resets the verified state when the email is removed with ${name}`, async () => {
+          const user = await signUpWithState('user', true);
+          await update(user, { email });
+          expect((await stored(user)).emailVerified).toBe(false);
+        });
+      }
+
+      it('removes an email that is stored as an empty string', async () => {
+        const user = await signUpWithState('user', true);
+        await update(user, { email: '' });
+        expect((await stored(user)).email).toBe('');
+        await update(user, { email: { __op: 'Delete' } });
+        const { email, emailVerified } = await stored(user);
+        expect(email).toBeUndefined();
+        expect(emailVerified).toBe(false);
+      });
+
+      it('keeps an unset verified state unset on an email change', async () => {
+        const user = await signUpWithState('user');
+        await update(user, { email: 'other@example.com' });
+        const { email, emailVerified } = await stored(user);
+        expect(email).toBe('other@example.com');
+        expect(emailVerified).toBeUndefined();
+      });
+
+      it('keeps a false verified state on an email change', async () => {
+        const user = await signUpWithState('user', false);
+        await update(user, { email: 'other@example.com' });
+        const { email, emailVerified } = await stored(user);
+        expect(email).toBe('other@example.com');
+        expect(emailVerified).toBe(false);
+      });
+
+      it('keeps the verified state on an update that does not change the address', async () => {
+        const user = await signUpWithState('user', true);
+        await update(user, { email: 'user@example.com', name: 'name' });
+        const { email, emailVerified, name } = await stored(user);
+        expect(email).toBe('user@example.com');
+        expect(emailVerified).toBe(true);
+        expect(name).toBe('name');
+      });
+
+      for (const name of privileged) {
+        it(`keeps a verified state that the ${name} writes with the address`, async () => {
+          const user = await signUpWithState('user');
+          await update(user, { email: 'other@example.com', emailVerified: true }, credentials[name]);
+          const { email, emailVerified } = await stored(user);
+          expect(email).toBe('other@example.com');
+          expect(emailVerified).toBe(true);
+        });
+      }
+
+      it('does not apply a verified state that the master key writes with the stored address to a concurrently changed address', async () => {
+        const DatabaseController = require('../lib/Controllers/DatabaseController');
+        const user = await signUpWithState('user');
+        const databaseUpdate = DatabaseController.prototype.update;
+        let concurrent;
+        // Simulate an email change that is stored between the read and the write of the update
+        spyOn(DatabaseController.prototype, 'update').and.callFake(async function (...args) {
+          const [className, , , , , validateOnly] = args;
+          if (className === '_User' && !validateOnly && !concurrent) {
+            concurrent = update(user, { email: 'other@example.com' });
+            await concurrent;
+          }
+          return databaseUpdate.apply(this, args);
+        });
+        const response = await send(
+          'PUT',
+          `/users/${user.objectId}`,
+          { email: 'user@example.com', emailVerified: true },
+          masterKey
+        );
+        expect(concurrent).toBeDefined();
+        expect(response.data.code).toBe(Parse.Error.OBJECT_NOT_FOUND);
+        const { email, emailVerified } = await stored(user);
+        expect(email).toBe('other@example.com');
+        expect(emailVerified).toBeUndefined();
+      });
+
+      it('writes a verified state that the master key writes with the stored address', async () => {
+        const user = await signUpWithState('user');
+        await update(user, { email: 'user@example.com', emailVerified: true }, masterKey);
+        const { email, emailVerified } = await stored(user);
+        expect(email).toBe('user@example.com');
+        expect(emailVerified).toBe(true);
+      });
+
+      it('writes only the token that the maintenance key writes with the stored address', async () => {
+        const user = await signUpWithState('user', true);
+        await update(user, { email: 'user@example.com', _email_verify_token: 'token' }, maintenanceKey);
+        const { emailVerified, _email_verify_token: token } = await stored(user);
+        expect(emailVerified).toBe(true);
+        expect(token).toBe('token');
+      });
+
+      it('keeps a verification token and its expiry that the maintenance key writes with the address', async () => {
+        const user = await signUpWithState('user', true);
+        await update(
+          user,
+          {
+            email: 'other@example.com',
+            _email_verify_token: 'token',
+            _email_verify_token_expires_at: { __type: 'Date', iso: '2030-01-01T00:00:00.000Z' },
+          },
+          maintenanceKey
+        );
+        const after = await stored(user);
+        expect(after.emailVerified).toBe(false);
+        expect(after._email_verify_token).toBe('token');
+        expect(after._email_verify_token_expires_at).toBeDefined();
+      });
+
+      it('keeps a verified state that a beforeSave trigger sets on the email change', async () => {
+        const user = await signUpWithState('user');
+        Parse.Cloud.beforeSave(Parse.User, ({ object }) => {
+          object.set('emailVerified', true);
+        });
+        await update(user, { email: 'other@example.com' });
+        const { email, emailVerified } = await stored(user);
+        expect(email).toBe('other@example.com');
+        expect(emailVerified).toBe(true);
+      });
+    });
+
+    it('rejects a client key below the verified state', async () => {
+      const user = await signUp('user');
+      Parse.Cloud.beforeSave(Parse.User, () => {});
+      for (const value of [true, { __op: 'Delete' }]) {
+        const response = await send(
+          'PUT',
+          `/users/${user.objectId}`,
+          { email: 'other@example.com', authData: { x: null }, 'emailVerified.x': value },
+          sessionToken(user)
+        );
+        expect(response.status).toBe(400);
+        expect(response.data.code).toBe(Parse.Error.OPERATION_FORBIDDEN);
+      }
+      expect((await stored(user)).email).toBe('user@example.com');
+    });
+  });
+
+  describe('(GHSA-mww6-5v9g-f56q) Save response for an internal field that a beforeSave trigger changes', () => {
+    const headers = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+      'Content-Type': 'application/json',
+    };
+    const masterKey = { 'X-Parse-Master-Key': 'test' };
+    const maintenanceKey = { 'X-Parse-Maintenance-Key': 'testing' };
+    const configure = options =>
+      reconfigureServer({
+        appName: 'test',
+        publicServerURL: Parse.serverURL,
+        verifyUserEmails: true,
+        emailVerifyTokenValidityDuration: 3600,
+        emailAdapter: {
+          sendVerificationEmail: () => {},
+          sendPasswordResetEmail: () => Promise.resolve(),
+          sendMail: () => {},
+        },
+        ...options,
+      });
+    const send = async (method, path, body, extraHeaders) => {
+      const response = await request({
+        method,
+        url: `${Parse.serverURL}${path}`,
+        headers: { ...headers, ...extraHeaders },
+        body: JSON.stringify(body),
+      }).catch(e => e);
+      return { status: response.status, data: response.data };
+    };
+    const sessionToken = user => ({ 'X-Parse-Session-Token': user.sessionToken });
+    const signUp = username =>
+      send('POST', '/users', { username, password: 'password', email: `${username}@example.com` });
+    const changeEmail = (user, credentials = sessionToken(user)) =>
+      send('PUT', `/users/${user.objectId}`, { email: 'other@example.com' }, credentials);
+    // The stored user with its internal fields
+    const stored = async user =>
+      (await send('GET', `/classes/_User/${user.objectId}`, undefined, maintenanceKey)).data;
+    // The internal fields of a response
+    const internalFields = data =>
+      Object.keys(data).filter(key => key.startsWith('_') && key !== '__type');
+    const tokenFields = ['_email_verify_token', '_email_verify_token_expires_at'];
+    // What a trigger can do with an internal field in a request without the maintenance key
+    const changes = {
+      'unsets it': (object, key) => object.unset(key),
+      'sets it to null': (object, key) => object.set(key, null),
+    };
+    // A beforeSave trigger that changes the token fields and a field of the app
+    const addTrigger = (change = changes['unsets it'], { onSignUp = false } = {}) =>
+      Parse.Cloud.beforeSave(Parse.User, ({ object, original }) => {
+        if (original || onSignUp) {
+          tokenFields.forEach(key => change(object, key));
+          object.set('changed', true);
+        }
+      });
+
+    describe('with email verification', () => {
+      beforeEach(() => configure());
+
+      for (const [name, change] of Object.entries(changes)) {
+        it(`does not return the verification token of an email change if the trigger ${name}`, async () => {
+          const { data: user } = await signUp('user');
+          addTrigger(change);
+          const response = await changeEmail(user);
+          expect(response.status).toBe(200);
+          const { _email_verify_token: token } = await stored(user);
+          expect(typeof token).toBe('string');
+          expect(internalFields(response.data)).toEqual([]);
+          expect(JSON.stringify(response.data)).not.toContain(token);
+          // Other fields that the trigger changes are returned
+          expect(response.data.changed).toBe(true);
+        });
+      }
+
+      it('does not return the verification token of a sign-up', async () => {
+        addTrigger(changes['unsets it'], { onSignUp: true });
+        const response = await signUp('user');
+        expect(response.status).toBe(201);
+        expect(response.data.sessionToken).toBeDefined();
+        expect(typeof (await stored(response.data))._email_verify_token).toBe('string');
+        expect(internalFields(response.data)).toEqual([]);
+        expect(response.data.changed).toBe(true);
+      });
+
+      it('does not return the verification token to the master key', async () => {
+        const { data: user } = await signUp('user');
+        addTrigger();
+        const response = await changeEmail(user, masterKey);
+        expect(response.status).toBe(200);
+        expect(typeof (await stored(user))._email_verify_token).toBe('string');
+        expect(internalFields(response.data)).toEqual([]);
+        expect(response.data.changed).toBe(true);
+      });
+
+      it('returns the verification token to the maintenance key', async () => {
+        const { data: user } = await signUp('user');
+        addTrigger();
+        const response = await changeEmail(user, maintenanceKey);
+        expect(response.status).toBe(200);
+        const { _email_verify_token: token } = await stored(user);
+        expect(typeof token).toBe('string');
+        expect(internalFields(response.data).sort()).toEqual(tokenFields);
+        expect(response.data._email_verify_token).toBe(token);
+        expect(response.data.changed).toBe(true);
+      });
+
+      it('does not pass the verification token to an afterSave trigger nor return it after the trigger', async () => {
+        const { data: user } = await signUp('user');
+        addTrigger();
+        let object;
+        Parse.Cloud.afterSave(Parse.User, request => {
+          object = request.object.toJSON();
+        });
+        const response = await changeEmail(user);
+        expect(response.status).toBe(200);
+        expect(typeof (await stored(user))._email_verify_token).toBe('string');
+        expect(object.email).toBe('other@example.com');
+        expect(internalFields(object)).toEqual([]);
+        expect(internalFields(response.data)).toEqual([]);
+        expect(response.data.changed).toBe(true);
+      });
+
+      const saveOptions = {
+        'the session token': user => ({ sessionToken: user.getSessionToken() }),
+        'the master key': () => ({ useMasterKey: true }),
+      };
+      for (const [name, options] of Object.entries(saveOptions)) {
+        it(`does not return the verification token from a Cloud Function that saves the user with ${name}`, async () => {
+          const { data: user } = await signUp('user');
+          addTrigger();
+          Parse.Cloud.define('changeEmail', async request => {
+            request.user.set('email', request.params.email);
+            await request.user.save(null, options(request.user));
+            return request.user;
+          });
+          const response = await send(
+            'POST',
+            '/functions/changeEmail',
+            { email: 'other@example.com' },
+            sessionToken(user)
+          );
+          expect(response.status).toBe(200);
+          expect(typeof (await stored(user))._email_verify_token).toBe('string');
+          expect(response.data.result.email).toBe('other@example.com');
+          expect(internalFields(response.data.result)).toEqual([]);
+        });
+      }
+    });
+
+    it('does not return the verification token of a sign-up that issues no session', async () => {
+      await configure({ preventLoginWithUnverifiedEmail: true, enforcePrivateUsers: false });
+      addTrigger(changes['unsets it'], { onSignUp: true });
+      const response = await signUp('user');
+      expect(response.status).toBe(201);
+      expect(response.data.sessionToken).toBeUndefined();
+      expect(typeof (await stored(response.data))._email_verify_token).toBe('string');
+      expect(internalFields(response.data)).toEqual([]);
+      expect(response.data.changed).toBe(true);
+    });
+
+    describe('with a password history', () => {
+      beforeEach(() => reconfigureServer({ passwordPolicy: { maxPasswordHistory: 3 } }));
+
+      const changePassword = (user, credentials, body) =>
+        send('PUT', `/users/${user.objectId}`, { password: 'other', ...body }, credentials);
+      const logIn = () => send('POST', '/login', { username: 'user', password: 'other' });
+
+      it('does not return the hashed password and the password history of a password change', async () => {
+        const { data: user } = await signUp('user');
+        Parse.Cloud.beforeSave(Parse.User, ({ object }) => {
+          object.unset('_hashed_password');
+          object.unset('_password_history');
+          object.set('changed', true);
+        });
+        const response = await changePassword(user, sessionToken(user));
+        expect(response.status).toBe(200);
+        expect((await logIn()).status).toBe(200);
+        expect((await stored(user))._password_history.length).toBe(1);
+        expect(internalFields(response.data)).toEqual([]);
+        expect(response.data.changed).toBe(true);
+      });
+
+      it('does not return the password history to the master key nor pass it to an afterSave trigger if the trigger reverts a key below it', async () => {
+        const { data: user } = await signUp('user');
+        Parse.Cloud.beforeSave(Parse.User, request => {
+          request.object.revert('_password_history.0');
+          request.object.set('changed', true);
+        });
+        let object;
+        Parse.Cloud.afterSave(Parse.User, request => {
+          object = request.object.toJSON();
+        });
+        const response = await changePassword(user, masterKey, {
+          '_password_history.0': { __op: 'Delete' },
+        });
+        expect(response.status).toBe(200);
+        expect((await logIn()).status).toBe(200);
+        expect((await stored(user))._password_history.length).toBe(1);
+        expect(object.changed).toBe(true);
+        expect(internalFields(object)).toEqual([]);
+        expect(internalFields(response.data)).toEqual([]);
+        expect(response.data.changed).toBe(true);
+      });
+    });
+
+    it('does not return the delete marker of an internal field of another class', async () => {
+      Parse.Cloud.beforeSave('TestObject', ({ object }) => {
+        object.unset('_internal');
+        object.set('changed', true);
+      });
+      const response = await send('POST', '/classes/TestObject', { key: 'value' });
+      expect(response.status).toBe(201);
+      expect(internalFields(response.data)).toEqual([]);
+      expect(response.data.changed).toBe(true);
+    });
+
+    it('does not return the delete marker of an internal field that a beforeSave webhook changes', async () => {
+      const port = 34567;
+      const app = express();
+      app.use(express.json({ type: '*/*' }));
+      app.post('/BeforeSave', (req, res) => {
+        res.json({
+          success: { ...req.body.object, _internal: { __op: 'Delete' }, changed: true },
+        });
+      });
+      const server = await new Promise((resolve, reject) => {
+        const listening = app.listen(port, undefined, () => resolve(listening));
+        listening.on('error', reject);
+      });
+      try {
+        await Parse.Hooks.createTrigger(
+          'TestObject',
+          'beforeSave',
+          `http://localhost:${port}/BeforeSave`
+        );
+        const response = await send('POST', '/classes/TestObject', { key: 'value' });
+        expect(response.status).toBe(201);
+        expect(internalFields(response.data)).toEqual([]);
+        expect(response.data.changed).toBe(true);
+      } finally {
+        await new Promise(resolve => server.close(resolve));
+      }
+    });
+  });
+
+  describe('(GHSA-pwmg-p9cj-33j5) Sign-up with a dot notation key below authData', () => {
+    const headers = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+      'Content-Type': 'application/json',
+    };
+    const masterKey = { 'X-Parse-Master-Key': 'test' };
+    const maintenanceKey = { 'X-Parse-Maintenance-Key': 'testing' };
+    const send = async (method, path, body, extraHeaders) => {
+      const response = await request({
+        method,
+        url: `${Parse.serverURL}${path}`,
+        headers: { ...headers, ...extraHeaders },
+        body: JSON.stringify(body),
+      }).catch(e => e);
+      return { status: response.status, data: response.data };
+    };
+    // An auth provider that accepts an ID only with the token that belongs to it
+    const idp = {
+      validateAppId: () => Promise.resolve(),
+      validateAuthData: ({ id, token }) =>
+        token === `token-of-${id}`
+          ? Promise.resolve()
+          : Promise.reject(new Parse.Error(Parse.Error.OBJECT_NOT_FOUND, 'Invalid token.')),
+    };
+    const user = { username: 'user', password: 'password' };
+    // A key that names the provider, with an ID at the provider as value
+    const key = { 'authData.idp': { id: 'id' } };
+    const signUp = (body, credentials) => send('POST', '/users', { ...user, ...body }, credentials);
+    // A login with the provider, which signs up the owner of the ID the first time
+    const logInWithProvider = id =>
+      send('POST', '/users', { authData: { idp: { id, token: `token-of-${id}` } } });
+    const logInWithPassword = () => send('POST', '/login', user);
+    // The stored users
+    const users = async () => (await send('GET', '/users', undefined, masterKey)).data.results;
+    const expectRejected = response => {
+      expect(response.status).toBe(400);
+      expect(response.data.code).toBe(Parse.Error.INVALID_KEY_NAME);
+    };
+    let beforeSave;
+    beforeEach(() => {
+      beforeSave = jasmine.createSpy('beforeSave');
+    });
+    // A beforeSave trigger of the user class changes how the server processes the key
+    const triggers = {
+      'without a beforeSave trigger': () => {},
+      'with a beforeSave trigger': () => Parse.Cloud.beforeSave(Parse.User, beforeSave),
+    };
+
+    for (const [triggerName, addTrigger] of Object.entries(triggers)) {
+      describe(triggerName, () => {
+        const configure = async options => {
+          await reconfigureServer({ auth: { idp }, ...options });
+          addTrigger();
+        };
+        // The spellings of a key that names an ID at the provider
+        const keys = {
+          'a provider': key,
+          'the ID of a provider': { 'authData.idp.id': 'id' },
+        };
+
+        for (const [keyName, body] of Object.entries(keys)) {
+          it(`rejects a sign-up with a key that names ${keyName}`, async () => {
+            await configure();
+            expectRejected(await signUp(body));
+            expect(beforeSave).not.toHaveBeenCalled();
+            expect(await users()).toEqual([]);
+            // The owner of the ID signs up with the provider, and the password gives no access
+            expect((await logInWithProvider('id')).status).toBe(201);
+            expect((await logInWithPassword()).status).toBe(404);
+          });
+        }
+
+        it('rejects a sign-up with a key whose value is a delete operation', async () => {
+          await configure();
+          expectRejected(await signUp({ 'authData.idp': { __op: 'Delete' } }));
+          expect(await users()).toEqual([]);
+        });
+
+        it('rejects a sign-up with a key that names a provider that is not configured', async () => {
+          await configure();
+          expectRejected(await signUp({ 'authData.mfa': { id: 'id' } }));
+          // The stored users can be queried
+          expect(await users()).toEqual([]);
+        });
+
+        it('rejects a sign-up with a key that names the anonymous provider if anonymous users are disabled', async () => {
+          await configure({ enableAnonymousUsers: false });
+          expectRejected(await signUp({ 'authData.anonymous': { id: 'id' } }));
+          expect(await users()).toEqual([]);
+        });
+
+        it('rejects a sign-up with a key and valid auth data of another provider', async () => {
+          await configure();
+          const response = await send('POST', '/users', {
+            authData: { anonymous: { id: '00000000-0000-4000-8000-000000000000' } },
+            ...key,
+          });
+          expectRejected(response);
+          expect(await users()).toEqual([]);
+        });
+
+        it('answers the same for an ID that is linked to a user and for one that is not', async () => {
+          await configure();
+          expect((await logInWithProvider('linked')).status).toBe(201);
+          const linked = await signUp({ 'authData.idp': { id: 'linked' } });
+          expectRejected(linked);
+          expect(linked).toEqual(await signUp({ 'authData.idp': { id: 'free' } }));
+        });
+
+        it('does not store the value of a key in a login with auth data', async () => {
+          await configure();
+          expect((await logInWithProvider('linked')).status).toBe(201);
+          const stored = await users();
+          // A login stores only the auth data that the auth adapter has validated
+          const response = await send('POST', '/users', {
+            authData: { idp: { id: 'linked', token: 'token-of-linked' } },
+            'authData.anonymous': { id: 'id' },
+          });
+          expect(response.status).toBe(200);
+          expect(await users()).toEqual(stored);
+        });
+
+        it('rejects a sign-up with a key if the email verification depends on the auth data of the user', async () => {
+          await configure({
+            appName: 'test',
+            publicServerURL: Parse.serverURL,
+            emailAdapter: {
+              sendVerificationEmail: () => {},
+              sendPasswordResetEmail: () => Promise.resolve(),
+              sendMail: () => {},
+            },
+            // Only a user without auth data has to verify the email address
+            verifyUserEmails: ({ object }) => object.get('authData') === undefined,
+            preventLoginWithUnverifiedEmail: true,
+          });
+          expectRejected(await signUp({ email: 'user@example.com', ...key }));
+          expect(await users()).toEqual([]);
+        });
+
+        // The credentials that a sign-up request can carry
+        const credentials = {
+          'a session token': async () => ({
+            'X-Parse-Session-Token': (await signUp({ username: 'other' })).data.sessionToken,
+          }),
+          'the master key': () => masterKey,
+          'the maintenance key': () => maintenanceKey,
+        };
+
+        for (const [credentialsName, getCredentials] of Object.entries(credentials)) {
+          it(`rejects a sign-up with a key and ${credentialsName}`, async () => {
+            await configure();
+            const requestCredentials = await getCredentials();
+            const stored = await users();
+            expectRejected(await signUp(key, requestCredentials));
+            expect(await users()).toEqual(stored);
+          });
+        }
+
+        it('rejects a create request with a key to the class endpoint', async () => {
+          await configure();
+          expectRejected(await send('POST', '/classes/_User', { ...user, ...key }));
+          expect(await users()).toEqual([]);
+        });
+
+        it('rejects a create request with a key in a batch', async () => {
+          await configure();
+          const response = await send('POST', '/batch', {
+            requests: [{ method: 'POST', path: '/1/users', body: { ...user, ...key } }],
+          });
+          expect(response.status).toBe(200);
+          expect(response.data?.[0]?.error?.code).toBe(Parse.Error.INVALID_KEY_NAME);
+          expect(await users()).toEqual([]);
+        });
+      });
+    }
+
+    it('rejects a sign-up if a beforeSave trigger sets a key', async () => {
+      await reconfigureServer({ auth: { idp } });
+      Parse.Cloud.beforeSave(Parse.User, ({ object }) => {
+        object.set('authData.idp', { id: 'id' });
+      });
+      expectRejected(await signUp());
+      expect(await users()).toEqual([]);
+    });
+
+    it('accepts a dot notation key below a field named authData of another class', async () => {
+      const response = await send('POST', '/classes/TestObject', key);
+      expect(response.status).toBe(201);
+    });
+  });
+
+  describe('(GHSA-7grr-rm6x-57r7) Query with conditions that are not an object', () => {
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+    };
+    const badFormat = {
+      code: Parse.Error.INVALID_QUERY,
+      error: 'Bad where format - use an object.',
+    };
+    const answer = promise =>
+      promise.then(
+        response => response.data,
+        error => error.data
+      );
+    // The ways to send the conditions of a query
+    const transports = {
+      'in the URL': (className, where, options, extraHeaders) =>
+        answer(
+          request({
+            url: `http://localhost:8378/1/classes/${className}`,
+            headers: { ...headers, ...extraHeaders },
+            qs: { where: JSON.stringify(where), ...options },
+          })
+        ),
+      'in the body': (className, where, options, extraHeaders) =>
+        answer(
+          request({
+            method: 'POST',
+            url: `http://localhost:8378/1/classes/${className}`,
+            headers: { ...headers, ...extraHeaders },
+            body: JSON.stringify({ where, ...options, _method: 'GET' }),
+          })
+        ),
+      'in a batch': (className, where, options, extraHeaders) =>
+        answer(
+          request({
+            method: 'POST',
+            url: 'http://localhost:8378/1/batch',
+            headers: { ...headers, ...extraHeaders },
+            body: JSON.stringify({
+              requests: [
+                { method: 'GET', path: `/1/classes/${className}`, body: { where, ...options } },
+              ],
+            }),
+          })
+        ).then(([result]) => result.success || result.error),
+    };
+    const find = transports['in the URL'];
+    const graphQL = (query, variables) =>
+      fetch('http://localhost:8378/graphql', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Parse-Application-Id': 'test',
+          'X-Parse-Javascript-Key': 'test',
+        },
+        body: JSON.stringify({ query, variables }),
+      }).then(response => response.json());
+    const names = response => response.results.map(result => result.name).sort();
+    // Subqueries with the given conditions on the class that has the trigger
+    const subqueries = where => ({
+      $inQuery: { item: { $inQuery: { className: 'Item', where } } },
+      $notInQuery: { item: { $notInQuery: { className: 'Item', where } } },
+      $select: { itemName: { $select: { query: { className: 'Item', where }, key: 'name' } } },
+      $dontSelect: {
+        itemName: { $dontSelect: { query: { className: 'Item', where }, key: 'name' } },
+      },
+    });
+
+    beforeEach(async () => {
+      await reconfigureServer({ mountGraphQL: true });
+      const visible = new Parse.Object('Item', { name: 'visible', key: 'public' });
+      const hidden = new Parse.Object('Item', { name: 'hidden', key: 'private', removed: {} });
+      await Parse.Object.saveAll([visible, hidden]);
+      await Parse.Object.saveAll([
+        new Parse.Object('Holder', { name: 'holds visible', itemName: 'visible', item: visible }),
+        new Parse.Object('Holder', { name: 'holds hidden', itemName: 'hidden', item: hidden }),
+      ]);
+      const owner = new Parse.Object('Owner', { name: 'owner' });
+      owner.relation('items').add([visible, hidden]);
+      await owner.save();
+      // The trigger adds a condition to the query of the request
+      Parse.Cloud.beforeFind('Item', ({ query }) => {
+        query.containedIn('key', ['public']);
+      });
+    });
+
+    it('applies the conditions of a beforeFind trigger to a query with an empty array as conditions', async () => {
+      for (const [context, send] of Object.entries(transports)) {
+        expect(names(await send('Item', {})))
+          .withContext(`object ${context}`)
+          .toEqual(['visible']);
+        expect(names(await send('Item', [])))
+          .withContext(`array ${context}`)
+          .toEqual(['visible']);
+        const { count } = await send('Item', [], { count: 1, limit: 0 });
+        expect(count).withContext(`count ${context}`).toBe(1);
+      }
+      // The conditions as a string in the body
+      expect(names(await transports['in the body']('Item', '[]'))).toEqual(['visible']);
+    });
+
+    it('applies the conditions of a beforeFind trigger to an empty array as conditions for every kind of caller', async () => {
+      const user = await Parse.User.signUp('user', 'password');
+      const callers = {
+        'no session': {},
+        session: { 'X-Parse-Session-Token': user.getSessionToken() },
+        'master key': { 'X-Parse-Master-Key': 'test' },
+        'read-only master key': { 'X-Parse-Master-Key': 'read-only-test' },
+        'maintenance key': { 'X-Parse-Maintenance-Key': 'testing' },
+      };
+      for (const [context, extraHeaders] of Object.entries(callers)) {
+        expect(names(await find('Item', [], {}, extraHeaders)))
+          .withContext(context)
+          .toEqual(['visible']);
+      }
+    });
+
+    it('applies the conditions of a beforeFind trigger to a subquery with an empty array as conditions', async () => {
+      const expected = {
+        $inQuery: ['holds visible'],
+        $notInQuery: ['holds hidden'],
+        $select: ['holds visible'],
+        $dontSelect: ['holds hidden'],
+      };
+      for (const [context, where] of Object.entries(subqueries([]))) {
+        expect(names(await find('Holder', where)))
+          .withContext(context)
+          .toEqual(expected[context]);
+      }
+    });
+
+    it('applies the conditions of a beforeFind trigger to a redirected query with an empty array as conditions', async () => {
+      const redirect = { redirectClassNameForKey: 'items' };
+      expect(names(await find('Owner', [], redirect))).toEqual(['visible']);
+      const where = { item: { $inQuery: { className: 'Owner', where: [], ...redirect } } };
+      expect(names(await find('Holder', where))).toEqual(['holds visible']);
+    });
+
+    it('applies the conditions of a beforeFind trigger to a GraphQL subquery with an empty array as conditions', async () => {
+      const query = operator => `query Find($where: Object!) {
+        holders(where: { itemName: { ${operator}: { query: { className: "Item", where: $where }, key: "name" } } }) {
+          edges { node { name } }
+        }
+      }`;
+      const expected = { inQueryKey: ['holds visible'], notInQueryKey: ['holds hidden'] };
+      for (const [operator, holders] of Object.entries(expected)) {
+        const response = await graphQL(query(operator), { where: [] });
+        expect(response.errors).withContext(operator).toBeUndefined();
+        expect(response.data?.holders.edges.map(edge => edge.node.name).sort())
+          .withContext(operator)
+          .toEqual(holders);
+      }
+    });
+
+    it('applies the conditions of a beforeFind trigger to a key that has an empty array as conditions', async () => {
+      expect(names(await find('Item', { key: [] }))).toEqual(['visible']);
+      const { count } = await find('Item', { key: [] }, { count: 1, limit: 0 });
+      expect(count).toBe(1);
+      // An empty array as conditions of a key matches an empty object on MongoDB
+      Parse.Cloud.beforeFind('Item', ({ query }) => {
+        query.doesNotExist('removed');
+      });
+      expect(names(await find('Item', { removed: [] }))).toEqual(['visible']);
+    });
+
+    it('applies the conditions of a beforeFind trigger to a query with an empty array as a member of a logical operator', async () => {
+      expect(names(await find('Item', { $and: [[], { name: 'visible' }] }))).toEqual(['visible']);
+      expect(names(await find('Item', { $and: [[], { name: 'hidden' }] }))).toEqual([]);
+      expect(names(await find('Item', { $or: [[], { name: 'hidden' }] }))).not.toContain('hidden');
+    });
+
+    it('reads an empty array and null as conditions like an empty object', async () => {
+      for (const [context, send] of Object.entries(transports)) {
+        for (const where of [[], null]) {
+          expect(names(await send('Holder', where)))
+            .withContext(`${JSON.stringify(where)} ${context}, class without a trigger`)
+            .toEqual(['holds hidden', 'holds visible']);
+          expect(names(await send('Item', where)))
+            .withContext(`${JSON.stringify(where)} ${context}, class with a trigger`)
+            .toEqual(['visible']);
+        }
+      }
+    });
+
+    it('rejects conditions that are neither an object nor an empty array', async () => {
+      const values = {
+        'array with an object': [{}],
+        'array with an array': [[]],
+        number: 5,
+        zero: 0,
+        true: true,
+        false: false,
+        // Decoded twice, so the conditions arrive as a string
+        string: '"x"',
+      };
+      for (const [context, where] of Object.entries(values)) {
+        expect(await find('Item', where))
+          .withContext(`${context}, class with a trigger`)
+          .toEqual(badFormat);
+        expect(await find('Holder', where))
+          .withContext(`${context}, class without a trigger`)
+          .toEqual(badFormat);
+        expect(await find('Holder', where, {}, { 'X-Parse-Master-Key': 'test' }))
+          .withContext(`${context}, master key`)
+          .toEqual(badFormat);
+      }
+    });
+
+    it('rejects conditions of a subquery that are neither an object nor an empty array', async () => {
+      const values = { 'array with an object': [{}], number: 5, true: true, string: 'x' };
+      for (const [context, value] of Object.entries(values)) {
+        for (const [operator, where] of Object.entries(subqueries(value))) {
+          expect(await find('Holder', where))
+            .withContext(`${operator}, ${context}`)
+            .toEqual(badFormat);
+        }
+      }
+    });
+  });
+
+  describe('(GHSA-4h4q-xr73-xwxc) Query with a list and a subquery as conditions of one key', () => {
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+    };
+    const find = (className, where, options, extraHeaders) =>
+      request({
+        url: `http://localhost:8378/1/classes/${className}`,
+        headers: { ...headers, ...extraHeaders },
+        qs: { where: JSON.stringify(where), ...options },
+      }).then(
+        response => response.data,
+        error => error.data
+      );
+    const names = response => response.results.map(result => result.name).sort();
+    const graphQL = query =>
+      fetch('http://localhost:8378/graphql', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Parse-Application-Id': 'test',
+          'X-Parse-Javascript-Key': 'test',
+        },
+        body: JSON.stringify({ query }),
+      }).then(response => response.json());
+    const pointer = object => ({
+      __type: 'Pointer',
+      className: object.className,
+      objectId: object.id,
+    });
+    // Conditions of a key that select every project with a subquery
+    const everyProject = {
+      $inQuery: { $inQuery: { className: 'Project', where: {} } },
+      $select: { $select: { query: { className: 'Holder', where: {} }, key: 'project' } },
+    };
+    // Subqueries that select the closed project and the closed team
+    const closedProjects = { className: 'Project', where: { open: false } };
+    const closedTeams = { query: { className: 'Team', where: { open: false } }, key: 'name' };
+    let open;
+    let closed;
+
+    beforeEach(async () => {
+      open = new Parse.Object('Project', { name: 'open', open: true });
+      closed = new Parse.Object('Project', { name: 'closed', open: false });
+      await Parse.Object.saveAll([open, closed]);
+      await Parse.Object.saveAll([
+        new Parse.Object('Doc', { name: 'visible', project: open, team: 'open team' }),
+        new Parse.Object('Doc', { name: 'hidden', project: closed, team: 'closed team' }),
+        new Parse.Object('Team', { name: 'open team', open: true }),
+        new Parse.Object('Team', { name: 'closed team', open: false }),
+        new Parse.Object('Holder', { name: 'holds open', project: open, projectId: open.id }),
+        new Parse.Object('Holder', { name: 'holds closed', project: closed, projectId: closed.id }),
+      ]);
+    });
+
+    it('applies a list of a beforeFind trigger and a subquery of the request on the same key', async () => {
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        query.containedIn('project', [open]);
+      });
+      expect(names(await find('Doc', {}))).toEqual(['visible']);
+      for (const [operator, condition] of Object.entries(everyProject)) {
+        expect(names(await find('Doc', { project: condition })))
+          .withContext(operator)
+          .toEqual(['visible']);
+        const { count } = await find('Doc', { project: condition }, { count: 1, limit: 0 });
+        expect(count).withContext(`count, ${operator}`).toBe(1);
+      }
+    });
+
+    it('applies a list of a beforeFind trigger and a subquery of the request on the same key for every kind of caller', async () => {
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        query.containedIn('project', [open]);
+      });
+      const user = await Parse.User.signUp('user', 'password');
+      const callers = {
+        'no session': {},
+        session: { 'X-Parse-Session-Token': user.getSessionToken() },
+        'master key': { 'X-Parse-Master-Key': 'test' },
+        'read-only master key': { 'X-Parse-Master-Key': 'read-only-test' },
+        'maintenance key': { 'X-Parse-Maintenance-Key': 'testing' },
+      };
+      for (const [context, extraHeaders] of Object.entries(callers)) {
+        for (const [operator, condition] of Object.entries(everyProject)) {
+          expect(names(await find('Doc', { project: condition }, {}, extraHeaders)))
+            .withContext(`${context}, ${operator}`)
+            .toEqual(['visible']);
+        }
+      }
+    });
+
+    it('applies a subquery of a beforeFind trigger and a list of the request on the same key', async () => {
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        query.matchesQuery('project', new Parse.Query('Project').equalTo('open', true));
+      });
+      expect(names(await find('Doc', {}))).toEqual(['visible']);
+      expect(names(await find('Doc', { project: { $in: [pointer(closed)] } }))).toEqual([]);
+      expect(
+        names(await find('Doc', { project: { $in: [pointer(open), pointer(closed)] } }))
+      ).toEqual(['visible']);
+      const { count } = await find(
+        'Doc',
+        { project: { $in: [pointer(closed)] } },
+        { count: 1, limit: 0 }
+      );
+      expect(count).toBe(0);
+
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        query.matchesKeyInQuery('team', 'name', new Parse.Query('Team').equalTo('open', true));
+      });
+      expect(names(await find('Doc', {}))).toEqual(['visible']);
+      expect(names(await find('Doc', { team: { $in: ['closed team'] } }))).toEqual([]);
+      expect(names(await find('Doc', { team: { $in: ['open team', 'closed team'] } }))).toEqual([
+        'visible',
+      ]);
+    });
+
+    it('applies a subquery of a beforeFind trigger and a subquery of the request on the same key', async () => {
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        query.matchesQuery('project', new Parse.Query('Project').equalTo('open', true));
+      });
+      expect(names(await find('Doc', { project: everyProject.$select }))).toEqual(['visible']);
+
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        const holders = new Parse.Query('Holder').equalTo('name', 'holds open');
+        query.matchesKeyInQuery('project', 'project', holders);
+      });
+      expect(names(await find('Doc', { project: everyProject.$inQuery }))).toEqual(['visible']);
+    });
+
+    it('applies a subquery on the object ID that the beforeFind trigger of an included class adds', async () => {
+      await new Parse.Object('Grant', { projectId: open.id }).save();
+      Parse.Cloud.beforeFind('Project', ({ query }) => {
+        query.matchesKeyInQuery('objectId', 'projectId', new Parse.Query('Grant'));
+      });
+      // The name of the included project of each holder
+      const included = async where => {
+        const { results } = await find('Holder', where, { include: 'project' });
+        return Object.fromEntries(results.map(holder => [holder.name, holder.project?.name]));
+      };
+      // Several pointers are included with a list of object IDs, a single one with its object ID
+      expect(await included({})).toEqual({ 'holds open': 'open', 'holds closed': undefined });
+      expect(await included({ name: 'holds closed' })).toEqual({ 'holds closed': undefined });
+      expect(await included({ name: 'holds open' })).toEqual({ 'holds open': 'open' });
+    });
+
+    it('applies a condition of a beforeFind trigger and a condition of the request on the same key of a GraphQL query', async () => {
+      await reconfigureServer({ mountGraphQL: true });
+      const docs = async where => {
+        const response = await graphQL(
+          `query { docs(where: ${where}) { edges { node { name } } } }`
+        );
+        expect(response.errors).toBeUndefined();
+        return response.data?.docs.edges.map(edge => edge.node.name).sort();
+      };
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        query.containedIn('project', [open]);
+      });
+      expect(await docs('{ project: { have: { objectId: { exists: true } } } }')).toEqual([
+        'visible',
+      ]);
+
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        query.matchesKeyInQuery('team', 'name', new Parse.Query('Team').equalTo('open', true));
+      });
+      expect(await docs('{ team: { in: ["closed team"] } }')).toEqual([]);
+      expect(await docs('{ team: { in: ["open team", "closed team"] } }')).toEqual(['visible']);
+    });
+
+    it('returns the objects that match both a list and a subquery on the same key', async () => {
+      const both = [pointer(open), pointer(closed)];
+      expect(
+        names(await find('Doc', { project: { $in: [pointer(open)], $inQuery: closedProjects } }))
+      ).toEqual([]);
+      expect(names(await find('Doc', { project: { $in: both, $inQuery: closedProjects } }))).toEqual(
+        ['hidden']
+      );
+      expect(
+        names(await find('Doc', { team: { $in: ['open team'], $select: closedTeams } }))
+      ).toEqual([]);
+      expect(
+        names(
+          await find('Doc', { team: { $in: ['open team', 'closed team'], $select: closedTeams } })
+        )
+      ).toEqual(['hidden']);
+      const { count } = await find(
+        'Doc',
+        { project: { $in: [pointer(open)], $inQuery: closedProjects } },
+        { count: 1, limit: 0 }
+      );
+      expect(count).toBe(0);
+      // A subquery without conditions
+      const teams = { query: { className: 'Team' }, key: 'name' };
+      expect(names(await find('Doc', { team: { $in: ['open team'], $select: teams } }))).toEqual([
+        'visible',
+      ]);
+    });
+
+    it('returns the objects that match both subqueries on the same key', async () => {
+      const holders = name => ({ query: { className: 'Holder', where: { name } }, key: 'project' });
+      expect(
+        names(
+          await find('Doc', { project: { $inQuery: closedProjects, $select: holders('holds open') } })
+        )
+      ).toEqual([]);
+      expect(
+        names(
+          await find('Doc', {
+            project: { $inQuery: closedProjects, $select: holders('holds closed') },
+          })
+        )
+      ).toEqual(['hidden']);
+      // With a list as a third condition
+      expect(
+        names(
+          await find('Doc', {
+            project: {
+              $in: [pointer(open)],
+              $inQuery: closedProjects,
+              $select: holders('holds closed'),
+            },
+          })
+        )
+      ).toEqual([]);
+    });
+
+    it('matches a field with several values against the list and against the subquery', async () => {
+      const both = new Parse.Object('Tagged', { name: 'both', tags: ['a', 'b'] });
+      both.relation('projects').add([open, closed]);
+      const one = new Parse.Object('Tagged', { name: 'one', tags: ['a'] });
+      one.relation('projects').add([open]);
+      await Parse.Object.saveAll([both, one, new Parse.Object('Tag', { name: 'b' })]);
+      // An array field
+      const tags = { query: { className: 'Tag', where: {} }, key: 'name' };
+      expect(names(await find('Tagged', { tags: { $in: ['a'], $select: tags } }))).toEqual(['both']);
+      // A relation field
+      expect(
+        names(
+          await find('Tagged', { projects: { $in: [pointer(open)], $inQuery: closedProjects } })
+        )
+      ).toEqual(['both']);
+    });
+
+    it('applies a list and a subquery on the same key next to the logical operators of the query', async () => {
+      const both = { $in: [pointer(open), pointer(closed)], $inQuery: closedProjects };
+      const none = { $in: [pointer(open)], $inQuery: closedProjects };
+      // A logical operator next to the key
+      expect(names(await find('Doc', { project: both, $and: [{ name: 'visible' }] }))).toEqual([]);
+      expect(names(await find('Doc', { project: both, $and: [{ name: 'hidden' }] }))).toEqual([
+        'hidden',
+      ]);
+      expect(
+        names(await find('Doc', { project: both, $or: [{ name: 'visible' }, { name: 'hidden' }] }))
+      ).toEqual(['hidden']);
+      // The key in a member of a logical operator
+      expect(names(await find('Doc', { $or: [{ project: none }, { name: 'hidden' }] }))).toEqual([
+        'hidden',
+      ]);
+      expect(names(await find('Doc', { $and: [{ project: both }, { project: none }] }))).toEqual(
+        []
+      );
+      // An empty array as a member, which stands for no conditions
+      expect(names(await find('Doc', { $and: [[], { project: both }] }))).toEqual(['hidden']);
+      expect(names(await find('Doc', { $nor: [{ project: none }] }))).toEqual([
+        'hidden',
+        'visible',
+      ]);
+    });
+
+    it('applies a list and a subquery on the same key in the conditions of a subquery', async () => {
+      // The names of the open projects, selected by a subquery of another operator than the one
+      // whose conditions it is part of
+      const openNames = { query: { className: 'Project', where: { open: true } }, key: 'name' };
+      const holders = list => ({
+        project: {
+          $inQuery: { className: 'Project', where: { name: { $in: list, $select: openNames } } },
+        },
+      });
+      expect(names(await find('Holder', holders(['closed'])))).toEqual([]);
+      expect(names(await find('Holder', holders(['open', 'closed'])))).toEqual(['holds open']);
+      const otherHolders = list => ({
+        project: {
+          $notInQuery: { className: 'Project', where: { name: { $in: list, $select: openNames } } },
+        },
+      });
+      expect(names(await find('Holder', otherHolders(['closed'])))).toEqual([
+        'holds closed',
+        'holds open',
+      ]);
+      expect(names(await find('Holder', otherHolders(['open', 'closed'])))).toEqual([
+        'holds closed',
+      ]);
+      const openTeams = { query: { className: 'Team', where: { open: true } }, key: 'name' };
+      const otherTeams = {
+        query: { className: 'Team', where: { name: { $in: ['closed team'], $select: openTeams } } },
+        key: 'name',
+      };
+      expect(names(await find('Doc', { team: { $dontSelect: otherTeams } }))).toEqual([
+        'hidden',
+        'visible',
+      ]);
+      // A subquery for objects next to a list
+      const holder = await new Parse.Query('Holder').equalTo('name', 'holds open').first();
+      await new Parse.Object('Note', { name: 'note', holder }).save();
+      const noHolders = {
+        className: 'Holder',
+        where: { project: { $in: [pointer(open)], $inQuery: closedProjects } },
+      };
+      expect(names(await find('Note', { holder: { $notInQuery: noHolders } }))).toEqual(['note']);
+    });
+
+    it('applies a list and a subquery on the same key in conditions that a beforeFind trigger uses several times', async () => {
+      const constraint = () => ({
+        $in: [pointer(open), pointer(closed)],
+        $inQuery: { className: 'Project', where: { open: false } },
+      });
+      // The same conditions as two members of a logical operator
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        const member = { project: constraint() };
+        query.withJSON({ where: { $and: [member, member] } });
+      });
+      expect(names(await find('Doc', {}))).toEqual(['hidden']);
+      // The same constraint in two members of a logical operator
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        const project = constraint();
+        query.withJSON({ where: { $or: [{ project }, { name: 'visible', project }] } });
+      });
+      expect(names(await find('Doc', {}))).toEqual(['hidden']);
+    });
+
+    it('excludes the values of a list and of a subquery on the same key', async () => {
+      expect(
+        names(await find('Doc', { project: { $nin: [pointer(open)], $notInQuery: closedProjects } }))
+      ).toEqual([]);
+      expect(
+        names(await find('Doc', { team: { $nin: ['open team'], $dontSelect: closedTeams } }))
+      ).toEqual([]);
+      expect(
+        names(await find('Doc', { project: { $nin: [], $notInQuery: closedProjects } }))
+      ).toEqual(['visible']);
+      expect(
+        names(await find('Doc', { project: { $in: [pointer(open)], $notInQuery: closedProjects } }))
+      ).toEqual(['visible']);
+    });
+
+    it('rejects a list and a subquery at a place where the conditions of a key are not valid', async () => {
+      const improperUsage = operator => ({
+        code: Parse.Error.INVALID_QUERY,
+        error: `improper usage of ${operator}`,
+      });
+      // In place of the conditions of the query
+      expect(
+        await find('Doc', { $in: [pointer(open)], $inQuery: { className: 'Project', where: {} } })
+      ).toEqual(improperUsage('$inQuery'));
+      // In the value of an operator
+      expect(
+        await find('Doc', { team: { $eq: { $in: ['open team'], $select: closedTeams } } })
+      ).toEqual(improperUsage('$select'));
+      expect(
+        await find('Doc', {
+          team: { $eq: { $inQuery: closedProjects, $select: closedTeams } },
+        })
+      ).toEqual(improperUsage('$inQuery'));
+    });
+
+    it('rejects a logical operator with an invalid value in the conditions of a subquery', async () => {
+      const where = $and => ({
+        project: {
+          $inQuery: {
+            className: 'Project',
+            where: { $and, name: { $in: ['open'], $select: closedTeams } },
+          },
+        },
+      });
+      expect(await find('Holder', where({}))).toEqual({
+        code: Parse.Error.INVALID_QUERY,
+        error: 'Bad $and format - use an array value.',
+      });
+      expect(await find('Holder', where([]))).toEqual({
+        code: Parse.Error.INVALID_QUERY,
+        error: 'Bad $and format - use an array of at least 1 value.',
+      });
+    });
+
+    it('rejects a list that is not an array next to a subquery on the same key', async () => {
+      for (const list of [null, 'closed team', { 0: 'closed team' }]) {
+        expect(await find('Doc', { team: { $in: list, $select: closedTeams } }))
+          .withContext(JSON.stringify(list))
+          .toEqual({ code: Parse.Error.INVALID_JSON, error: 'bad $in value' });
+      }
+    });
+
+    describe('in a relation query', () => {
+      const master = { 'X-Parse-Master-Key': 'test' };
+      let folder;
+      let relatedTo;
+
+      beforeEach(async () => {
+        const docs = await new Parse.Query('Doc').find();
+        folder = new Parse.Object('Folder', { name: 'folder' });
+        folder.relation('docs').add(docs);
+        await folder.save();
+        await new Parse.Object('Doc', { name: 'unrelated', project: open }).save();
+        relatedTo = { $relatedTo: { object: pointer(folder), key: 'docs' } };
+      });
+
+      it('applies a list and a subquery on the same key', async () => {
+        expect(names(await find('Doc', relatedTo))).toEqual(['hidden', 'visible']);
+        const both = [pointer(open), pointer(closed)];
+        expect(
+          names(await find('Doc', { ...relatedTo, project: { $in: both, $inQuery: closedProjects } }))
+        ).toEqual(['hidden']);
+        Parse.Cloud.beforeFind('Doc', ({ query }) => {
+          query.containedIn('project', [open]);
+        });
+        for (const [operator, condition] of Object.entries(everyProject)) {
+          expect(names(await find('Doc', { ...relatedTo, project: condition })))
+            .withContext(operator)
+            .toEqual(['visible']);
+        }
+      });
+
+      it('applies the relation next to the logical operators of the query', async () => {
+        const wheres = {
+          $and: [{ ...relatedTo, $and: [{ name: 'visible' }] }, ['visible']],
+          $or: [{ ...relatedTo, $or: [{ name: 'visible' }, { name: 'unrelated' }] }, ['visible']],
+          $nor: [{ ...relatedTo, $nor: [{ name: 'visible' }] }, ['hidden']],
+        };
+        for (const [operator, [where, expected]] of Object.entries(wheres)) {
+          expect(names(await find('Doc', where)))
+            .withContext(operator)
+            .toEqual(expected);
+          expect(names(await find('Doc', where, {}, master)))
+            .withContext(`${operator}, master key`)
+            .toEqual(expected);
+        }
+      });
+
+      it('applies the relation in a member of a logical operator next to a list and a subquery on the same key', async () => {
+        const project = {
+          $in: [pointer(open), pointer(closed)],
+          $inQuery: { className: 'Project', where: { open: true } },
+        };
+        const expected = { $and: ['visible'], $or: ['visible'], $nor: ['unrelated'] };
+        for (const [operator, docs] of Object.entries(expected)) {
+          expect(names(await find('Doc', { [operator]: [relatedTo], project })))
+            .withContext(operator)
+            .toEqual(docs);
+        }
+      });
+
+      it('applies the relation of a GraphQL relation field next to a logical operator', async () => {
+        await reconfigureServer({ mountGraphQL: true });
+        const response = await graphQL(`query {
+          folder(id: "${folder.id}") {
+            docs(where: { OR: [{ name: { equalTo: "visible" } }, { name: { equalTo: "unrelated" } }] }) {
+              edges { node { name } }
+            }
+          }
+        }`);
+        expect(response.errors).toBeUndefined();
+        expect(response.data?.folder.docs.edges.map(edge => edge.node.name)).toEqual(['visible']);
+      });
+
+      it('returns no objects of a relation whose object the caller cannot read, also next to a logical operator', async () => {
+        folder.setACL(new Parse.ACL());
+        await folder.save(null, { useMasterKey: true });
+        const where = { ...relatedTo, $and: [{ name: 'visible' }] };
+        expect(names(await find('Doc', relatedTo))).toEqual([]);
+        expect(names(await find('Doc', where))).toEqual([]);
+        expect(names(await find('Doc', where, {}, master))).toEqual(['visible']);
+      });
+
+      it('handles the rejection of every member of a logical operator if a later member has a malformed relation', async () => {
+        const unhandled = [];
+        const listener = reason => unhandled.push(reason);
+        process.on('unhandledRejection', listener);
+        // A relation that is rejected after an asynchronous check, because its key is a protected field
+        const user = { __type: 'Pointer', className: '_User', objectId: 'x' };
+        const rejected = { $relatedTo: { object: user, key: 'email' } };
+        // A relation that is rejected at once
+        const malformed = { $relatedTo: { object: {}, key: 'docs' } };
+        const wheres = {
+          'one operator': { $or: [rejected, malformed] },
+          '$and and $nor': { $and: [rejected], $nor: [malformed] },
+          '$or and $nor': { $or: [rejected], $nor: [malformed] },
+        };
+        try {
+          for (const [context, where] of Object.entries(wheres)) {
+            expect(await find('Doc', where))
+              .withContext(context)
+              .toEqual({ code: Parse.Error.INVALID_QUERY, error: 'Invalid $relatedTo constraint.' });
+            // A rejection without a handler is reported after the request has been answered
+            await new Promise(resolve => setTimeout(resolve, 100));
+            expect(unhandled.splice(0)).withContext(context).toEqual([]);
+          }
+        } finally {
+          process.removeListener('unhandledRejection', listener);
+        }
+      });
+
+      it('rejects a relation query next to a logical operator if relation queries are not allowed', async () => {
+        await reconfigureServer({ requestComplexity: { allowRelatedTo: false } });
+        const where = { ...relatedTo, $and: [{ name: 'visible' }] };
+        expect(await find('Doc', where)).toEqual({
+          code: Parse.Error.INVALID_QUERY,
+          error: '$relatedTo operator is not allowed',
+        });
+        expect(names(await find('Doc', where, {}, master))).toEqual(['visible']);
+      });
+    });
+
+    describe('on a class with pointer permissions', () => {
+      let caller;
+      let owner;
+
+      // Sets the fields that have to point to the caller for a read
+      const setPointerFields = async fields => {
+        const schema = new Parse.Schema('Owned');
+        schema.setCLP({
+          find: {},
+          get: {},
+          count: {},
+          create: { '*': true },
+          readUserFields: fields,
+        });
+        await schema.update();
+      };
+
+      beforeEach(async () => {
+        const user = await Parse.User.signUp('user', 'password');
+        caller = { 'X-Parse-Session-Token': user.getSessionToken() };
+        owner = pointer(user);
+        const schema = new Parse.Schema('Owned');
+        schema.addPointer('owner', '_User');
+        schema.addPointer('editor', '_User');
+        schema.addString('name');
+        schema.addString('team');
+        await schema.save();
+        await setPointerFields(['owner']);
+        await Parse.Object.saveAll(
+          [
+            new Parse.Object('Owned', { name: 'x', team: 'open team', owner: user, editor: user }),
+            new Parse.Object('Owned', { name: 'y', team: 'closed team', owner: user, editor: user }),
+            new Parse.Object('Owned', { name: 'z', team: 'closed team', owner: user, editor: user }),
+          ],
+          { useMasterKey: true }
+        );
+      });
+
+      it('keeps the logical operators of a query that names the caller in a pointer field', async () => {
+        const and = { $and: [{ name: 'x' }] };
+        const or = { $or: [{ name: 'x' }, { name: 'y' }] };
+        for (const fields of [['owner'], ['owner', 'editor']]) {
+          await setPointerFields(fields);
+          const context = `pointer fields ${fields}`;
+          expect(names(await find('Owned', {}, {}, caller)))
+            .withContext(context)
+            .toEqual(['x', 'y', 'z']);
+          for (const where of [and, or, { ...and, ...or }]) {
+            const expected = where.$and ? ['x'] : ['x', 'y'];
+            expect(names(await find('Owned', where, {}, caller)))
+              .withContext(`${context}, ${JSON.stringify(where)}`)
+              .toEqual(expected);
+            expect(names(await find('Owned', { ...where, owner }, {}, caller)))
+              .withContext(`${context}, with the owner, ${JSON.stringify(where)}`)
+              .toEqual(expected);
+            expect(names(await find('Owned', { ...where, owner, editor: owner }, {}, caller)))
+              .withContext(`${context}, with the owner and the editor, ${JSON.stringify(where)}`)
+              .toEqual(expected);
+          }
+        }
+      });
+
+      it('applies a logical operator that a beforeFind trigger adds to a query that names the caller in a pointer field', async () => {
+        for (const operator of ['$and', '$or']) {
+          Parse.Cloud.beforeFind('Owned', ({ query }) => {
+            const { where } = query.toJSON();
+            query.withJSON({ where: { ...where, [operator]: [{ name: 'x' }] } });
+          });
+          for (const fields of [['owner'], ['owner', 'editor']]) {
+            await setPointerFields(fields);
+            const context = `${operator}, pointer fields ${fields}`;
+            expect(names(await find('Owned', {}, {}, caller)))
+              .withContext(context)
+              .toEqual(['x']);
+            expect(names(await find('Owned', { owner }, {}, caller)))
+              .withContext(`${context}, with the owner`)
+              .toEqual(['x']);
+          }
+        }
+      });
+
+      it('applies a subquery of a beforeFind trigger and a list of the request on the same key of a query that names the caller in a pointer field', async () => {
+        Parse.Cloud.beforeFind('Owned', ({ query }) => {
+          query.matchesKeyInQuery('team', 'name', new Parse.Query('Team').equalTo('open', true));
+        });
+        for (const fields of [['owner'], ['owner', 'editor']]) {
+          await setPointerFields(fields);
+          const context = `pointer fields ${fields}`;
+          expect(names(await find('Owned', {}, {}, caller)))
+            .withContext(context)
+            .toEqual(['x']);
+          const hidden = { team: { $in: ['closed team'] } };
+          expect(names(await find('Owned', hidden, {}, caller)))
+            .withContext(context)
+            .toEqual([]);
+          expect(names(await find('Owned', { ...hidden, owner }, {}, caller)))
+            .withContext(`${context}, with the owner`)
+            .toEqual([]);
+          const both = { team: { $in: ['open team', 'closed team'] }, owner };
+          expect(names(await find('Owned', both, {}, caller)))
+            .withContext(`${context}, with the owner`)
+            .toEqual(['x']);
         }
       });
     });

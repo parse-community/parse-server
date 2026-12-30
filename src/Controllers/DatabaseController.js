@@ -5,8 +5,6 @@
 // @flow-disable-next
 import { Parse } from 'parse/node';
 // @flow-disable-next
-import _ from 'lodash';
-// @flow-disable-next
 import intersect from 'intersect';
 import logger from '../logger';
 import Utils from '../Utils';
@@ -76,15 +74,18 @@ const specialMasterQueryKeys = [
   ...Object.keys(internalFields).filter(k => internalFields[k].masterRead),
 ];
 
+// The query is copied with `structuredClone`, which keeps the named properties of an array. If a
+// request sends an array where conditions are expected, a `beforeFind` trigger adds its conditions
+// to that array as named properties, and they must not get lost in the copy.
 function addWriteACL(query, acl) {
-  const newQuery = _.cloneDeep(query);
+  const newQuery = structuredClone(query);
   //Can't be any existing '_wperm' query, we don't allow client queries on that, no need to $and
   newQuery._wperm = { $in: [null, ...acl] };
   return newQuery;
 }
 
 function addReadACL(query, acl) {
-  const newQuery = _.cloneDeep(query);
+  const newQuery = structuredClone(query);
   //Can't be any existing '_rperm' query, we don't allow client queries on that, no need to $and
   newQuery._rperm = { $in: [null, '*', ...acl] };
   return newQuery;
@@ -415,6 +416,10 @@ const validateValue = (value, options, nested) => {
 const validateField = (field, options) => {
   if (!field || typeof field !== 'object') {
     return;
+  }
+  // A value with a type is data and not an operation, so that it must not have an `__op` key
+  if ('__type' in field && '__op' in field) {
+    throw nestedOperationKeyError();
   }
   if (field.__op === 'Batch' && Array.isArray(field.ops)) {
     for (const operation of field.ops) {
@@ -1058,6 +1063,17 @@ class DatabaseController {
           .then(() => schemaController.enforceClassExists(className))
           .then(() => schemaController.getOneSchema(className, true))
           .then(schema => {
+            // The auth adapters validate only the key `authData`, so a dot notation key below it
+            // would store auth data without validation; `update` rejects these keys as well
+            if (className === '_User') {
+              const fieldName = Object.keys(object).find(key => key.startsWith('authData.'));
+              if (fieldName) {
+                throw new Parse.Error(
+                  Parse.Error.INVALID_KEY_NAME,
+                  `Invalid field name: ${fieldName}`
+                );
+              }
+            }
             transformAuthData(className, object, schema);
             flattenUpdateOperatorsForCreate(object);
             if (validateOnly) {
@@ -1272,56 +1288,14 @@ class DatabaseController {
     isMaster: boolean = false,
     schemaController: ?SchemaController.SchemaController
   ): ?Promise<void> {
-    if (query['$or']) {
-      return Promise.all(
-        query['$or'].map(aQuery => {
-          return this.reduceRelationKeys(
-            className,
-            aQuery,
-            queryOptions,
-            auth,
-            aclGroup,
-            isMaster,
-            schemaController
-          );
-        })
-      );
-    }
-    if (query['$and']) {
-      return Promise.all(
-        query['$and'].map(aQuery => {
-          return this.reduceRelationKeys(
-            className,
-            aQuery,
-            queryOptions,
-            auth,
-            aclGroup,
-            isMaster,
-            schemaController
-          );
-        })
-      );
-    }
-    if (Array.isArray(query['$nor'])) {
-      // Guard with Array.isArray (unlike the legacy $or/$and checks above) so a
-      // malformed non-array $nor still falls through to validateQuery and yields
-      // the existing INVALID_QUERY error instead of throwing here.
-      return Promise.all(
-        query['$nor'].map(aQuery => {
-          return this.reduceRelationKeys(
-            className,
-            aQuery,
-            queryOptions,
-            auth,
-            aclGroup,
-            isMaster,
-            schemaController
-          );
-        })
-      );
-    }
+    // The `$relatedTo` of the query itself is reduced first. Reducing it runs this function again,
+    // which then reduces the members of the logical operators.
     var relatedTo = query['$relatedTo'];
     if (relatedTo) {
+      // `isMaster` is also true for a request with the maintenance key
+      if (!isMaster && this.options?.requestComplexity?.allowRelatedTo === false) {
+        throw new Parse.Error(Parse.Error.INVALID_QUERY, '$relatedTo operator is not allowed');
+      }
       // The owning reference and relation key must be well-formed strings. A
       // non-string objectId (e.g. a query operator such as `{$gt: ''}`) would
       // pass `authorizeRelatedToQuery` existentially against any readable owner
@@ -1373,6 +1347,37 @@ class DatabaseController {
           });
         })
         .then(() => {});
+    }
+    // The members of every logical operator are reduced. A logical operator with a value that is
+    // not an array is left as it is, so that validateQuery answers with the INVALID_QUERY error
+    // instead of an error that is thrown here.
+    const members = [];
+    try {
+      for (const operator of queryOperators) {
+        if (!Array.isArray(query[operator])) {
+          continue;
+        }
+        for (const aQuery of query[operator]) {
+          members.push(
+            this.reduceRelationKeys(
+              className,
+              aQuery,
+              queryOptions,
+              auth,
+              aclGroup,
+              isMaster,
+              schemaController
+            )
+          );
+        }
+      }
+    } catch (error) {
+      // A member that fails at once ends the loop. Its error is passed on as a rejection, so that
+      // the members before it, which may be rejected later, are not left without a handler.
+      members.push(Promise.reject(error));
+    }
+    if (members.length > 0) {
+      return Promise.all(members).then(() => {});
     }
   }
 
@@ -1815,8 +1820,9 @@ class DatabaseController {
       }
     } while (repeat);
     if (query.$or.length === 1) {
-      query = { ...query, ...query.$or[0] };
-      delete query.$or;
+      // The remaining query takes the place of the `$or` and keeps an `$or` of its own
+      const { $or, ...others } = query;
+      query = { ...others, ...$or[0] };
     }
     return query;
   }
@@ -1850,8 +1856,9 @@ class DatabaseController {
       }
     } while (repeat);
     if (query.$and.length === 1) {
-      query = { ...query, ...query.$and[0] };
-      delete query.$and;
+      // The remaining query takes the place of the `$and` and keeps an `$and` of its own
+      const { $and, ...others } = query;
+      query = { ...others, ...$and[0] };
     }
     return query;
   }
@@ -1941,8 +1948,9 @@ class DatabaseController {
         if (Object.prototype.hasOwnProperty.call(query, key)) {
           return this.reduceAndOperation({ $and: [queryClause, query] });
         }
-        // otherwise just add the constaint
-        return Object.assign({}, query, queryClause);
+        // otherwise just add the constraint; unlike `Object.assign`, the spread keeps a `__proto__` key
+        // of the query as an own key, so that `validateQuery` rejects it
+        return { ...query, ...queryClause };
       });
 
       return queries.length === 1 ? queries[0] : this.reduceOrOperation({ $or: queries });

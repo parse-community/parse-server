@@ -11,6 +11,7 @@ var passwordCrypto = require('./password');
 var Parse = require('parse/node');
 var triggers = require('./triggers');
 const util = require('util');
+const crypto = require('crypto');
 import RestQuery from './RestQuery';
 import _ from 'lodash';
 import logger from './logger';
@@ -28,6 +29,186 @@ const arrayOperations = ['Add', 'AddUnique', 'Remove'];
 
 // Array positions that the dot notation keys of a write may skip
 const maxSkippedArrayPositions = 10000;
+
+// A key of the values of an operation that is longer than this is replaced by its digest, which
+// keeps the keys short. Measured for the string values that fill a body of 20 MB: the digests
+// take 0.1 s at this length and less for longer values, and a shorter key is cheaper to keep.
+const maxKeyLength = 1024;
+
+// The entries of an object in the order of their keys, which gives objects with the same
+// entries the same JSON text, in whatever order their keys were written
+const keysInOrder = (key, value) => {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return value;
+  }
+  return Object.fromEntries(
+    Object.keys(value)
+      .sort()
+      .map(name => [name, value[name]])
+  );
+};
+
+// Whether two values are the same but for the sign of a zero, which util.isDeepStrictEqual
+// tells apart and the database does not. Looks into plain arrays and plain objects only; any
+// other object is the same as itself alone.
+const sameButForZeroSign = (a, b) => {
+  if (a === b) {
+    return true;
+  }
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
+    return false;
+  }
+  const prototype = Object.getPrototypeOf(a);
+  if (prototype !== Object.getPrototypeOf(b) || Array.isArray(a) !== Array.isArray(b)) {
+    return false;
+  }
+  if (Array.isArray(a)) {
+    if (prototype !== Array.prototype || a.length !== b.length) {
+      return false;
+    }
+    for (let i = 0; i < a.length; i++) {
+      if (!sameButForZeroSign(a[i], b[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (prototype !== Object.prototype && prototype !== null) {
+    return false;
+  }
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every(key => Object.hasOwn(b, key) && sameButForZeroSign(a[key], b[key]))
+  );
+};
+
+// The values without the repeated ones, the first of each. The time grows with the size of the
+// values and not with the square of their number: a key finds the earlier value that a value
+// may repeat, which is the first letter of its type and its text for a value that is no object,
+// and its JSON text with the keys in order for an object. The two values then decide, since one
+// text can stand for different values, such as an array of null and an array of a number that
+// is not finite; of such values, only the first is found again. A zero and a negative zero are
+// one value.
+const uniqueValues = values => {
+  const first = new Map();
+  return values.filter(value => {
+    const isObject = value !== null && typeof value === 'object';
+    let key = isObject ? JSON.stringify(value, keysInOrder) : `${(typeof value)[0]}${value}`;
+    if (key.length > maxKeyLength) {
+      // The digest is taken of the UTF-8 form of a key, which is the same for every lone
+      // surrogate, so a key with one is written as a JSON text first, which names it
+      key = `#${crypto.hash('sha256', key.isWellFormed() ? key : JSON.stringify(key), 'base64')}`;
+    }
+    if (!first.has(key)) {
+      first.set(key, value);
+      return true;
+    }
+    const earlier = first.get(key);
+    return !(isObject
+      ? util.isDeepStrictEqual(earlier, value) || sameButForZeroSign(earlier, value)
+      : earlier === value);
+  });
+};
+
+// Leaves each value of an AddUnique of the data once
+const deduplicateAddUnique = data => {
+  for (const value of Object.values(data)) {
+    if (value?.__op === 'AddUnique' && Array.isArray(value.objects)) {
+      try {
+        value.objects = uniqueValues(value.objects);
+      } catch {
+        // The values stay as they are if they cannot be compared, for example if one of them
+        // has no JSON text or is nested deeper than the stack allows
+      }
+    }
+  }
+};
+
+// The deepest level at which the check of the data of a write still enters a value when no
+// depth limit is set. The copy of the data that follows the check gives up far earlier,
+// measured at about 2,600 nested objects and 3,900 nested arrays, and the way down to this
+// level takes about 12 MB.
+const maxCheckedDataDepth = 100000;
+
+// Rejects the data of a write that exceeds a limit of the requestComplexity options, in one
+// pass that ends at the first limit that is exceeded. The data is the first nesting level,
+// and every key and every array element is an entry.
+const validateDataComplexity = (data, config, auth) => {
+  const {
+    dataDepth = -1,
+    dataArrayLength = -1,
+    dataObjectKeys = -1,
+    dataEntries = -1,
+  } = config.requestComplexity || {};
+  if (
+    auth.isMaster ||
+    auth.isMaintenance ||
+    data === null ||
+    typeof data !== 'object' ||
+    (dataDepth === -1 && dataArrayLength === -1 && dataObjectKeys === -1 && dataEntries === -1)
+  ) {
+    return;
+  }
+  const exceeds = (count, limit) => limit !== -1 && count > limit;
+  const reject = message => {
+    throw new Parse.Error(Parse.Error.OBJECT_TOO_LARGE, message);
+  };
+  // The values from the data down to the one whose children are visited, each with its keys
+  // and the position of its next key
+  const path = [];
+  const pathKeys = [];
+  const pathPositions = [];
+  const onPath = new Set();
+  let entries = 0;
+  const enter = value => {
+    const isArray = Array.isArray(value);
+    const keys = isArray ? value : Object.keys(value);
+    if (isArray && exceeds(keys.length, dataArrayLength)) {
+      reject(
+        `Number of array elements (${keys.length}) exceeds maximum allowed (${dataArrayLength})`
+      );
+    }
+    if (!isArray && exceeds(keys.length, dataObjectKeys)) {
+      reject(`Number of object keys (${keys.length}) exceeds maximum allowed (${dataObjectKeys})`);
+    }
+    entries += keys.length;
+    if (exceeds(entries, dataEntries)) {
+      reject(`Number of keys and array elements exceeds maximum allowed (${dataEntries})`);
+    }
+    path.push(value);
+    pathKeys.push(keys);
+    pathPositions.push(0);
+    onPath.add(value);
+  };
+  enter(data);
+  while (path.length > 0) {
+    const last = path.length - 1;
+    const value = path[last];
+    const keys = pathKeys[last];
+    if (pathPositions[last] === keys.length) {
+      onPath.delete(path.pop());
+      pathKeys.pop();
+      pathPositions.pop();
+      continue;
+    }
+    const key = keys[pathPositions[last]++];
+    const child = keys === value ? key : value[key];
+    if (child === null || typeof child !== 'object') {
+      continue;
+    }
+    // Data that contains itself has no end and cannot be written, which a later step finds
+    if (onPath.has(child)) {
+      return;
+    }
+    if (exceeds(path.length + 1, dataDepth)) {
+      reject(`Data nesting depth exceeds maximum allowed depth of ${dataDepth}`);
+    }
+    if (dataDepth !== -1 || path.length < maxCheckedDataDepth) {
+      enter(child);
+    }
+  }
+};
 
 // What the routines of a trigger object know of its write: the keys that the request
 // writes with an array operation, whether the write has its response, and whether a key
@@ -75,6 +256,9 @@ function RestWrite(config, auth, className, query, data, originalData, context, 
     this.runOptions.action = action;
   }
 
+  // Before anything reads or copies the data
+  validateDataComplexity(data, config, auth);
+
   if (!query) {
     if (this.config.allowCustomObjectId) {
       if (Object.prototype.hasOwnProperty.call(data, 'objectId') && !data.objectId) {
@@ -104,6 +288,8 @@ function RestWrite(config, auth, className, query, data, originalData, context, 
   // copy
   this.query = structuredClone(query);
   this.data = structuredClone(data);
+  // An AddUnique adds each of its values once, also to a new object and in the response
+  deduplicateAddUnique(this.data);
   // The client's dot notation keys and computed operations, before triggers change the data
   this.requestOperations = Object.keys(this.data)
     .filter(key => key.includes('.') || computedOperations.includes(this.data[key]?.__op))
@@ -151,6 +337,9 @@ RestWrite.prototype.execute = function () {
       return this.validateAuthData();
     })
     .then(() => {
+      return this.dropLoginFields();
+    })
+    .then(() => {
       return this.checkRestrictedFields();
     })
     .then(() => {
@@ -189,6 +378,9 @@ RestWrite.prototype.execute = function () {
     })
     .then(() => {
       return this.runDatabaseOperation();
+    })
+    .then(() => {
+      return this.clearRoleCacheIfNeeded();
     })
     .then(() => {
       return this.createSessionTokenIfNeeded();
@@ -377,6 +569,8 @@ RestWrite.prototype.runBeforeSaveTrigger = function () {
     })
     .then(response => {
       if (response && response.object) {
+        // The trigger can add values to an AddUnique
+        deduplicateAddUnique(response.object);
         this.storage.fieldsChangedByTrigger = _.reduce(
           response.object,
           (result, value, key) => {
@@ -434,7 +628,8 @@ RestWrite.prototype.runBeforeLoginTrigger = async function (userData) {
 };
 
 RestWrite.prototype.setRequiredFieldsIfNeeded = function () {
-  if (this.data) {
+  // A login with auth data creates no object that takes default values or needs required fields
+  if (this.data && !this.storage.loginResponse) {
     return this.validSchemaController.getAllClasses().then(allClasses => {
       const schema = allClasses.find(oneClass => oneClass.className === this.className);
       const setRequiredFieldIfNeeded = (fieldName, setDefault) => {
@@ -807,6 +1002,15 @@ RestWrite.prototype.handleAuthData = async function (authData) {
   }
 };
 
+// A login with auth data stores only the auth data of the request, which handleAuthData has
+// done. The other fields of the request are dropped, so that no later step validates them,
+// adds them to the schema or passes them to a trigger or to LiveQuery.
+RestWrite.prototype.dropLoginFields = function () {
+  if (this.storage.loginResponse) {
+    this.data = { objectId: this.data.objectId, authData: this.data.authData };
+  }
+};
+
 // Rejects internal fields in client-supplied data
 RestWrite.prototype.checkInternalFields = function () {
   if (this.auth.isMaster || this.auth.isMaintenance) {
@@ -824,7 +1028,12 @@ RestWrite.prototype.checkRestrictedFields = async function () {
     return;
   }
 
-  if (!this.auth.isMaintenance && !this.auth.isMaster && 'emailVerified' in this.data) {
+  if (
+    !this.auth.isMaintenance &&
+    !this.auth.isMaster &&
+    // Also a dot notation key below the field
+    Object.keys(this.data).some(key => key.split('.')[0] === 'emailVerified')
+  ) {
     throw createSanitizedError(
       Parse.Error.OPERATION_FORBIDDEN,
       "Clients aren't allowed to manually update email verification.",
@@ -835,7 +1044,8 @@ RestWrite.prototype.checkRestrictedFields = async function () {
 
 // Validates the create or update class-level permission before schema validation
 RestWrite.prototype.validateWritePermission = async function () {
-  if (this.auth.isMaster || this.auth.isMaintenance) {
+  // A login with auth data creates no object, so it needs no create permission
+  if (this.storage.loginResponse || this.auth.isMaster || this.auth.isMaintenance) {
     return;
   }
   const schemaController = await this.config.database.loadSchema();
@@ -1024,7 +1234,8 @@ RestWrite.prototype.getCreatedWith = function () {
 */
 RestWrite.prototype._validateEmail = function () {
   if (!this.data.email || this.data.email.__op === 'Delete') {
-    return Promise.resolve();
+    // The email is removed
+    return 'email' in this.data ? this._resetEmailVerification() : Promise.resolve();
   }
   // Validate basic email address format in linear time
   if (!this.data.email.match(/^.[^@\n\r\u2028\u2029]*@.+$/)) {
@@ -1069,7 +1280,52 @@ RestWrite.prototype._validateEmail = function () {
         };
         return this.config.userController.setEmailVerifyToken(this.data, request, this.storage);
       }
+    })
+    .then(verification => {
+      if (!verification) {
+        return this._resetEmailVerification();
+      }
     });
+};
+
+// An update writes the email without a new email verification, which would reset the verified
+// state: email verification is not set or does not apply to the update, or the email is removed.
+RestWrite.prototype._resetEmailVerification = async function () {
+  if (!this.query) {
+    return;
+  }
+  const [user = {}] = await this.config.database.find(
+    this.className,
+    { objectId: this.query.objectId },
+    { limit: 1, keys: ['email', 'emailVerified'] },
+    {},
+    this.validSchemaController
+  );
+  // As the database controller stores it
+  const stored = email =>
+    this.config.convertEmailToLowercase && typeof email === 'string' ? email.toLowerCase() : email;
+  const email = stored(this.data.email);
+  const state = {
+    _email_verify_token: { __op: 'Delete' },
+    _email_verify_token_expires_at: { __op: 'Delete' },
+    // An unset state stays unset. Neither value is a verified state, so the write also resets
+    // a state that was verified after the read.
+    emailVerified: user.emailVerified != null ? false : { __op: 'Delete' },
+  };
+  if (email && email === stored(user.email)) {
+    if (Object.keys(state).some(key => key in this.data)) {
+      // Values of the write itself, which the master key, the maintenance key or a beforeSave
+      // trigger have set, belong to this address: the write applies only while it is stored
+      this.storage.emailStored = user.email;
+    } else {
+      // Not written: the write would put the address back over a concurrent email change,
+      // whose verification token would then verify this address
+      this.storage.emailUnchanged = true;
+    }
+    return;
+  }
+  // The write keeps its own values
+  Object.assign(this.data, { ...state, ...this.data });
 };
 
 RestWrite.prototype._validatePasswordPolicy = function () {
@@ -1773,16 +2029,20 @@ RestWrite.prototype.expandFilesForExistingObjects = async function () {
   }
 };
 
+// Clears the role cache only after a role write succeeded, so that a rejected role write cannot clear the cache
+RestWrite.prototype.clearRoleCacheIfNeeded = function () {
+  if (this.className !== '_Role') {
+    return;
+  }
+  this.config.cacheController.role.clear();
+  if (this.config.liveQueryController) {
+    this.config.liveQueryController.clearCachedRoles(this.auth.user);
+  }
+};
+
 RestWrite.prototype.runDatabaseOperation = function () {
   if (this.response) {
     return;
-  }
-
-  if (this.className === '_Role') {
-    this.config.cacheController.role.clear();
-    if (this.config.liveQueryController) {
-      this.config.liveQueryController.clearCachedRoles(this.auth.user);
-    }
   }
 
   if (this.className === '_User' && this.query && this.auth.isUnauthenticated()) {
@@ -1871,8 +2131,10 @@ RestWrite.prototype.runDatabaseOperation = function () {
       return this.config.database
         .update(
           this.className,
-          this.query,
-          this.data,
+          this.storage.emailStored
+            ? { ...this.query, email: this.storage.emailStored }
+            : this.query,
+          this.storage.emailUnchanged ? _.omit(this.data, 'email') : this.data,
           this.runOptions,
           raw,
           false,
@@ -2922,10 +3184,10 @@ const appliedToEmpty = value => {
   switch (value?.__op) {
     case 'Increment':
       return value.amount;
+    // The values of the request, those of an AddUnique as deduplicateAddUnique left them
     case 'Add':
-      return value.objects;
     case 'AddUnique':
-      return _.uniqWith(value.objects, util.isDeepStrictEqual);
+      return value.objects;
     case 'Remove':
       return [];
     default:
@@ -2961,7 +3223,12 @@ RestWrite.prototype._setRequestPaths = function (response) {
     }
     let container = response;
     for (const segment of segments.slice(0, -1)) {
-      if (!hasOwn(container, segment) || !isContainer(container[segment])) {
+      // An array is a value of another key of the request, and no parent of this key
+      if (
+        !hasOwn(container, segment) ||
+        !isContainer(container[segment]) ||
+        Array.isArray(container[segment])
+      ) {
         container[segment] = {};
       }
       container = container[segment];
@@ -3085,10 +3352,12 @@ RestWrite.prototype.filterUnreadableFieldsInResponse = function () {
 RestWrite.prototype._updateResponseWithData = function (response, data, isFinalObject = false) {
   const stateController = Parse.CoreManager.getObjectStateController();
   const [pending] = stateController.getPendingOps(this.pendingOps.identifier);
+  // An internal field is returned only to the maintenance key
+  const isWithheld = key => key.charAt(0) === '_' && !this.auth.isMaintenance;
   let revertedData;
   const revertedPaths = [];
   for (const key in this.pendingOps.operations) {
-    if (pending[key]) {
+    if (pending[key] || isWithheld(key)) {
       continue;
     }
     // The SDK cannot apply an operation or a dot notation path to ACL
@@ -3141,6 +3410,9 @@ RestWrite.prototype._updateResponseWithData = function (response, data, isFinalO
     }
   }
   (this.storage.fieldsChangedByTrigger || []).forEach(fieldName => {
+    if (isWithheld(fieldName)) {
+      return;
+    }
     const dataValue = responseData[fieldName];
 
     if (!Object.prototype.hasOwnProperty.call(response, fieldName)) {
