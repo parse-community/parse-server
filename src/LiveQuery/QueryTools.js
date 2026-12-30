@@ -288,24 +288,36 @@ function matchesKeyConstraints(object, key, constraints) {
     if (compareTo?.__type) {
       compareTo = Parse._decode(key, compareTo);
     }
+    const isRange =
+      condition === '$lt' || condition === '$lte' || condition === '$gt' || condition === '$gte';
+    const missing = object[key] == null;
+    // As in MongoDB, a null bound matches no present value. Only the inclusive operators match a
+    // missing or null field.
+    if (isRange && compareTo == null) {
+      if (condition === '$lt' || condition === '$gt' || !missing) {
+        return false;
+      }
+      continue;
+    }
+    // A missing or null field never satisfies a range constraint with a bound.
     switch (condition) {
       case '$lt':
-        if (object[key] >= compareTo) {
+        if (missing || object[key] >= compareTo) {
           return false;
         }
         break;
       case '$lte':
-        if (object[key] > compareTo) {
+        if (missing || object[key] > compareTo) {
           return false;
         }
         break;
       case '$gt':
-        if (object[key] <= compareTo) {
+        if (missing || object[key] <= compareTo) {
           return false;
         }
         break;
       case '$gte':
-        if (object[key] < compareTo) {
+        if (missing || object[key] < compareTo) {
           return false;
         }
         break;

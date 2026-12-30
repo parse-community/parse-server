@@ -356,6 +356,41 @@ describe('matchesQuery', function () {
     expect(matchesQuery(player, q)).toBe(true);
   });
 
+  it('does not match range queries when the field is missing or null', function () {
+    const ranges = ['lessThan', 'lessThanOrEqualTo', 'greaterThan', 'greaterThanOrEqualTo'];
+    const missing = { id: new Id('Person', 'O1'), name: 'Bill' };
+    const nulled = { id: new Id('Person', 'O2'), name: 'Bill', score: null };
+    for (const range of ranges) {
+      const q = new Parse.Query('Person');
+      q[range]('score', 10);
+      expect(matchesQuery(missing, q)).withContext(`${range} with missing score`).toBe(false);
+      expect(matchesQuery(nulled, q)).withContext(`${range} with null score`).toBe(false);
+    }
+    // With a null bound, as in MongoDB, the inclusive operators match a missing or null field and
+    // the strict ones match nothing.
+    for (const range of ['lessThanOrEqualTo', 'greaterThanOrEqualTo']) {
+      const q = new Parse.Query('Person');
+      q[range]('score', null);
+      expect(matchesQuery(missing, q)).withContext(`${range} null bound`).toBe(true);
+      expect(matchesQuery(nulled, q)).withContext(`${range} null bound, null score`).toBe(true);
+    }
+    for (const range of ['lessThan', 'greaterThan']) {
+      const q = new Parse.Query('Person');
+      q[range]('score', null);
+      expect(matchesQuery(missing, q)).withContext(`${range} null bound`).toBe(false);
+      expect(matchesQuery(nulled, q)).withContext(`${range} null bound, null score`).toBe(false);
+    }
+    // A present value never satisfies a range with a null bound, whatever its sign.
+    for (const range of ranges) {
+      const q = new Parse.Query('Person');
+      q[range]('score', null);
+      for (const score of [-1, 0, 5]) {
+        const present = { id: new Id('Person', 'O3'), name: 'Bill', score };
+        expect(matchesQuery(present, q)).withContext(`${range} null bound, score ${score}`).toBe(false);
+      }
+    }
+  });
+
   it('matches an $or query', function () {
     const player = {
       id: new Id('Player', 'P1'),
