@@ -1288,54 +1288,8 @@ class DatabaseController {
     isMaster: boolean = false,
     schemaController: ?SchemaController.SchemaController
   ): ?Promise<void> {
-    if (query['$or']) {
-      return Promise.all(
-        query['$or'].map(aQuery => {
-          return this.reduceRelationKeys(
-            className,
-            aQuery,
-            queryOptions,
-            auth,
-            aclGroup,
-            isMaster,
-            schemaController
-          );
-        })
-      );
-    }
-    if (query['$and']) {
-      return Promise.all(
-        query['$and'].map(aQuery => {
-          return this.reduceRelationKeys(
-            className,
-            aQuery,
-            queryOptions,
-            auth,
-            aclGroup,
-            isMaster,
-            schemaController
-          );
-        })
-      );
-    }
-    if (Array.isArray(query['$nor'])) {
-      // Guard with Array.isArray (unlike the legacy $or/$and checks above) so a
-      // malformed non-array $nor still falls through to validateQuery and yields
-      // the existing INVALID_QUERY error instead of throwing here.
-      return Promise.all(
-        query['$nor'].map(aQuery => {
-          return this.reduceRelationKeys(
-            className,
-            aQuery,
-            queryOptions,
-            auth,
-            aclGroup,
-            isMaster,
-            schemaController
-          );
-        })
-      );
-    }
+    // The `$relatedTo` of the query itself is reduced first. Reducing it runs this function again,
+    // which then reduces the members of the logical operators.
     var relatedTo = query['$relatedTo'];
     if (relatedTo) {
       // `isMaster` is also true for a request with the maintenance key
@@ -1393,6 +1347,37 @@ class DatabaseController {
           });
         })
         .then(() => {});
+    }
+    // The members of every logical operator are reduced. A logical operator with a value that is
+    // not an array is left as it is, so that validateQuery answers with the INVALID_QUERY error
+    // instead of an error that is thrown here.
+    const members = [];
+    try {
+      for (const operator of queryOperators) {
+        if (!Array.isArray(query[operator])) {
+          continue;
+        }
+        for (const aQuery of query[operator]) {
+          members.push(
+            this.reduceRelationKeys(
+              className,
+              aQuery,
+              queryOptions,
+              auth,
+              aclGroup,
+              isMaster,
+              schemaController
+            )
+          );
+        }
+      }
+    } catch (error) {
+      // A member that fails at once ends the loop. Its error is passed on as a rejection, so that
+      // the members before it, which may be rejected later, are not left without a handler.
+      members.push(Promise.reject(error));
+    }
+    if (members.length > 0) {
+      return Promise.all(members).then(() => {});
     }
   }
 
@@ -1835,8 +1820,9 @@ class DatabaseController {
       }
     } while (repeat);
     if (query.$or.length === 1) {
-      query = { ...query, ...query.$or[0] };
-      delete query.$or;
+      // The remaining query takes the place of the `$or` and keeps an `$or` of its own
+      const { $or, ...others } = query;
+      query = { ...others, ...$or[0] };
     }
     return query;
   }
@@ -1870,8 +1856,9 @@ class DatabaseController {
       }
     } while (repeat);
     if (query.$and.length === 1) {
-      query = { ...query, ...query.$and[0] };
-      delete query.$and;
+      // The remaining query takes the place of the `$and` and keeps an `$and` of its own
+      const { $and, ...others } = query;
+      query = { ...others, ...$and[0] };
     }
     return query;
   }
