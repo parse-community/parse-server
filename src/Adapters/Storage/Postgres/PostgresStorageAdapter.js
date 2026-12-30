@@ -313,12 +313,13 @@ const joinTablesForSchema = schema => {
   return list;
 };
 
-// Whether a condition holds for a key that is not set in any row, as it does for a column that
-// is NULL in every row
+// Whether a condition holds for a key that is not set
 const holdsForUnsetKey = (operator, value) =>
   (operator === '$exists' && value === false) ||
   (operator === '$ne' && value !== null) ||
-  (operator === '$eq' && value === null);
+  (operator === '$eq' && value === null) ||
+  (operator === '$nin' && Array.isArray(value) && !value.includes(null)) ||
+  (operator === '$in' && Array.isArray(value) && value.includes(null));
 
 interface WhereClause {
   pattern: string;
@@ -346,15 +347,14 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
     const rootField = schema.fields[isNestedKey ? fieldName.split('.')[0] : fieldName];
     const isJsonKey =
       isNestedKey && !!rootField && (rootField.type === 'Object' || rootField.type === 'Array');
-    // A does not exist condition on a key that is not set in any row holds for every row. It needs
-    // no SQL, which would fail without a column. The key is skipped only if all of its conditions
-    // hold for such a key; otherwise the other conditions still apply.
-    const existsHolds =
-      (isNestedKey ? !isJsonKey : !rootField) && !!fieldValue && fieldValue.$exists === false;
-    if (
-      existsHolds &&
-      Object.keys(fieldValue).every(operator => holdsForUnsetKey(operator, fieldValue[operator]))
-    ) {
+    // A does not exist condition on a key that is not set in any row holds for every row. The
+    // other conditions of the key hold for every row as well, or no row matches. Neither case
+    // needs the column, which a field that was never set does not have.
+    if ((isNestedKey ? !isJsonKey : !rootField) && fieldValue && fieldValue.$exists === false) {
+      const operators = Object.keys(fieldValue);
+      if (!operators.every(operator => holdsForUnsetKey(operator, fieldValue[operator]))) {
+        patterns.push('FALSE');
+      }
       continue;
     }
     const authDataMatch = fieldName.match(/^_auth_data_([a-zA-Z0-9_]+)$/);
@@ -636,7 +636,7 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
       }
     }
 
-    if (typeof fieldValue.$exists !== 'undefined' && !existsHolds) {
+    if (typeof fieldValue.$exists !== 'undefined') {
       if (typeof fieldValue.$exists === 'object' && fieldValue.$exists.$relativeTime) {
         throw new Parse.Error(
           Parse.Error.INVALID_JSON,

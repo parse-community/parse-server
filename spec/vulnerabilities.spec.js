@@ -25120,11 +25120,13 @@ describe('Vulnerabilities', () => {
     });
 
     it('returns every object for a does not exist condition next to a condition that holds for a key that is not set', async () => {
-      // A not equal condition and an equal to null condition match an object without the key
+      // These conditions match an object without the key
       const conditions = [
         { $exists: false, $ne: 5 },
         { $exists: false, $eq: null },
-        { $exists: false, $ne: 5, $eq: null },
+        { $exists: false, $nin: [5] },
+        { $exists: false, $in: [5, null] },
+        { $exists: false, $ne: 5, $eq: null, $nin: [5] },
       ];
       for (const key of ['rank', 'extra.rank', 'name.x']) {
         for (const condition of conditions) {
@@ -25140,6 +25142,25 @@ describe('Vulnerabilities', () => {
       expect(names(await find('Doc', { archived: { $ne: true } }))).toEqual(['hidden', 'visible']);
       const { count } = await find('Doc', { archived: { $ne: true } }, { count: 1, limit: 0 });
       expect(count).toBe(2);
+    });
+
+    it('applies the other members of a logical operator next to a member that no object matches on a key that is not set', async () => {
+      for (const key of ['rank', 'extra.rank', 'name.x']) {
+        // No object has the key, so none matches a greater than condition on it
+        const none = { [key]: { $exists: false, $gt: 3 } };
+        expect(names(await find('Doc', none)))
+          .withContext(key)
+          .toEqual([]);
+        expect(names(await find('Doc', { $or: [none, { state: 'public' }] })))
+          .withContext(`${key}, $or`)
+          .toEqual(['visible']);
+        expect(names(await find('Doc', { $and: [none, { state: 'public' }] })))
+          .withContext(`${key}, $and`)
+          .toEqual([]);
+        expect(names(await find('Doc', { $nor: [none, { state: 'public' }] })))
+          .withContext(`${key}, $nor`)
+          .toEqual(['hidden']);
+      }
     });
 
     it('returns every object for a does not exist condition on a nested key of a field that is not an object', async () => {
