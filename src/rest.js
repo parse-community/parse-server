@@ -64,6 +64,8 @@ async function runFindTriggers(
     }
   }
 
+  restWhere = RestQuery.normalizeWhere(restWhere);
+
   // Run beforeFind trigger - may modify query or return objects directly
   let result = await triggers.maybeRunQueryTrigger(
     triggers.Types.beforeFind,
