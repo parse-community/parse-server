@@ -28,6 +28,26 @@ const ReadPreference = mongodb.ReadPreference;
 
 const MongoSchemaCollectionName = '_SCHEMA';
 
+// MongoDB uses error code 2 ("BadValue") when a query option is invalid.
+const MONGO_BAD_VALUE_ERROR_CODE = 2;
+
+// The message MongoDB sends when a query `hint` names an index that does not exist.
+const MONGO_INVALID_HINT_MESSAGE = 'hint provided does not correspond to an existing index';
+
+/**
+ * Checks whether a MongoDB error was caused by a query `hint`
+ * that names an index which does not exist.
+ *
+ * @param {Error} error The error returned by MongoDB.
+ * @returns {boolean} True if the error is an invalid hint error.
+ */
+function isInvalidHintError(error) {
+  if (!error || error.code !== MONGO_BAD_VALUE_ERROR_CODE) {
+    return false;
+  }
+  return typeof error.message === 'string' && error.message.includes(MONGO_INVALID_HINT_MESSAGE);
+}
+
 /**
  * Determines if a MongoDB error is a transient infrastructure error
  * (connection pool, network, server selection) as opposed to a query-level error.
@@ -303,6 +323,11 @@ export class MongoStorageAdapter implements StorageAdapter {
       delete this.database;
       delete this.connectionPromise;
       logger.error('Received unauthorized error', { error: error });
+    }
+
+    // A hint for a non-existent index is a client error, not a server error
+    if (isInvalidHintError(error)) {
+      throw new Parse.Error(Parse.Error.INVALID_QUERY, 'Invalid hint: index does not exist.');
     }
 
     // Transform infrastructure/transient errors into Parse.Error.INTERNAL_SERVER_ERROR

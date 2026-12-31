@@ -185,4 +185,50 @@ describe_only_db('mongo')('Parse.Query hint', () => {
     expect(queryPlanner.winningPlan.queryPlan.inputStage.inputStage.indexName).toBe('_id_');
     expect(queryPlanner.winningPlan.queryPlan.inputStage.inputStage.keyPattern).toEqual({ _id: 1 });
   });
+
+  it('query find with invalid hint returns invalid query error', async () => {
+    await new TestObject({ foo: 'bar' }).save();
+    const query = new Parse.Query('TestObject');
+    query.hint('index_does_not_exist');
+    await expectAsync(query.find()).toBeRejectedWith(
+      new Parse.Error(Parse.Error.INVALID_QUERY, 'Invalid hint: index does not exist.')
+    );
+  });
+
+  it('query count with invalid hint returns invalid query error', async () => {
+    await new TestObject({ foo: 'bar' }).save();
+    const query = new Parse.Query('TestObject');
+    query.equalTo('foo', 'bar');
+    query.hint('index_does_not_exist');
+    await expectAsync(query.count()).toBeRejectedWith(
+      new Parse.Error(Parse.Error.INVALID_QUERY, 'Invalid hint: index does not exist.')
+    );
+  });
+
+  it('query find with invalid hint (rest) returns 400', async () => {
+    await new TestObject({ foo: 'bar' }).save();
+    const options = Object.assign({}, masterKeyOptions, {
+      url: Parse.serverURL + '/classes/TestObject',
+      qs: { hint: 'index_does_not_exist' },
+    });
+    const response = await request(options).catch(e => e);
+    expect(response.status).toBe(400);
+    expect(response.data.code).toBe(Parse.Error.INVALID_QUERY);
+    expect(response.data.error).toBe('Invalid hint: index does not exist.');
+  });
+
+  it('query aggregate with invalid hint (rest) returns 400', async () => {
+    await new TestObject({ foo: 'bar' }).save();
+    const options = Object.assign({}, masterKeyOptions, {
+      url: Parse.serverURL + '/aggregate/TestObject',
+      qs: {
+        hint: 'index_does_not_exist',
+        $group: JSON.stringify({ _id: '$foo' }),
+      },
+    });
+    const response = await request(options).catch(e => e);
+    expect(response.status).toBe(400);
+    expect(response.data.code).toBe(Parse.Error.INVALID_QUERY);
+  });
+
 });
