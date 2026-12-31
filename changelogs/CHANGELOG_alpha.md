@@ -1,3 +1,31 @@
+# [9.13.0-alpha.15](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.14...9.13.0-alpha.15) (2026-12-31)
+
+
+### Bug Fixes
+
+* Query condition on the same field bypasses a condition that a `beforeFind` trigger adds on PostgreSQL ([GHSA-p94v-h56j-2pc2](https://github.com/parse-community/parse-server/security/advisories/GHSA-p94v-h56j-2pc2)) ([#11050](https://github.com/parse-community/parse-server/issues/11050)) ([ac4a6f3](https://github.com/parse-community/parse-server/commit/ac4a6f3a69876832e1da228225c9c39a45ae9abd))
+
+# [9.13.0-alpha.14](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.13...9.13.0-alpha.14) (2026-12-30)
+
+
+### Bug Fixes
+
+* Query condition on the same field bypasses a list or subquery condition that a `beforeFind` trigger adds ([GHSA-4h4q-xr73-xwxc](https://github.com/parse-community/parse-server/security/advisories/GHSA-4h4q-xr73-xwxc)) ([#11048](https://github.com/parse-community/parse-server/issues/11048)) ([c66bd1c](https://github.com/parse-community/parse-server/commit/c66bd1c372089ecc3230415d44a7875e87b16722))
+
+# [9.13.0-alpha.13](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.12...9.13.0-alpha.13) (2026-12-29)
+
+
+### Bug Fixes
+
+* Query with an array as conditions bypasses the conditions that a `beforeFind` trigger adds ([GHSA-7grr-rm6x-57r7](https://github.com/parse-community/parse-server/security/advisories/GHSA-7grr-rm6x-57r7)) ([#11047](https://github.com/parse-community/parse-server/issues/11047)) ([173b31b](https://github.com/parse-community/parse-server/commit/173b31b96eed695d9d1360721d560af2beba6cb3))
+
+# [9.13.0-alpha.12](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.11...9.13.0-alpha.12) (2026-12-28)
+
+
+### Bug Fixes
+
+* Sign-up with a dot notation key stores auth data without validation ([GHSA-pwmg-p9cj-33j5](https://github.com/parse-community/parse-server/security/advisories/GHSA-pwmg-p9cj-33j5)) ([#11036](https://github.com/parse-community/parse-server/issues/11036)) ([6d01b9d](https://github.com/parse-community/parse-server/commit/6d01b9d4ea626c76d711a0fa029c19a31b28491e))
+
 # [9.13.0-alpha.11](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.10...9.13.0-alpha.11) (2026-12-27)
 
 
