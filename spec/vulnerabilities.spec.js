@@ -24895,4 +24895,373 @@ describe('Vulnerabilities', () => {
       });
     });
   });
+
+  describe('(GHSA-p94v-h56j-2pc2) Query with a not null or a does not exist condition next to another condition of the same key', () => {
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+    };
+    const find = (className, where, options, extraHeaders) =>
+      request({
+        url: `http://localhost:8378/1/classes/${className}`,
+        headers: { ...headers, ...extraHeaders },
+        qs: { where: JSON.stringify(where), ...options },
+      }).then(
+        response => response.data,
+        error => error.data
+      );
+    const names = response => response.results.map(result => result.name).sort();
+    // The names of the objects of a response, or the code of its error
+    const outcome = response => (response.results ? names(response) : response.code);
+    // PostgreSQL has no SQL for some conditions and rejects a query with one of them
+    const unlessPostgres = expected =>
+      process.env.PARSE_SERVER_TEST_DB === 'postgres' ? Parse.Error.OPERATION_FORBIDDEN : expected;
+    const graphQL = (query, variables) =>
+      fetch('http://localhost:8378/graphql', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Parse-Application-Id': 'test',
+          'X-Parse-Javascript-Key': 'test',
+        },
+        body: JSON.stringify({ query, variables }),
+      }).then(response => response.json());
+    // Conditions on the key `state` that match the object `visible` only
+    const restrictions = {
+      containedIn: query => query.containedIn('state', ['public']),
+      notContainedIn: query => query.notContainedIn('state', ['internal']),
+      greaterThan: query => query.greaterThan('state', 'j'),
+      startsWith: query => query.startsWith('state', 'pub'),
+      matches: query => query.matches('state', '^pub'),
+    };
+    let visible;
+    let hidden;
+
+    beforeEach(async () => {
+      visible = new Parse.Object('Doc', {
+        name: 'visible',
+        state: 'public',
+        meta: { level: 5, state: 'public' },
+      });
+      hidden = new Parse.Object('Doc', {
+        name: 'hidden',
+        state: 'internal',
+        meta: { level: 1, state: 'internal' },
+      });
+      await Parse.Object.saveAll([visible, hidden]);
+    });
+
+    it('applies a condition of a beforeFind trigger and a not null condition of the request on the same key', async () => {
+      for (const [name, restrict] of Object.entries(restrictions)) {
+        Parse.Cloud.beforeFind('Doc', ({ query }) => {
+          restrict(query);
+        });
+        expect(names(await find('Doc', {})))
+          .withContext(name)
+          .toEqual(['visible']);
+        expect(names(await find('Doc', { state: { $ne: null } })))
+          .withContext(`${name}, not null`)
+          .toEqual(['visible']);
+        const { count } = await find('Doc', { state: { $ne: null } }, { count: 1, limit: 0 });
+        expect(count).withContext(`${name}, count`).toBe(1);
+      }
+    });
+
+    it('applies a condition of a beforeFind trigger and a not null condition of the request on the same key for every kind of caller', async () => {
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        query.containedIn('state', ['public']);
+      });
+      const user = await Parse.User.signUp('user', 'password');
+      const callers = {
+        'no session': {},
+        session: { 'X-Parse-Session-Token': user.getSessionToken() },
+        'master key': { 'X-Parse-Master-Key': 'test' },
+        'read-only master key': { 'X-Parse-Master-Key': 'read-only-test' },
+        'maintenance key': { 'X-Parse-Maintenance-Key': 'testing' },
+      };
+      for (const [context, extraHeaders] of Object.entries(callers)) {
+        expect(names(await find('Doc', { state: { $ne: null } }, {}, extraHeaders)))
+          .withContext(context)
+          .toEqual(['visible']);
+      }
+    });
+
+    it('applies a condition of a beforeFind trigger and a not null condition of a subquery on the same key', async () => {
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        query.containedIn('state', ['public']);
+      });
+      await Parse.Object.saveAll([
+        new Parse.Object('Note', { name: 'on visible', doc: visible, docName: 'visible' }),
+        new Parse.Object('Note', { name: 'on hidden', doc: hidden, docName: 'hidden' }),
+      ]);
+      const docs = { className: 'Doc', where: { state: { $ne: null } } };
+      expect(names(await find('Note', { doc: { $inQuery: docs } }))).toEqual(['on visible']);
+      expect(
+        names(await find('Note', { docName: { $select: { query: docs, key: 'name' } } }))
+      ).toEqual(['on visible']);
+    });
+
+    it('applies a condition of a beforeFind trigger and a does not exist condition of a GraphQL subquery on the same nested key', async () => {
+      await Parse.Object.saveAll([
+        new Parse.Object('Note', { name: 'on visible', docName: 'visible' }),
+        new Parse.Object('Note', { name: 'on hidden', docName: 'hidden' }),
+      ]);
+      await reconfigureServer({ mountGraphQL: true });
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        query.greaterThan('meta.level', 3);
+      });
+      const notes = async where => {
+        const response = await graphQL(
+          `query Find($where: Object!) {
+            notes(where: { docName: { inQueryKey: { query: { className: "Doc", where: $where }, key: "name" } } }) {
+              edges { node { name } }
+            }
+          }`,
+          { where }
+        );
+        expect(response.errors).toBeUndefined();
+        return response.data?.notes.edges.map(edge => edge.node.name);
+      };
+      expect(await notes({})).toEqual(['on visible']);
+      expect(await notes({ 'meta.level': { $exists: false } })).toEqual([]);
+    });
+
+    it('applies a condition of a beforeFind trigger and a does not exist condition of the request on the same nested key', async () => {
+      await new Parse.Object('Doc', { name: 'plain' }).save();
+      // Condition of the trigger, its key, the objects it allows, and those of them without the key
+      const nested = {
+        greaterThan: [query => query.greaterThan('meta.level', 3), 'meta.level', ['visible'], []],
+        notEqualTo: [
+          query => query.notEqualTo('meta.state', 'internal'),
+          'meta.state',
+          ['plain', 'visible'],
+          ['plain'],
+        ],
+      };
+      for (const [name, [restrict, key, allowed, withoutKey]] of Object.entries(nested)) {
+        Parse.Cloud.beforeFind('Doc', ({ query }) => {
+          restrict(query);
+        });
+        expect(names(await find('Doc', {})))
+          .withContext(name)
+          .toEqual(allowed);
+        expect(names(await find('Doc', { [key]: { $exists: false } })))
+          .withContext(`${name}, does not exist`)
+          .toEqual(withoutKey);
+        const { count } = await find('Doc', { [key]: { $exists: false } }, { count: 1, limit: 0 });
+        expect(count).withContext(`${name}, count`).toBe(withoutKey.length);
+      }
+    });
+
+    it('applies a condition of a beforeFind trigger and a does not exist condition of the request on a key that is not in the schema', async () => {
+      for (const key of ['rank', 'extra.rank']) {
+        Parse.Cloud.beforeFind('Doc', ({ query }) => {
+          query.greaterThan(key, 3);
+        });
+        expect(names(await find('Doc', {})))
+          .withContext(key)
+          .toEqual([]);
+        expect(names(await find('Doc', { [key]: { $exists: false } })))
+          .withContext(`${key}, does not exist`)
+          .toEqual([]);
+        const { count } = await find('Doc', { [key]: { $exists: false } }, { count: 1, limit: 0 });
+        expect(count).withContext(`${key}, count`).toBe(0);
+      }
+    });
+
+    it('returns the objects that match a not null condition and the other conditions of the key', async () => {
+      await new Parse.Object('Doc', { name: 'plain' }).save();
+      const conditions = [
+        [{ $ne: null }, ['hidden', 'visible']],
+        [{ $ne: null, $in: ['public'] }, ['visible']],
+        [{ $ne: null, $in: ['public', 'internal'] }, ['hidden', 'visible']],
+        [{ $ne: null, $nin: ['public'] }, ['hidden']],
+        [{ $ne: null, $gt: 'j' }, ['visible']],
+        [{ $ne: null, $regex: '^int' }, ['hidden']],
+        [{ $ne: null, $eq: 'internal' }, ['hidden']],
+        [{ $ne: null, $exists: true }, ['hidden', 'visible']],
+        [{ $ne: null, $exists: false }, []],
+      ];
+      for (const [condition, expected] of conditions) {
+        expect(names(await find('Doc', { state: condition })))
+          .withContext(JSON.stringify(condition))
+          .toEqual(expected);
+      }
+    });
+
+    it('returns the objects that match an exists or a not null condition on a nested key', async () => {
+      await Parse.Object.saveAll([
+        new Parse.Object('Doc', { name: 'plain' }),
+        new Parse.Object('Doc', { name: 'other key', meta: { other: 1 } }),
+        new Parse.Object('Doc', { name: 'null', meta: { level: null } }),
+      ]);
+      // A key that is set to null exists and is not different from null
+      const conditions = [
+        [{ $exists: true }, ['hidden', 'null', 'visible']],
+        [{ $exists: false }, ['other key', 'plain']],
+        [{ $ne: null }, ['hidden', 'visible']],
+        [{ $exists: true, $gt: 3 }, ['visible']],
+        [{ $exists: false, $gt: 3 }, []],
+        [{ $exists: false, $nin: [5] }, ['other key', 'plain']],
+        [{ $exists: false, $nin: [null] }, []],
+        [{ $exists: false, $nin: [[null]] }, []],
+        [{ $exists: false, $eq: null }, ['other key', 'plain']],
+        [{ $exists: false, $lte: null }, ['other key', 'plain']],
+        [{ $exists: false, $gte: null }, ['other key', 'plain']],
+        [{ $exists: false, $lt: null }, []],
+        [{ $exists: false, $in: [5, null] }, ['other key', 'plain']],
+        [{ $exists: false, $in: [[null]] }, ['other key', 'plain']],
+        [{ $ne: null, $gt: 3 }, ['visible']],
+        [{ $ne: null, $lt: 3 }, ['hidden']],
+      ];
+      for (const [condition, expected] of conditions) {
+        expect(names(await find('Doc', { 'meta.level': condition })))
+          .withContext(JSON.stringify(condition))
+          .toEqual(expected);
+      }
+    });
+
+    it('returns every object for a does not exist condition on a key that is not in the schema', async () => {
+      for (const key of ['rank', 'extra.rank']) {
+        expect(names(await find('Doc', { [key]: { $exists: false } })))
+          .withContext(`${key}, does not exist`)
+          .toEqual(['hidden', 'visible']);
+        expect(names(await find('Doc', { [key]: { $exists: true } })))
+          .withContext(`${key}, exists`)
+          .toEqual([]);
+      }
+    });
+
+    it('returns every object for a does not exist condition next to a condition that holds for a key that is not set', async () => {
+      // These conditions match an object without the key
+      const conditions = [
+        { $exists: false, $ne: 5 },
+        { $exists: false, $eq: null },
+        { $exists: false, $nin: [5] },
+        { $exists: false, $in: [5, null] },
+        { $exists: false, $ne: 5, $eq: null, $nin: [5] },
+      ];
+      for (const key of ['rank', 'extra.rank', 'name.x', 'meta.rank']) {
+        for (const condition of conditions) {
+          expect(names(await find('Doc', { [key]: condition })))
+            .withContext(`${key}, ${JSON.stringify(condition)}`)
+            .toEqual(['hidden', 'visible']);
+        }
+      }
+      // A beforeFind trigger and the request each add such a condition to a key without a column
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        query.doesNotExist('archived');
+      });
+      expect(names(await find('Doc', { archived: { $ne: true } }))).toEqual(['hidden', 'visible']);
+      const { count } = await find('Doc', { archived: { $ne: true } }, { count: 1, limit: 0 });
+      expect(count).toBe(2);
+    });
+
+    it('applies the other members of a logical operator next to a member that no object matches on a key that is not set', async () => {
+      for (const key of ['rank', 'extra.rank', 'name.x', 'meta.rank']) {
+        // No object has the key, so none matches a greater than condition on it
+        const none = { [key]: { $exists: false, $gt: 3 } };
+        expect(names(await find('Doc', none)))
+          .withContext(key)
+          .toEqual([]);
+        expect(names(await find('Doc', { $or: [none, { state: 'public' }] })))
+          .withContext(`${key}, $or`)
+          .toEqual(['visible']);
+        expect(names(await find('Doc', { $and: [none, { state: 'public' }] })))
+          .withContext(`${key}, $and`)
+          .toEqual([]);
+        expect(names(await find('Doc', { $nor: [none, { state: 'public' }] })))
+          .withContext(`${key}, $nor`)
+          .toEqual(['hidden']);
+      }
+    });
+
+    it('does not ignore a not contained in condition on a nested key next to another condition of the key', async () => {
+      // MongoDB applies the condition, PostgreSQL rejects the query
+      const expected = unlessPostgres(['visible']);
+      const others = [{ $exists: true }, { $ne: null }, { $ne: 'other' }, { $gt: 'a' }, { $regex: '.' }];
+      for (const other of others) {
+        const where = { 'meta.state': { ...other, $nin: ['internal'] } };
+        expect(outcome(await find('Doc', where)))
+          .withContext(JSON.stringify(other))
+          .toEqual(expected);
+      }
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        query.notContainedIn('meta.state', ['internal']);
+      });
+      for (const other of [undefined, ...others]) {
+        expect(outcome(await find('Doc', other ? { 'meta.state': other } : {})))
+          .withContext(`trigger, ${JSON.stringify(other)}`)
+          .toEqual(expected);
+      }
+      const counted = await find('Doc', { 'meta.state': { $exists: true } }, { count: 1, limit: 0 });
+      expect(counted.count ?? counted.code).toEqual(unlessPostgres(1));
+      // Both conditions come from the trigger
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        query.greaterThan('meta.level', 0).notContainedIn('meta.level', [1]);
+      });
+      expect(outcome(await find('Doc', {}))).toEqual(expected);
+    });
+
+    it('returns every object for an empty not contained in list on a nested key', async () => {
+      for (const condition of [{ $nin: [] }, { $nin: [], $exists: true }]) {
+        expect(outcome(await find('Doc', { 'meta.state': condition })))
+          .withContext(JSON.stringify(condition))
+          .toEqual(['hidden', 'visible']);
+      }
+    });
+
+    it('does not ignore a contains all condition on a key that is not an array field next to another condition of the key', async () => {
+      await Parse.Object.saveAll([
+        new Parse.Object('Tagged', {
+          name: 'visible',
+          kind: 'a',
+          meta: { tags: ['public', 'approved'] },
+        }),
+        new Parse.Object('Tagged', { name: 'hidden', kind: 'b', meta: { tags: ['internal'] } }),
+      ]);
+      // MongoDB applies the condition, PostgreSQL rejects the query
+      for (const other of [{ $exists: true }, { $ne: null }]) {
+        const nested = { 'meta.tags': { ...other, $all: ['public', 'approved'] } };
+        expect(outcome(await find('Tagged', nested)))
+          .withContext(`nested key, ${JSON.stringify(other)}`)
+          .toEqual(unlessPostgres(['visible']));
+        const text = { kind: { ...other, $all: ['a', 'q'] } };
+        expect(outcome(await find('Tagged', text)))
+          .withContext(`text field, ${JSON.stringify(other)}`)
+          .toEqual(unlessPostgres([]));
+      }
+      Parse.Cloud.beforeFind('Tagged', ({ query }) => {
+        query.containsAll('meta.tags', ['public', 'approved']);
+      });
+      expect(outcome(await find('Tagged', { 'meta.tags': { $exists: true } }))).toEqual(
+        unlessPostgres(['visible'])
+      );
+    });
+
+    it('returns every object for a does not exist condition on a nested key of a field that is not an object', async () => {
+      const typed = new Parse.Object('Typed', {
+        name: 'typed',
+        text: 'text',
+        number: 1,
+        flag: true,
+        date: new Date(),
+        pointer: visible,
+      });
+      await typed.save();
+      for (const field of ['text', 'number', 'flag', 'date', 'pointer']) {
+        const key = `${field}.x`;
+        expect(names(await find('Typed', { [key]: { $exists: false } })))
+          .withContext(`${key}, does not exist`)
+          .toEqual(['typed']);
+        expect(names(await find('Typed', { [key]: { $exists: true } })))
+          .withContext(`${key}, exists`)
+          .toEqual([]);
+        expect(names(await find('Typed', { [key]: { $ne: null } })))
+          .withContext(`${key}, not null`)
+          .toEqual([]);
+      }
+    });
+  });
 });

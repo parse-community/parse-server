@@ -313,6 +313,21 @@ const joinTablesForSchema = schema => {
   return list;
 };
 
+// The error for a condition that has no SQL
+const unsupportedQuery = fieldValue =>
+  new Parse.Error(
+    Parse.Error.OPERATION_FORBIDDEN,
+    `Postgres doesn't support this query type yet ${JSON.stringify(fieldValue)}`
+  );
+
+// Whether a condition holds for a key that is not set. A list in a list counts as its elements.
+const holdsForUnsetKey = (operator, value) =>
+  (operator === '$exists' && value === false) ||
+  (operator === '$ne' && value !== null) ||
+  ((operator === '$eq' || operator === '$lte' || operator === '$gte') && value === null) ||
+  (operator === '$nin' && Array.isArray(value) && !value.flat().includes(null)) ||
+  (operator === '$in' && Array.isArray(value) && value.flat().includes(null));
+
 interface WhereClause {
   pattern: string;
   values: Array<any>;
@@ -333,13 +348,27 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
       schema.fields && schema.fields[fieldName] && schema.fields[fieldName].type === 'Array';
     const initialPatternsLength = patterns.length;
     const fieldValue = query[fieldName];
-
-    // nothing in the schema, it's gonna blow up
-    if (!schema.fields[fieldName]) {
-      // as it won't exist
-      if (fieldValue && fieldValue.$exists === false) {
-        continue;
+    // A nested key is read from the JSON of an object or array field. In a field of another type
+    // and in a field without a column, a key is not set in any row.
+    const isNestedKey = fieldName.indexOf('.') >= 0;
+    const rootField = schema.fields[isNestedKey ? fieldName.split('.')[0] : fieldName];
+    const isJsonKey =
+      isNestedKey && !!rootField && (rootField.type === 'Object' || rootField.type === 'Array');
+    // A does not exist condition matches only rows in which the key is not set. The other
+    // conditions of the key hold for every such row, or no row matches, so they need no SQL. A
+    // key that is not set in any row needs no SQL either, and a field that was never set has no
+    // column.
+    if ((isNestedKey || !rootField) && fieldValue && fieldValue.$exists === false) {
+      const operators = Object.keys(fieldValue);
+      if (!operators.every(operator => holdsForUnsetKey(operator, fieldValue[operator]))) {
+        patterns.push('FALSE');
+      } else if (isJsonKey) {
+        // `->` is NULL only for a key that is not set, so a key that is set to null exists
+        patterns.push(`$${index}:raw IS NULL`);
+        values.push(transformDotFieldToComponents(fieldName).join('->'));
+        index += 1;
       }
+      continue;
     }
     const authDataMatch = fieldName.match(/^_auth_data_([a-zA-Z0-9_]+)$/);
     if (authDataMatch) {
@@ -433,10 +462,10 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
         patterns.push(`NOT array_contains($${index}:name, $${index + 1})`);
       } else {
         if (fieldValue.$ne === null) {
-          patterns.push(`$${index}:name IS NOT NULL`);
-          values.push(fieldName);
+          // The other conditions of the key apply as well
+          patterns.push(`$${index}:${isJsonKey ? 'raw' : 'name'} IS NOT NULL`);
+          values.push(isJsonKey ? transformDotField(fieldName) : fieldName);
           index += 1;
-          continue;
         } else {
           // if not null, we need to manually exclude null
           if (fieldValue.$ne.__type === 'GeoPoint') {
@@ -463,7 +492,9 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
           }
         }
       }
-      if (fieldValue.$ne.__type === 'GeoPoint') {
+      if (fieldValue.$ne === null) {
+        // The not null condition has no value
+      } else if (fieldValue.$ne.__type === 'GeoPoint') {
         const point = fieldValue.$ne;
         values.push(fieldName, point.longitude, point.latitude);
         index += 3;
@@ -535,6 +566,10 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
           } else {
             // Handle Nested Dot Notation Above
             if (fieldName.indexOf('.') >= 0) {
+              // A not in list on a nested key has no SQL
+              if (notIn) {
+                throw unsupportedQuery(fieldValue);
+              }
               return;
             }
             const fieldType = schema.fields[fieldName]?.type;
@@ -615,6 +650,9 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
         patterns.push(`$${index}:name = $${index + 1}`);
         values.push(fieldName, fieldValue.$all[0].objectId);
         index += 2;
+      } else {
+        // A list of another length on a field that is not an array has no SQL
+        throw unsupportedQuery(fieldValue);
       }
     }
 
@@ -624,12 +662,16 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
           Parse.Error.INVALID_JSON,
           '$relativeTime can only be used with the $lt, $lte, $gt, and $gte operators'
         );
-      } else if (fieldValue.$exists) {
-        patterns.push(`$${index}:name IS NOT NULL`);
-      } else {
-        patterns.push(`$${index}:name IS NULL`);
       }
-      values.push(fieldName);
+      const nullTest = fieldValue.$exists ? 'IS NOT NULL' : 'IS NULL';
+      if (isJsonKey) {
+        // `->` is NULL only for a key that is not set, so a key that is set to null exists
+        patterns.push(`$${index}:raw ${nullTest}`);
+        values.push(transformDotFieldToComponents(fieldName).join('->'));
+      } else {
+        patterns.push(`$${index}:name ${nullTest}`);
+        values.push(fieldName);
+      }
       index += 1;
     }
 
@@ -910,10 +952,7 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
     });
 
     if (initialPatternsLength === patterns.length) {
-      throw new Parse.Error(
-        Parse.Error.OPERATION_FORBIDDEN,
-        `Postgres doesn't support this query type yet ${JSON.stringify(fieldValue)}`
-      );
+      throw unsupportedQuery(fieldValue);
     }
   }
   values = values.map(transformValue);
