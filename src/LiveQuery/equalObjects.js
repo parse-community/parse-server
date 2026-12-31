@@ -11,7 +11,7 @@ function equalObjects(a, b, keyCounts) {
   if (typeof a !== typeof b) {
     return false;
   }
-  if (typeof a !== 'object') {
+  if (typeof a !== 'object' || a === null || b === null) {
     return a === b;
   }
   if (a === b) {
