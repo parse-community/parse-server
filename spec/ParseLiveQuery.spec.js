@@ -1068,6 +1068,49 @@ describe('ParseLiveQuery', function () {
     });
   });
 
+  it('rejects master key from an IP address not in masterKeyIps', async () => {
+    await reconfigureServer({
+      masterKeyIps: ['10.0.0.1'],
+      liveQuery: {
+        classNames: ['TestObject'],
+      },
+      liveQueryServerOptions: {
+        keyPairs: { masterKey: Parse.masterKey },
+      },
+      startLiveQueryServer: true,
+      verbose: false,
+      silent: true,
+    });
+    const client = await Parse.CoreManager.getLiveQueryController().getDefaultLiveQueryClient();
+    const connectPromise = client.connectPromise;
+    client.open();
+    await expectAsync(connectPromise).toBeRejectedWith(
+      new Parse.Error(4, 'Key in request is not valid')
+    );
+    await client.close();
+  });
+
+  it('accepts master key from an IP address in masterKeyIps', async () => {
+    await reconfigureServer({
+      masterKeyIps: ['0.0.0.0/0', '::0'],
+      liveQuery: {
+        classNames: ['TestObject'],
+      },
+      liveQueryServerOptions: {
+        keyPairs: { masterKey: Parse.masterKey },
+      },
+      startLiveQueryServer: true,
+      verbose: false,
+      silent: true,
+    });
+    const client = await Parse.CoreManager.getLiveQueryController().getDefaultLiveQueryClient();
+    client.on('error', error => fail(error));
+    await new Promise(resolve => {
+      client.on('open', resolve);
+      client.open();
+    });
+  });
+
   it('should not broadcast event to client with invalid session token - avisory GHSA-2xm2-xj2q-qgpj', async done => {
     await reconfigureServer({
       liveQuery: {

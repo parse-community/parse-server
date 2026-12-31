@@ -13,7 +13,7 @@ export class ParseWebSocketServer {
     wss.onListen = () => {
       logger.info('Parse LiveQuery Server started running');
     };
-    wss.onConnection = ws => {
+    wss.onConnection = (ws, request) => {
       ws.waitingForPong = false;
       ws.on('pong', () => {
         ws.waitingForPong = false;
@@ -22,7 +22,7 @@ export class ParseWebSocketServer {
         logger.error(error.message);
         logger.error(inspect(ws, false));
       });
-      onConnect(new ParseWebSocket(ws));
+      onConnect(new ParseWebSocket(ws, request?.socket?.remoteAddress));
       // Send ping to client periodically
       const pingIntervalId = setInterval(() => {
         if (!ws.waitingForPong) {
@@ -50,9 +50,12 @@ export class ParseWebSocketServer {
 
 export class ParseWebSocket extends events.EventEmitter {
   ws: any;
+  clientIp: ?string;
 
-  constructor(ws: any) {
+  constructor(ws: any, clientIp: ?string) {
     super();
+    // The IP address of the socket peer, used to check the master key against `masterKeyIps`
+    this.clientIp = clientIp;
     ws.onmessage = request =>
       this.emit('message', request && request.data ? request.data : request);
     ws.onclose = () => this.emit('disconnect');

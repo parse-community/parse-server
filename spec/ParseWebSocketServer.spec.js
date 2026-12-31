@@ -37,6 +37,24 @@ describe('ParseWebSocketServer', function () {
     }, 10);
   });
 
+  it('passes the client IP address of the connection', function () {
+    const onConnectCallback = jasmine.createSpy('onConnectCallback');
+    const http = require('http');
+    const server = http.createServer();
+    const parseWebSocketServer = new ParseWebSocketServer(server, onConnectCallback, {
+      websocketTimeout: 5,
+    }).server;
+    const ws = new EventEmitter();
+    ws.ping = () => {};
+    ws.terminate = () => {};
+
+    parseWebSocketServer.onConnection(ws, { socket: { remoteAddress: '10.0.0.1' } });
+
+    const parseWebSocket = onConnectCallback.calls.mostRecent().args[0];
+    expect(parseWebSocket.clientIp).toBe('10.0.0.1');
+    server.close();
+  });
+
   it('can handle error event', async () => {
     jasmine.restoreLibrary('ws', 'Server');
     const WebSocketServer = require('ws').Server;
