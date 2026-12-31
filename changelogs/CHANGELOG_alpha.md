@@ -1,3 +1,10 @@
+# [9.13.0-alpha.15](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.14...9.13.0-alpha.15) (2026-12-31)
+
+
+### Bug Fixes
+
+* Query condition on the same field bypasses a condition that a `beforeFind` trigger adds on PostgreSQL ([GHSA-p94v-h56j-2pc2](https://github.com/parse-community/parse-server/security/advisories/GHSA-p94v-h56j-2pc2)) ([#11050](https://github.com/parse-community/parse-server/issues/11050)) ([ac4a6f3](https://github.com/parse-community/parse-server/commit/ac4a6f3a69876832e1da228225c9c39a45ae9abd))
+
 # [9.13.0-alpha.14](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.13...9.13.0-alpha.14) (2026-12-30)
 
 
