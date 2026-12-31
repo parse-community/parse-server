@@ -673,6 +673,32 @@ describe('server', () => {
   });
 
 
+  it('should not authenticate a request without master key as master if masterKey function returns no key', async () => {
+    for (const noKey of [undefined, null, '']) {
+      let masterKey = 'test';
+      await reconfigureServer({ masterKey: () => masterKey, masterKeyTtl: 1000 });
+      await new Parse.Object('TestObject').save();
+
+      // Expire the cached master key and let the function return no key
+      masterKey = noKey;
+      Config.get(Parse.applicationId).masterKeyCache.expiresAt = new Date(0);
+
+      const headers = {
+        'X-Parse-Application-Id': 'test',
+        'X-Parse-REST-API-Key': 'rest',
+      };
+      if (noKey === '') {
+        headers['X-Parse-Master-Key'] = '';
+      }
+      const response = await request({
+        url: 'http://localhost:8378/1/schemas',
+        headers,
+      }).catch(e => e);
+      expect(response.status).not.toBe(200);
+      expect(response.data?.results).toBeUndefined();
+    }
+  });
+
   it('should not fail when Google signin is introduced with clientId', done => {
     const jwt = require('jsonwebtoken');
     const authUtils = require('../lib/Adapters/Auth/utils');

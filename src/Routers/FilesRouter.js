@@ -357,7 +357,8 @@ export class FilesRouter {
         return;
       }
       const masterKey = await config.loadMasterKey();
-      if (req.get('X-Parse-Master-Key') !== masterKey) {
+      // A request without master key must not match a master key that is not set
+      if (!masterKey || req.get('X-Parse-Master-Key') !== masterKey) {
         const error = createSanitizedHttpError(403, 'unauthorized: master key is required', config);
         res.status(error.status);
         res.json({ error: error.message });
