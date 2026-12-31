@@ -457,31 +457,35 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
     }
 
     if (fieldValue.$ne !== undefined) {
+      // Do not mutate the query: the same query object is reused for the
+      // count query after the find query, so rewriting $ne in place would
+      // wrap the already serialized value a second time.
+      let neValue = fieldValue.$ne;
       if (isArrayField) {
-        fieldValue.$ne = JSON.stringify([fieldValue.$ne]);
+        neValue = JSON.stringify([neValue]);
         patterns.push(`NOT array_contains($${index}:name, $${index + 1})`);
       } else {
-        if (fieldValue.$ne === null) {
+        if (neValue === null) {
           // The other conditions of the key apply as well
           patterns.push(`$${index}:${isJsonKey ? 'raw' : 'name'} IS NOT NULL`);
           values.push(isJsonKey ? transformDotField(fieldName) : fieldName);
           index += 1;
         } else {
           // if not null, we need to manually exclude null
-          if (fieldValue.$ne.__type === 'GeoPoint') {
+          if (neValue.__type === 'GeoPoint') {
             patterns.push(
               `($${index}:name <> POINT($${index + 1}, $${index + 2}) OR $${index}:name IS NULL)`
             );
           } else {
             if (fieldName.indexOf('.') >= 0) {
-              const castType = toPostgresValueCastType(fieldValue.$ne);
+              const castType = toPostgresValueCastType(neValue);
               const constraintFieldName = castType
                 ? `CAST (($${index}:raw) AS ${castType})`
                 : `$${index}:raw`;
               patterns.push(
                 `(${constraintFieldName} <> $${index + 1} OR ${constraintFieldName} IS NULL)`
               );
-            } else if (typeof fieldValue.$ne === 'object' && fieldValue.$ne.$relativeTime) {
+            } else if (typeof neValue === 'object' && neValue.$relativeTime) {
               throw new Parse.Error(
                 Parse.Error.INVALID_JSON,
                 '$relativeTime can only be used with the $lt, $lte, $gt, and $gte operators'
@@ -492,16 +496,16 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
           }
         }
       }
-      if (fieldValue.$ne === null) {
+      if (neValue === null) {
         // The not null condition has no value
-      } else if (fieldValue.$ne.__type === 'GeoPoint') {
-        const point = fieldValue.$ne;
+      } else if (neValue.__type === 'GeoPoint') {
+        const point = neValue;
         values.push(fieldName, point.longitude, point.latitude);
         index += 3;
       } else {
         // TODO: support arrays
         const name = fieldName.indexOf('.') >= 0 ? transformDotField(fieldName) : fieldName;
-        values.push(name, fieldValue.$ne);
+        values.push(name, neValue);
         index += 2;
       }
     }
@@ -627,6 +631,8 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
     }
 
     if (Array.isArray(fieldValue.$all) && isArrayField) {
+      // Do not mutate the query, it is reused for the count query (see $ne).
+      let allValue = fieldValue.$all;
       if (isAnyValueRegexStartsWith(fieldValue.$all)) {
         if (!isAllValuesRegexOrNone(fieldValue.$all)) {
           throw new Parse.Error(
@@ -635,15 +641,14 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
           );
         }
 
-        for (let i = 0; i < fieldValue.$all.length; i += 1) {
-          const value = processRegexPattern(fieldValue.$all[i].$regex);
-          fieldValue.$all[i] = value.substring(1) + '%';
-        }
+        allValue = fieldValue.$all.map(
+          value => processRegexPattern(value.$regex).substring(1) + '%'
+        );
         patterns.push(`array_contains_all_regex($${index}:name, $${index + 1}::jsonb)`);
       } else {
         patterns.push(`array_contains_all($${index}:name, $${index + 1}::jsonb)`);
       }
-      values.push(fieldName, JSON.stringify(fieldValue.$all));
+      values.push(fieldName, JSON.stringify(allValue));
       index += 2;
     } else if (Array.isArray(fieldValue.$all)) {
       if (fieldValue.$all.length === 1) {
