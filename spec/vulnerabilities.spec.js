@@ -23862,4 +23862,1406 @@ describe('Vulnerabilities', () => {
       }
     });
   });
+
+  describe('(GHSA-pwmg-p9cj-33j5) Sign-up with a dot notation key below authData', () => {
+    const headers = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+      'Content-Type': 'application/json',
+    };
+    const masterKey = { 'X-Parse-Master-Key': 'test' };
+    const maintenanceKey = { 'X-Parse-Maintenance-Key': 'testing' };
+    const send = async (method, path, body, extraHeaders) => {
+      const response = await request({
+        method,
+        url: `${Parse.serverURL}${path}`,
+        headers: { ...headers, ...extraHeaders },
+        body: JSON.stringify(body),
+      }).catch(e => e);
+      return { status: response.status, data: response.data };
+    };
+    // An auth provider that accepts an ID only with the token that belongs to it
+    const idp = {
+      validateAppId: () => Promise.resolve(),
+      validateAuthData: ({ id, token }) =>
+        token === `token-of-${id}`
+          ? Promise.resolve()
+          : Promise.reject(new Parse.Error(Parse.Error.OBJECT_NOT_FOUND, 'Invalid token.')),
+    };
+    const user = { username: 'user', password: 'password' };
+    // A key that names the provider, with an ID at the provider as value
+    const key = { 'authData.idp': { id: 'id' } };
+    const signUp = (body, credentials) => send('POST', '/users', { ...user, ...body }, credentials);
+    // A login with the provider, which signs up the owner of the ID the first time
+    const logInWithProvider = id =>
+      send('POST', '/users', { authData: { idp: { id, token: `token-of-${id}` } } });
+    const logInWithPassword = () => send('POST', '/login', user);
+    // The stored users
+    const users = async () => (await send('GET', '/users', undefined, masterKey)).data.results;
+    const expectRejected = response => {
+      expect(response.status).toBe(400);
+      expect(response.data.code).toBe(Parse.Error.INVALID_KEY_NAME);
+    };
+    let beforeSave;
+    beforeEach(() => {
+      beforeSave = jasmine.createSpy('beforeSave');
+    });
+    // A beforeSave trigger of the user class changes how the server processes the key
+    const triggers = {
+      'without a beforeSave trigger': () => {},
+      'with a beforeSave trigger': () => Parse.Cloud.beforeSave(Parse.User, beforeSave),
+    };
+
+    for (const [triggerName, addTrigger] of Object.entries(triggers)) {
+      describe(triggerName, () => {
+        const configure = async options => {
+          await reconfigureServer({ auth: { idp }, ...options });
+          addTrigger();
+        };
+        // The spellings of a key that names an ID at the provider
+        const keys = {
+          'a provider': key,
+          'the ID of a provider': { 'authData.idp.id': 'id' },
+        };
+
+        for (const [keyName, body] of Object.entries(keys)) {
+          it(`rejects a sign-up with a key that names ${keyName}`, async () => {
+            await configure();
+            expectRejected(await signUp(body));
+            expect(beforeSave).not.toHaveBeenCalled();
+            expect(await users()).toEqual([]);
+            // The owner of the ID signs up with the provider, and the password gives no access
+            expect((await logInWithProvider('id')).status).toBe(201);
+            expect((await logInWithPassword()).status).toBe(404);
+          });
+        }
+
+        it('rejects a sign-up with a key whose value is a delete operation', async () => {
+          await configure();
+          expectRejected(await signUp({ 'authData.idp': { __op: 'Delete' } }));
+          expect(await users()).toEqual([]);
+        });
+
+        it('rejects a sign-up with a key that names a provider that is not configured', async () => {
+          await configure();
+          expectRejected(await signUp({ 'authData.mfa': { id: 'id' } }));
+          // The stored users can be queried
+          expect(await users()).toEqual([]);
+        });
+
+        it('rejects a sign-up with a key that names the anonymous provider if anonymous users are disabled', async () => {
+          await configure({ enableAnonymousUsers: false });
+          expectRejected(await signUp({ 'authData.anonymous': { id: 'id' } }));
+          expect(await users()).toEqual([]);
+        });
+
+        it('rejects a sign-up with a key and valid auth data of another provider', async () => {
+          await configure();
+          const response = await send('POST', '/users', {
+            authData: { anonymous: { id: '00000000-0000-4000-8000-000000000000' } },
+            ...key,
+          });
+          expectRejected(response);
+          expect(await users()).toEqual([]);
+        });
+
+        it('answers the same for an ID that is linked to a user and for one that is not', async () => {
+          await configure();
+          expect((await logInWithProvider('linked')).status).toBe(201);
+          const linked = await signUp({ 'authData.idp': { id: 'linked' } });
+          expectRejected(linked);
+          expect(linked).toEqual(await signUp({ 'authData.idp': { id: 'free' } }));
+        });
+
+        it('does not store the value of a key in a login with auth data', async () => {
+          await configure();
+          expect((await logInWithProvider('linked')).status).toBe(201);
+          const stored = await users();
+          // A login stores only the auth data that the auth adapter has validated
+          const response = await send('POST', '/users', {
+            authData: { idp: { id: 'linked', token: 'token-of-linked' } },
+            'authData.anonymous': { id: 'id' },
+          });
+          expect(response.status).toBe(200);
+          expect(await users()).toEqual(stored);
+        });
+
+        it('rejects a sign-up with a key if the email verification depends on the auth data of the user', async () => {
+          await configure({
+            appName: 'test',
+            publicServerURL: Parse.serverURL,
+            emailAdapter: {
+              sendVerificationEmail: () => {},
+              sendPasswordResetEmail: () => Promise.resolve(),
+              sendMail: () => {},
+            },
+            // Only a user without auth data has to verify the email address
+            verifyUserEmails: ({ object }) => object.get('authData') === undefined,
+            preventLoginWithUnverifiedEmail: true,
+          });
+          expectRejected(await signUp({ email: 'user@example.com', ...key }));
+          expect(await users()).toEqual([]);
+        });
+
+        // The credentials that a sign-up request can carry
+        const credentials = {
+          'a session token': async () => ({
+            'X-Parse-Session-Token': (await signUp({ username: 'other' })).data.sessionToken,
+          }),
+          'the master key': () => masterKey,
+          'the maintenance key': () => maintenanceKey,
+        };
+
+        for (const [credentialsName, getCredentials] of Object.entries(credentials)) {
+          it(`rejects a sign-up with a key and ${credentialsName}`, async () => {
+            await configure();
+            const requestCredentials = await getCredentials();
+            const stored = await users();
+            expectRejected(await signUp(key, requestCredentials));
+            expect(await users()).toEqual(stored);
+          });
+        }
+
+        it('rejects a create request with a key to the class endpoint', async () => {
+          await configure();
+          expectRejected(await send('POST', '/classes/_User', { ...user, ...key }));
+          expect(await users()).toEqual([]);
+        });
+
+        it('rejects a create request with a key in a batch', async () => {
+          await configure();
+          const response = await send('POST', '/batch', {
+            requests: [{ method: 'POST', path: '/1/users', body: { ...user, ...key } }],
+          });
+          expect(response.status).toBe(200);
+          expect(response.data?.[0]?.error?.code).toBe(Parse.Error.INVALID_KEY_NAME);
+          expect(await users()).toEqual([]);
+        });
+      });
+    }
+
+    it('rejects a sign-up if a beforeSave trigger sets a key', async () => {
+      await reconfigureServer({ auth: { idp } });
+      Parse.Cloud.beforeSave(Parse.User, ({ object }) => {
+        object.set('authData.idp', { id: 'id' });
+      });
+      expectRejected(await signUp());
+      expect(await users()).toEqual([]);
+    });
+
+    it('accepts a dot notation key below a field named authData of another class', async () => {
+      const response = await send('POST', '/classes/TestObject', key);
+      expect(response.status).toBe(201);
+    });
+  });
+
+  describe('(GHSA-7grr-rm6x-57r7) Query with conditions that are not an object', () => {
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+    };
+    const badFormat = {
+      code: Parse.Error.INVALID_QUERY,
+      error: 'Bad where format - use an object.',
+    };
+    const answer = promise =>
+      promise.then(
+        response => response.data,
+        error => error.data
+      );
+    // The ways to send the conditions of a query
+    const transports = {
+      'in the URL': (className, where, options, extraHeaders) =>
+        answer(
+          request({
+            url: `http://localhost:8378/1/classes/${className}`,
+            headers: { ...headers, ...extraHeaders },
+            qs: { where: JSON.stringify(where), ...options },
+          })
+        ),
+      'in the body': (className, where, options, extraHeaders) =>
+        answer(
+          request({
+            method: 'POST',
+            url: `http://localhost:8378/1/classes/${className}`,
+            headers: { ...headers, ...extraHeaders },
+            body: JSON.stringify({ where, ...options, _method: 'GET' }),
+          })
+        ),
+      'in a batch': (className, where, options, extraHeaders) =>
+        answer(
+          request({
+            method: 'POST',
+            url: 'http://localhost:8378/1/batch',
+            headers: { ...headers, ...extraHeaders },
+            body: JSON.stringify({
+              requests: [
+                { method: 'GET', path: `/1/classes/${className}`, body: { where, ...options } },
+              ],
+            }),
+          })
+        ).then(([result]) => result.success || result.error),
+    };
+    const find = transports['in the URL'];
+    const graphQL = (query, variables) =>
+      fetch('http://localhost:8378/graphql', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Parse-Application-Id': 'test',
+          'X-Parse-Javascript-Key': 'test',
+        },
+        body: JSON.stringify({ query, variables }),
+      }).then(response => response.json());
+    const names = response => response.results.map(result => result.name).sort();
+    // Subqueries with the given conditions on the class that has the trigger
+    const subqueries = where => ({
+      $inQuery: { item: { $inQuery: { className: 'Item', where } } },
+      $notInQuery: { item: { $notInQuery: { className: 'Item', where } } },
+      $select: { itemName: { $select: { query: { className: 'Item', where }, key: 'name' } } },
+      $dontSelect: {
+        itemName: { $dontSelect: { query: { className: 'Item', where }, key: 'name' } },
+      },
+    });
+
+    beforeEach(async () => {
+      await reconfigureServer({ mountGraphQL: true });
+      const visible = new Parse.Object('Item', { name: 'visible', key: 'public' });
+      const hidden = new Parse.Object('Item', { name: 'hidden', key: 'private', removed: {} });
+      await Parse.Object.saveAll([visible, hidden]);
+      await Parse.Object.saveAll([
+        new Parse.Object('Holder', { name: 'holds visible', itemName: 'visible', item: visible }),
+        new Parse.Object('Holder', { name: 'holds hidden', itemName: 'hidden', item: hidden }),
+      ]);
+      const owner = new Parse.Object('Owner', { name: 'owner' });
+      owner.relation('items').add([visible, hidden]);
+      await owner.save();
+      // The trigger adds a condition to the query of the request
+      Parse.Cloud.beforeFind('Item', ({ query }) => {
+        query.containedIn('key', ['public']);
+      });
+    });
+
+    it('applies the conditions of a beforeFind trigger to a query with an empty array as conditions', async () => {
+      for (const [context, send] of Object.entries(transports)) {
+        expect(names(await send('Item', {})))
+          .withContext(`object ${context}`)
+          .toEqual(['visible']);
+        expect(names(await send('Item', [])))
+          .withContext(`array ${context}`)
+          .toEqual(['visible']);
+        const { count } = await send('Item', [], { count: 1, limit: 0 });
+        expect(count).withContext(`count ${context}`).toBe(1);
+      }
+      // The conditions as a string in the body
+      expect(names(await transports['in the body']('Item', '[]'))).toEqual(['visible']);
+    });
+
+    it('applies the conditions of a beforeFind trigger to an empty array as conditions for every kind of caller', async () => {
+      const user = await Parse.User.signUp('user', 'password');
+      const callers = {
+        'no session': {},
+        session: { 'X-Parse-Session-Token': user.getSessionToken() },
+        'master key': { 'X-Parse-Master-Key': 'test' },
+        'read-only master key': { 'X-Parse-Master-Key': 'read-only-test' },
+        'maintenance key': { 'X-Parse-Maintenance-Key': 'testing' },
+      };
+      for (const [context, extraHeaders] of Object.entries(callers)) {
+        expect(names(await find('Item', [], {}, extraHeaders)))
+          .withContext(context)
+          .toEqual(['visible']);
+      }
+    });
+
+    it('applies the conditions of a beforeFind trigger to a subquery with an empty array as conditions', async () => {
+      const expected = {
+        $inQuery: ['holds visible'],
+        $notInQuery: ['holds hidden'],
+        $select: ['holds visible'],
+        $dontSelect: ['holds hidden'],
+      };
+      for (const [context, where] of Object.entries(subqueries([]))) {
+        expect(names(await find('Holder', where)))
+          .withContext(context)
+          .toEqual(expected[context]);
+      }
+    });
+
+    it('applies the conditions of a beforeFind trigger to a redirected query with an empty array as conditions', async () => {
+      const redirect = { redirectClassNameForKey: 'items' };
+      expect(names(await find('Owner', [], redirect))).toEqual(['visible']);
+      const where = { item: { $inQuery: { className: 'Owner', where: [], ...redirect } } };
+      expect(names(await find('Holder', where))).toEqual(['holds visible']);
+    });
+
+    it('applies the conditions of a beforeFind trigger to a GraphQL subquery with an empty array as conditions', async () => {
+      const query = operator => `query Find($where: Object!) {
+        holders(where: { itemName: { ${operator}: { query: { className: "Item", where: $where }, key: "name" } } }) {
+          edges { node { name } }
+        }
+      }`;
+      const expected = { inQueryKey: ['holds visible'], notInQueryKey: ['holds hidden'] };
+      for (const [operator, holders] of Object.entries(expected)) {
+        const response = await graphQL(query(operator), { where: [] });
+        expect(response.errors).withContext(operator).toBeUndefined();
+        expect(response.data?.holders.edges.map(edge => edge.node.name).sort())
+          .withContext(operator)
+          .toEqual(holders);
+      }
+    });
+
+    it('applies the conditions of a beforeFind trigger to a key that has an empty array as conditions', async () => {
+      expect(names(await find('Item', { key: [] }))).toEqual(['visible']);
+      const { count } = await find('Item', { key: [] }, { count: 1, limit: 0 });
+      expect(count).toBe(1);
+      // An empty array as conditions of a key matches an empty object on MongoDB
+      Parse.Cloud.beforeFind('Item', ({ query }) => {
+        query.doesNotExist('removed');
+      });
+      expect(names(await find('Item', { removed: [] }))).toEqual(['visible']);
+    });
+
+    it('applies the conditions of a beforeFind trigger to a query with an empty array as a member of a logical operator', async () => {
+      expect(names(await find('Item', { $and: [[], { name: 'visible' }] }))).toEqual(['visible']);
+      expect(names(await find('Item', { $and: [[], { name: 'hidden' }] }))).toEqual([]);
+      expect(names(await find('Item', { $or: [[], { name: 'hidden' }] }))).not.toContain('hidden');
+    });
+
+    it('reads an empty array and null as conditions like an empty object', async () => {
+      for (const [context, send] of Object.entries(transports)) {
+        for (const where of [[], null]) {
+          expect(names(await send('Holder', where)))
+            .withContext(`${JSON.stringify(where)} ${context}, class without a trigger`)
+            .toEqual(['holds hidden', 'holds visible']);
+          expect(names(await send('Item', where)))
+            .withContext(`${JSON.stringify(where)} ${context}, class with a trigger`)
+            .toEqual(['visible']);
+        }
+      }
+    });
+
+    it('rejects conditions that are neither an object nor an empty array', async () => {
+      const values = {
+        'array with an object': [{}],
+        'array with an array': [[]],
+        number: 5,
+        zero: 0,
+        true: true,
+        false: false,
+        // Decoded twice, so the conditions arrive as a string
+        string: '"x"',
+      };
+      for (const [context, where] of Object.entries(values)) {
+        expect(await find('Item', where))
+          .withContext(`${context}, class with a trigger`)
+          .toEqual(badFormat);
+        expect(await find('Holder', where))
+          .withContext(`${context}, class without a trigger`)
+          .toEqual(badFormat);
+        expect(await find('Holder', where, {}, { 'X-Parse-Master-Key': 'test' }))
+          .withContext(`${context}, master key`)
+          .toEqual(badFormat);
+      }
+    });
+
+    it('rejects conditions of a subquery that are neither an object nor an empty array', async () => {
+      const values = { 'array with an object': [{}], number: 5, true: true, string: 'x' };
+      for (const [context, value] of Object.entries(values)) {
+        for (const [operator, where] of Object.entries(subqueries(value))) {
+          expect(await find('Holder', where))
+            .withContext(`${operator}, ${context}`)
+            .toEqual(badFormat);
+        }
+      }
+    });
+  });
+
+  describe('(GHSA-4h4q-xr73-xwxc) Query with a list and a subquery as conditions of one key', () => {
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+    };
+    const find = (className, where, options, extraHeaders) =>
+      request({
+        url: `http://localhost:8378/1/classes/${className}`,
+        headers: { ...headers, ...extraHeaders },
+        qs: { where: JSON.stringify(where), ...options },
+      }).then(
+        response => response.data,
+        error => error.data
+      );
+    const names = response => response.results.map(result => result.name).sort();
+    const graphQL = query =>
+      fetch('http://localhost:8378/graphql', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Parse-Application-Id': 'test',
+          'X-Parse-Javascript-Key': 'test',
+        },
+        body: JSON.stringify({ query }),
+      }).then(response => response.json());
+    const pointer = object => ({
+      __type: 'Pointer',
+      className: object.className,
+      objectId: object.id,
+    });
+    // Conditions of a key that select every project with a subquery
+    const everyProject = {
+      $inQuery: { $inQuery: { className: 'Project', where: {} } },
+      $select: { $select: { query: { className: 'Holder', where: {} }, key: 'project' } },
+    };
+    // Subqueries that select the closed project and the closed team
+    const closedProjects = { className: 'Project', where: { open: false } };
+    const closedTeams = { query: { className: 'Team', where: { open: false } }, key: 'name' };
+    let open;
+    let closed;
+
+    beforeEach(async () => {
+      open = new Parse.Object('Project', { name: 'open', open: true });
+      closed = new Parse.Object('Project', { name: 'closed', open: false });
+      await Parse.Object.saveAll([open, closed]);
+      await Parse.Object.saveAll([
+        new Parse.Object('Doc', { name: 'visible', project: open, team: 'open team' }),
+        new Parse.Object('Doc', { name: 'hidden', project: closed, team: 'closed team' }),
+        new Parse.Object('Team', { name: 'open team', open: true }),
+        new Parse.Object('Team', { name: 'closed team', open: false }),
+        new Parse.Object('Holder', { name: 'holds open', project: open, projectId: open.id }),
+        new Parse.Object('Holder', { name: 'holds closed', project: closed, projectId: closed.id }),
+      ]);
+    });
+
+    it('applies a list of a beforeFind trigger and a subquery of the request on the same key', async () => {
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        query.containedIn('project', [open]);
+      });
+      expect(names(await find('Doc', {}))).toEqual(['visible']);
+      for (const [operator, condition] of Object.entries(everyProject)) {
+        expect(names(await find('Doc', { project: condition })))
+          .withContext(operator)
+          .toEqual(['visible']);
+        const { count } = await find('Doc', { project: condition }, { count: 1, limit: 0 });
+        expect(count).withContext(`count, ${operator}`).toBe(1);
+      }
+    });
+
+    it('applies a list of a beforeFind trigger and a subquery of the request on the same key for every kind of caller', async () => {
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        query.containedIn('project', [open]);
+      });
+      const user = await Parse.User.signUp('user', 'password');
+      const callers = {
+        'no session': {},
+        session: { 'X-Parse-Session-Token': user.getSessionToken() },
+        'master key': { 'X-Parse-Master-Key': 'test' },
+        'read-only master key': { 'X-Parse-Master-Key': 'read-only-test' },
+        'maintenance key': { 'X-Parse-Maintenance-Key': 'testing' },
+      };
+      for (const [context, extraHeaders] of Object.entries(callers)) {
+        for (const [operator, condition] of Object.entries(everyProject)) {
+          expect(names(await find('Doc', { project: condition }, {}, extraHeaders)))
+            .withContext(`${context}, ${operator}`)
+            .toEqual(['visible']);
+        }
+      }
+    });
+
+    it('applies a subquery of a beforeFind trigger and a list of the request on the same key', async () => {
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        query.matchesQuery('project', new Parse.Query('Project').equalTo('open', true));
+      });
+      expect(names(await find('Doc', {}))).toEqual(['visible']);
+      expect(names(await find('Doc', { project: { $in: [pointer(closed)] } }))).toEqual([]);
+      expect(
+        names(await find('Doc', { project: { $in: [pointer(open), pointer(closed)] } }))
+      ).toEqual(['visible']);
+      const { count } = await find(
+        'Doc',
+        { project: { $in: [pointer(closed)] } },
+        { count: 1, limit: 0 }
+      );
+      expect(count).toBe(0);
+
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        query.matchesKeyInQuery('team', 'name', new Parse.Query('Team').equalTo('open', true));
+      });
+      expect(names(await find('Doc', {}))).toEqual(['visible']);
+      expect(names(await find('Doc', { team: { $in: ['closed team'] } }))).toEqual([]);
+      expect(names(await find('Doc', { team: { $in: ['open team', 'closed team'] } }))).toEqual([
+        'visible',
+      ]);
+    });
+
+    it('applies a subquery of a beforeFind trigger and a subquery of the request on the same key', async () => {
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        query.matchesQuery('project', new Parse.Query('Project').equalTo('open', true));
+      });
+      expect(names(await find('Doc', { project: everyProject.$select }))).toEqual(['visible']);
+
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        const holders = new Parse.Query('Holder').equalTo('name', 'holds open');
+        query.matchesKeyInQuery('project', 'project', holders);
+      });
+      expect(names(await find('Doc', { project: everyProject.$inQuery }))).toEqual(['visible']);
+    });
+
+    it('applies a subquery on the object ID that the beforeFind trigger of an included class adds', async () => {
+      await new Parse.Object('Grant', { projectId: open.id }).save();
+      Parse.Cloud.beforeFind('Project', ({ query }) => {
+        query.matchesKeyInQuery('objectId', 'projectId', new Parse.Query('Grant'));
+      });
+      // The name of the included project of each holder
+      const included = async where => {
+        const { results } = await find('Holder', where, { include: 'project' });
+        return Object.fromEntries(results.map(holder => [holder.name, holder.project?.name]));
+      };
+      // Several pointers are included with a list of object IDs, a single one with its object ID
+      expect(await included({})).toEqual({ 'holds open': 'open', 'holds closed': undefined });
+      expect(await included({ name: 'holds closed' })).toEqual({ 'holds closed': undefined });
+      expect(await included({ name: 'holds open' })).toEqual({ 'holds open': 'open' });
+    });
+
+    it('applies a condition of a beforeFind trigger and a condition of the request on the same key of a GraphQL query', async () => {
+      await reconfigureServer({ mountGraphQL: true });
+      const docs = async where => {
+        const response = await graphQL(
+          `query { docs(where: ${where}) { edges { node { name } } } }`
+        );
+        expect(response.errors).toBeUndefined();
+        return response.data?.docs.edges.map(edge => edge.node.name).sort();
+      };
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        query.containedIn('project', [open]);
+      });
+      expect(await docs('{ project: { have: { objectId: { exists: true } } } }')).toEqual([
+        'visible',
+      ]);
+
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        query.matchesKeyInQuery('team', 'name', new Parse.Query('Team').equalTo('open', true));
+      });
+      expect(await docs('{ team: { in: ["closed team"] } }')).toEqual([]);
+      expect(await docs('{ team: { in: ["open team", "closed team"] } }')).toEqual(['visible']);
+    });
+
+    it('returns the objects that match both a list and a subquery on the same key', async () => {
+      const both = [pointer(open), pointer(closed)];
+      expect(
+        names(await find('Doc', { project: { $in: [pointer(open)], $inQuery: closedProjects } }))
+      ).toEqual([]);
+      expect(names(await find('Doc', { project: { $in: both, $inQuery: closedProjects } }))).toEqual(
+        ['hidden']
+      );
+      expect(
+        names(await find('Doc', { team: { $in: ['open team'], $select: closedTeams } }))
+      ).toEqual([]);
+      expect(
+        names(
+          await find('Doc', { team: { $in: ['open team', 'closed team'], $select: closedTeams } })
+        )
+      ).toEqual(['hidden']);
+      const { count } = await find(
+        'Doc',
+        { project: { $in: [pointer(open)], $inQuery: closedProjects } },
+        { count: 1, limit: 0 }
+      );
+      expect(count).toBe(0);
+      // A subquery without conditions
+      const teams = { query: { className: 'Team' }, key: 'name' };
+      expect(names(await find('Doc', { team: { $in: ['open team'], $select: teams } }))).toEqual([
+        'visible',
+      ]);
+    });
+
+    it('returns the objects that match both subqueries on the same key', async () => {
+      const holders = name => ({ query: { className: 'Holder', where: { name } }, key: 'project' });
+      expect(
+        names(
+          await find('Doc', { project: { $inQuery: closedProjects, $select: holders('holds open') } })
+        )
+      ).toEqual([]);
+      expect(
+        names(
+          await find('Doc', {
+            project: { $inQuery: closedProjects, $select: holders('holds closed') },
+          })
+        )
+      ).toEqual(['hidden']);
+      // With a list as a third condition
+      expect(
+        names(
+          await find('Doc', {
+            project: {
+              $in: [pointer(open)],
+              $inQuery: closedProjects,
+              $select: holders('holds closed'),
+            },
+          })
+        )
+      ).toEqual([]);
+    });
+
+    it('matches a field with several values against the list and against the subquery', async () => {
+      const both = new Parse.Object('Tagged', { name: 'both', tags: ['a', 'b'] });
+      both.relation('projects').add([open, closed]);
+      const one = new Parse.Object('Tagged', { name: 'one', tags: ['a'] });
+      one.relation('projects').add([open]);
+      await Parse.Object.saveAll([both, one, new Parse.Object('Tag', { name: 'b' })]);
+      // An array field
+      const tags = { query: { className: 'Tag', where: {} }, key: 'name' };
+      expect(names(await find('Tagged', { tags: { $in: ['a'], $select: tags } }))).toEqual(['both']);
+      // A relation field
+      expect(
+        names(
+          await find('Tagged', { projects: { $in: [pointer(open)], $inQuery: closedProjects } })
+        )
+      ).toEqual(['both']);
+    });
+
+    it('applies a list and a subquery on the same key next to the logical operators of the query', async () => {
+      const both = { $in: [pointer(open), pointer(closed)], $inQuery: closedProjects };
+      const none = { $in: [pointer(open)], $inQuery: closedProjects };
+      // A logical operator next to the key
+      expect(names(await find('Doc', { project: both, $and: [{ name: 'visible' }] }))).toEqual([]);
+      expect(names(await find('Doc', { project: both, $and: [{ name: 'hidden' }] }))).toEqual([
+        'hidden',
+      ]);
+      expect(
+        names(await find('Doc', { project: both, $or: [{ name: 'visible' }, { name: 'hidden' }] }))
+      ).toEqual(['hidden']);
+      // The key in a member of a logical operator
+      expect(names(await find('Doc', { $or: [{ project: none }, { name: 'hidden' }] }))).toEqual([
+        'hidden',
+      ]);
+      expect(names(await find('Doc', { $and: [{ project: both }, { project: none }] }))).toEqual(
+        []
+      );
+      // An empty array as a member, which stands for no conditions
+      expect(names(await find('Doc', { $and: [[], { project: both }] }))).toEqual(['hidden']);
+      expect(names(await find('Doc', { $nor: [{ project: none }] }))).toEqual([
+        'hidden',
+        'visible',
+      ]);
+    });
+
+    it('applies a list and a subquery on the same key in the conditions of a subquery', async () => {
+      // The names of the open projects, selected by a subquery of another operator than the one
+      // whose conditions it is part of
+      const openNames = { query: { className: 'Project', where: { open: true } }, key: 'name' };
+      const holders = list => ({
+        project: {
+          $inQuery: { className: 'Project', where: { name: { $in: list, $select: openNames } } },
+        },
+      });
+      expect(names(await find('Holder', holders(['closed'])))).toEqual([]);
+      expect(names(await find('Holder', holders(['open', 'closed'])))).toEqual(['holds open']);
+      const otherHolders = list => ({
+        project: {
+          $notInQuery: { className: 'Project', where: { name: { $in: list, $select: openNames } } },
+        },
+      });
+      expect(names(await find('Holder', otherHolders(['closed'])))).toEqual([
+        'holds closed',
+        'holds open',
+      ]);
+      expect(names(await find('Holder', otherHolders(['open', 'closed'])))).toEqual([
+        'holds closed',
+      ]);
+      const openTeams = { query: { className: 'Team', where: { open: true } }, key: 'name' };
+      const otherTeams = {
+        query: { className: 'Team', where: { name: { $in: ['closed team'], $select: openTeams } } },
+        key: 'name',
+      };
+      expect(names(await find('Doc', { team: { $dontSelect: otherTeams } }))).toEqual([
+        'hidden',
+        'visible',
+      ]);
+      // A subquery for objects next to a list
+      const holder = await new Parse.Query('Holder').equalTo('name', 'holds open').first();
+      await new Parse.Object('Note', { name: 'note', holder }).save();
+      const noHolders = {
+        className: 'Holder',
+        where: { project: { $in: [pointer(open)], $inQuery: closedProjects } },
+      };
+      expect(names(await find('Note', { holder: { $notInQuery: noHolders } }))).toEqual(['note']);
+    });
+
+    it('applies a list and a subquery on the same key in conditions that a beforeFind trigger uses several times', async () => {
+      const constraint = () => ({
+        $in: [pointer(open), pointer(closed)],
+        $inQuery: { className: 'Project', where: { open: false } },
+      });
+      // The same conditions as two members of a logical operator
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        const member = { project: constraint() };
+        query.withJSON({ where: { $and: [member, member] } });
+      });
+      expect(names(await find('Doc', {}))).toEqual(['hidden']);
+      // The same constraint in two members of a logical operator
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        const project = constraint();
+        query.withJSON({ where: { $or: [{ project }, { name: 'visible', project }] } });
+      });
+      expect(names(await find('Doc', {}))).toEqual(['hidden']);
+    });
+
+    it('excludes the values of a list and of a subquery on the same key', async () => {
+      expect(
+        names(await find('Doc', { project: { $nin: [pointer(open)], $notInQuery: closedProjects } }))
+      ).toEqual([]);
+      expect(
+        names(await find('Doc', { team: { $nin: ['open team'], $dontSelect: closedTeams } }))
+      ).toEqual([]);
+      expect(
+        names(await find('Doc', { project: { $nin: [], $notInQuery: closedProjects } }))
+      ).toEqual(['visible']);
+      expect(
+        names(await find('Doc', { project: { $in: [pointer(open)], $notInQuery: closedProjects } }))
+      ).toEqual(['visible']);
+    });
+
+    it('rejects a list and a subquery at a place where the conditions of a key are not valid', async () => {
+      const improperUsage = operator => ({
+        code: Parse.Error.INVALID_QUERY,
+        error: `improper usage of ${operator}`,
+      });
+      // In place of the conditions of the query
+      expect(
+        await find('Doc', { $in: [pointer(open)], $inQuery: { className: 'Project', where: {} } })
+      ).toEqual(improperUsage('$inQuery'));
+      // In the value of an operator
+      expect(
+        await find('Doc', { team: { $eq: { $in: ['open team'], $select: closedTeams } } })
+      ).toEqual(improperUsage('$select'));
+      expect(
+        await find('Doc', {
+          team: { $eq: { $inQuery: closedProjects, $select: closedTeams } },
+        })
+      ).toEqual(improperUsage('$inQuery'));
+    });
+
+    it('rejects a logical operator with an invalid value in the conditions of a subquery', async () => {
+      const where = $and => ({
+        project: {
+          $inQuery: {
+            className: 'Project',
+            where: { $and, name: { $in: ['open'], $select: closedTeams } },
+          },
+        },
+      });
+      expect(await find('Holder', where({}))).toEqual({
+        code: Parse.Error.INVALID_QUERY,
+        error: 'Bad $and format - use an array value.',
+      });
+      expect(await find('Holder', where([]))).toEqual({
+        code: Parse.Error.INVALID_QUERY,
+        error: 'Bad $and format - use an array of at least 1 value.',
+      });
+    });
+
+    it('rejects a list that is not an array next to a subquery on the same key', async () => {
+      for (const list of [null, 'closed team', { 0: 'closed team' }]) {
+        expect(await find('Doc', { team: { $in: list, $select: closedTeams } }))
+          .withContext(JSON.stringify(list))
+          .toEqual({ code: Parse.Error.INVALID_JSON, error: 'bad $in value' });
+      }
+    });
+
+    describe('in a relation query', () => {
+      const master = { 'X-Parse-Master-Key': 'test' };
+      let folder;
+      let relatedTo;
+
+      beforeEach(async () => {
+        const docs = await new Parse.Query('Doc').find();
+        folder = new Parse.Object('Folder', { name: 'folder' });
+        folder.relation('docs').add(docs);
+        await folder.save();
+        await new Parse.Object('Doc', { name: 'unrelated', project: open }).save();
+        relatedTo = { $relatedTo: { object: pointer(folder), key: 'docs' } };
+      });
+
+      it('applies a list and a subquery on the same key', async () => {
+        expect(names(await find('Doc', relatedTo))).toEqual(['hidden', 'visible']);
+        const both = [pointer(open), pointer(closed)];
+        expect(
+          names(await find('Doc', { ...relatedTo, project: { $in: both, $inQuery: closedProjects } }))
+        ).toEqual(['hidden']);
+        Parse.Cloud.beforeFind('Doc', ({ query }) => {
+          query.containedIn('project', [open]);
+        });
+        for (const [operator, condition] of Object.entries(everyProject)) {
+          expect(names(await find('Doc', { ...relatedTo, project: condition })))
+            .withContext(operator)
+            .toEqual(['visible']);
+        }
+      });
+
+      it('applies the relation next to the logical operators of the query', async () => {
+        const wheres = {
+          $and: [{ ...relatedTo, $and: [{ name: 'visible' }] }, ['visible']],
+          $or: [{ ...relatedTo, $or: [{ name: 'visible' }, { name: 'unrelated' }] }, ['visible']],
+          $nor: [{ ...relatedTo, $nor: [{ name: 'visible' }] }, ['hidden']],
+        };
+        for (const [operator, [where, expected]] of Object.entries(wheres)) {
+          expect(names(await find('Doc', where)))
+            .withContext(operator)
+            .toEqual(expected);
+          expect(names(await find('Doc', where, {}, master)))
+            .withContext(`${operator}, master key`)
+            .toEqual(expected);
+        }
+      });
+
+      it('applies the relation in a member of a logical operator next to a list and a subquery on the same key', async () => {
+        const project = {
+          $in: [pointer(open), pointer(closed)],
+          $inQuery: { className: 'Project', where: { open: true } },
+        };
+        const expected = { $and: ['visible'], $or: ['visible'], $nor: ['unrelated'] };
+        for (const [operator, docs] of Object.entries(expected)) {
+          expect(names(await find('Doc', { [operator]: [relatedTo], project })))
+            .withContext(operator)
+            .toEqual(docs);
+        }
+      });
+
+      it('applies the relation of a GraphQL relation field next to a logical operator', async () => {
+        await reconfigureServer({ mountGraphQL: true });
+        const response = await graphQL(`query {
+          folder(id: "${folder.id}") {
+            docs(where: { OR: [{ name: { equalTo: "visible" } }, { name: { equalTo: "unrelated" } }] }) {
+              edges { node { name } }
+            }
+          }
+        }`);
+        expect(response.errors).toBeUndefined();
+        expect(response.data?.folder.docs.edges.map(edge => edge.node.name)).toEqual(['visible']);
+      });
+
+      it('returns no objects of a relation whose object the caller cannot read, also next to a logical operator', async () => {
+        folder.setACL(new Parse.ACL());
+        await folder.save(null, { useMasterKey: true });
+        const where = { ...relatedTo, $and: [{ name: 'visible' }] };
+        expect(names(await find('Doc', relatedTo))).toEqual([]);
+        expect(names(await find('Doc', where))).toEqual([]);
+        expect(names(await find('Doc', where, {}, master))).toEqual(['visible']);
+      });
+
+      it('handles the rejection of every member of a logical operator if a later member has a malformed relation', async () => {
+        const unhandled = [];
+        const listener = reason => unhandled.push(reason);
+        process.on('unhandledRejection', listener);
+        // A relation that is rejected after an asynchronous check, because its key is a protected field
+        const user = { __type: 'Pointer', className: '_User', objectId: 'x' };
+        const rejected = { $relatedTo: { object: user, key: 'email' } };
+        // A relation that is rejected at once
+        const malformed = { $relatedTo: { object: {}, key: 'docs' } };
+        const wheres = {
+          'one operator': { $or: [rejected, malformed] },
+          '$and and $nor': { $and: [rejected], $nor: [malformed] },
+          '$or and $nor': { $or: [rejected], $nor: [malformed] },
+        };
+        try {
+          for (const [context, where] of Object.entries(wheres)) {
+            expect(await find('Doc', where))
+              .withContext(context)
+              .toEqual({ code: Parse.Error.INVALID_QUERY, error: 'Invalid $relatedTo constraint.' });
+            // A rejection without a handler is reported after the request has been answered
+            await new Promise(resolve => setTimeout(resolve, 100));
+            expect(unhandled.splice(0)).withContext(context).toEqual([]);
+          }
+        } finally {
+          process.removeListener('unhandledRejection', listener);
+        }
+      });
+
+      it('rejects a relation query next to a logical operator if relation queries are not allowed', async () => {
+        await reconfigureServer({ requestComplexity: { allowRelatedTo: false } });
+        const where = { ...relatedTo, $and: [{ name: 'visible' }] };
+        expect(await find('Doc', where)).toEqual({
+          code: Parse.Error.INVALID_QUERY,
+          error: '$relatedTo operator is not allowed',
+        });
+        expect(names(await find('Doc', where, {}, master))).toEqual(['visible']);
+      });
+    });
+
+    describe('on a class with pointer permissions', () => {
+      let caller;
+      let owner;
+
+      // Sets the fields that have to point to the caller for a read
+      const setPointerFields = async fields => {
+        const schema = new Parse.Schema('Owned');
+        schema.setCLP({
+          find: {},
+          get: {},
+          count: {},
+          create: { '*': true },
+          readUserFields: fields,
+        });
+        await schema.update();
+      };
+
+      beforeEach(async () => {
+        const user = await Parse.User.signUp('user', 'password');
+        caller = { 'X-Parse-Session-Token': user.getSessionToken() };
+        owner = pointer(user);
+        const schema = new Parse.Schema('Owned');
+        schema.addPointer('owner', '_User');
+        schema.addPointer('editor', '_User');
+        schema.addString('name');
+        schema.addString('team');
+        await schema.save();
+        await setPointerFields(['owner']);
+        await Parse.Object.saveAll(
+          [
+            new Parse.Object('Owned', { name: 'x', team: 'open team', owner: user, editor: user }),
+            new Parse.Object('Owned', { name: 'y', team: 'closed team', owner: user, editor: user }),
+            new Parse.Object('Owned', { name: 'z', team: 'closed team', owner: user, editor: user }),
+          ],
+          { useMasterKey: true }
+        );
+      });
+
+      it('keeps the logical operators of a query that names the caller in a pointer field', async () => {
+        const and = { $and: [{ name: 'x' }] };
+        const or = { $or: [{ name: 'x' }, { name: 'y' }] };
+        for (const fields of [['owner'], ['owner', 'editor']]) {
+          await setPointerFields(fields);
+          const context = `pointer fields ${fields}`;
+          expect(names(await find('Owned', {}, {}, caller)))
+            .withContext(context)
+            .toEqual(['x', 'y', 'z']);
+          for (const where of [and, or, { ...and, ...or }]) {
+            const expected = where.$and ? ['x'] : ['x', 'y'];
+            expect(names(await find('Owned', where, {}, caller)))
+              .withContext(`${context}, ${JSON.stringify(where)}`)
+              .toEqual(expected);
+            expect(names(await find('Owned', { ...where, owner }, {}, caller)))
+              .withContext(`${context}, with the owner, ${JSON.stringify(where)}`)
+              .toEqual(expected);
+            expect(names(await find('Owned', { ...where, owner, editor: owner }, {}, caller)))
+              .withContext(`${context}, with the owner and the editor, ${JSON.stringify(where)}`)
+              .toEqual(expected);
+          }
+        }
+      });
+
+      it('applies a logical operator that a beforeFind trigger adds to a query that names the caller in a pointer field', async () => {
+        for (const operator of ['$and', '$or']) {
+          Parse.Cloud.beforeFind('Owned', ({ query }) => {
+            const { where } = query.toJSON();
+            query.withJSON({ where: { ...where, [operator]: [{ name: 'x' }] } });
+          });
+          for (const fields of [['owner'], ['owner', 'editor']]) {
+            await setPointerFields(fields);
+            const context = `${operator}, pointer fields ${fields}`;
+            expect(names(await find('Owned', {}, {}, caller)))
+              .withContext(context)
+              .toEqual(['x']);
+            expect(names(await find('Owned', { owner }, {}, caller)))
+              .withContext(`${context}, with the owner`)
+              .toEqual(['x']);
+          }
+        }
+      });
+
+      it('applies a subquery of a beforeFind trigger and a list of the request on the same key of a query that names the caller in a pointer field', async () => {
+        Parse.Cloud.beforeFind('Owned', ({ query }) => {
+          query.matchesKeyInQuery('team', 'name', new Parse.Query('Team').equalTo('open', true));
+        });
+        for (const fields of [['owner'], ['owner', 'editor']]) {
+          await setPointerFields(fields);
+          const context = `pointer fields ${fields}`;
+          expect(names(await find('Owned', {}, {}, caller)))
+            .withContext(context)
+            .toEqual(['x']);
+          const hidden = { team: { $in: ['closed team'] } };
+          expect(names(await find('Owned', hidden, {}, caller)))
+            .withContext(context)
+            .toEqual([]);
+          expect(names(await find('Owned', { ...hidden, owner }, {}, caller)))
+            .withContext(`${context}, with the owner`)
+            .toEqual([]);
+          const both = { team: { $in: ['open team', 'closed team'] }, owner };
+          expect(names(await find('Owned', both, {}, caller)))
+            .withContext(`${context}, with the owner`)
+            .toEqual(['x']);
+        }
+      });
+    });
+  });
+
+  describe('(GHSA-p94v-h56j-2pc2) Query with a not null or a does not exist condition next to another condition of the same key', () => {
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+    };
+    const find = (className, where, options, extraHeaders) =>
+      request({
+        url: `http://localhost:8378/1/classes/${className}`,
+        headers: { ...headers, ...extraHeaders },
+        qs: { where: JSON.stringify(where), ...options },
+      }).then(
+        response => response.data,
+        error => error.data
+      );
+    const names = response => response.results.map(result => result.name).sort();
+    // The names of the objects of a response, or the code of its error
+    const outcome = response => (response.results ? names(response) : response.code);
+    // PostgreSQL has no SQL for some conditions and rejects a query with one of them
+    const unlessPostgres = expected =>
+      process.env.PARSE_SERVER_TEST_DB === 'postgres' ? Parse.Error.OPERATION_FORBIDDEN : expected;
+    const graphQL = (query, variables) =>
+      fetch('http://localhost:8378/graphql', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Parse-Application-Id': 'test',
+          'X-Parse-Javascript-Key': 'test',
+        },
+        body: JSON.stringify({ query, variables }),
+      }).then(response => response.json());
+    // Conditions on the key `state` that match the object `visible` only
+    const restrictions = {
+      containedIn: query => query.containedIn('state', ['public']),
+      notContainedIn: query => query.notContainedIn('state', ['internal']),
+      greaterThan: query => query.greaterThan('state', 'j'),
+      startsWith: query => query.startsWith('state', 'pub'),
+      matches: query => query.matches('state', '^pub'),
+    };
+    let visible;
+    let hidden;
+
+    beforeEach(async () => {
+      visible = new Parse.Object('Doc', {
+        name: 'visible',
+        state: 'public',
+        meta: { level: 5, state: 'public' },
+      });
+      hidden = new Parse.Object('Doc', {
+        name: 'hidden',
+        state: 'internal',
+        meta: { level: 1, state: 'internal' },
+      });
+      await Parse.Object.saveAll([visible, hidden]);
+    });
+
+    it('applies a condition of a beforeFind trigger and a not null condition of the request on the same key', async () => {
+      for (const [name, restrict] of Object.entries(restrictions)) {
+        Parse.Cloud.beforeFind('Doc', ({ query }) => {
+          restrict(query);
+        });
+        expect(names(await find('Doc', {})))
+          .withContext(name)
+          .toEqual(['visible']);
+        expect(names(await find('Doc', { state: { $ne: null } })))
+          .withContext(`${name}, not null`)
+          .toEqual(['visible']);
+        const { count } = await find('Doc', { state: { $ne: null } }, { count: 1, limit: 0 });
+        expect(count).withContext(`${name}, count`).toBe(1);
+      }
+    });
+
+    it('applies a condition of a beforeFind trigger and a not null condition of the request on the same key for every kind of caller', async () => {
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        query.containedIn('state', ['public']);
+      });
+      const user = await Parse.User.signUp('user', 'password');
+      const callers = {
+        'no session': {},
+        session: { 'X-Parse-Session-Token': user.getSessionToken() },
+        'master key': { 'X-Parse-Master-Key': 'test' },
+        'read-only master key': { 'X-Parse-Master-Key': 'read-only-test' },
+        'maintenance key': { 'X-Parse-Maintenance-Key': 'testing' },
+      };
+      for (const [context, extraHeaders] of Object.entries(callers)) {
+        expect(names(await find('Doc', { state: { $ne: null } }, {}, extraHeaders)))
+          .withContext(context)
+          .toEqual(['visible']);
+      }
+    });
+
+    it('applies a condition of a beforeFind trigger and a not null condition of a subquery on the same key', async () => {
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        query.containedIn('state', ['public']);
+      });
+      await Parse.Object.saveAll([
+        new Parse.Object('Note', { name: 'on visible', doc: visible, docName: 'visible' }),
+        new Parse.Object('Note', { name: 'on hidden', doc: hidden, docName: 'hidden' }),
+      ]);
+      const docs = { className: 'Doc', where: { state: { $ne: null } } };
+      expect(names(await find('Note', { doc: { $inQuery: docs } }))).toEqual(['on visible']);
+      expect(
+        names(await find('Note', { docName: { $select: { query: docs, key: 'name' } } }))
+      ).toEqual(['on visible']);
+    });
+
+    it('applies a condition of a beforeFind trigger and a does not exist condition of a GraphQL subquery on the same nested key', async () => {
+      await Parse.Object.saveAll([
+        new Parse.Object('Note', { name: 'on visible', docName: 'visible' }),
+        new Parse.Object('Note', { name: 'on hidden', docName: 'hidden' }),
+      ]);
+      await reconfigureServer({ mountGraphQL: true });
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        query.greaterThan('meta.level', 3);
+      });
+      const notes = async where => {
+        const response = await graphQL(
+          `query Find($where: Object!) {
+            notes(where: { docName: { inQueryKey: { query: { className: "Doc", where: $where }, key: "name" } } }) {
+              edges { node { name } }
+            }
+          }`,
+          { where }
+        );
+        expect(response.errors).toBeUndefined();
+        return response.data?.notes.edges.map(edge => edge.node.name);
+      };
+      expect(await notes({})).toEqual(['on visible']);
+      expect(await notes({ 'meta.level': { $exists: false } })).toEqual([]);
+    });
+
+    it('applies a condition of a beforeFind trigger and a does not exist condition of the request on the same nested key', async () => {
+      await new Parse.Object('Doc', { name: 'plain' }).save();
+      // Condition of the trigger, its key, the objects it allows, and those of them without the key
+      const nested = {
+        greaterThan: [query => query.greaterThan('meta.level', 3), 'meta.level', ['visible'], []],
+        notEqualTo: [
+          query => query.notEqualTo('meta.state', 'internal'),
+          'meta.state',
+          ['plain', 'visible'],
+          ['plain'],
+        ],
+      };
+      for (const [name, [restrict, key, allowed, withoutKey]] of Object.entries(nested)) {
+        Parse.Cloud.beforeFind('Doc', ({ query }) => {
+          restrict(query);
+        });
+        expect(names(await find('Doc', {})))
+          .withContext(name)
+          .toEqual(allowed);
+        expect(names(await find('Doc', { [key]: { $exists: false } })))
+          .withContext(`${name}, does not exist`)
+          .toEqual(withoutKey);
+        const { count } = await find('Doc', { [key]: { $exists: false } }, { count: 1, limit: 0 });
+        expect(count).withContext(`${name}, count`).toBe(withoutKey.length);
+      }
+    });
+
+    it('applies a condition of a beforeFind trigger and a does not exist condition of the request on a key that is not in the schema', async () => {
+      for (const key of ['rank', 'extra.rank']) {
+        Parse.Cloud.beforeFind('Doc', ({ query }) => {
+          query.greaterThan(key, 3);
+        });
+        expect(names(await find('Doc', {})))
+          .withContext(key)
+          .toEqual([]);
+        expect(names(await find('Doc', { [key]: { $exists: false } })))
+          .withContext(`${key}, does not exist`)
+          .toEqual([]);
+        const { count } = await find('Doc', { [key]: { $exists: false } }, { count: 1, limit: 0 });
+        expect(count).withContext(`${key}, count`).toBe(0);
+      }
+    });
+
+    it('returns the objects that match a not null condition and the other conditions of the key', async () => {
+      await new Parse.Object('Doc', { name: 'plain' }).save();
+      const conditions = [
+        [{ $ne: null }, ['hidden', 'visible']],
+        [{ $ne: null, $in: ['public'] }, ['visible']],
+        [{ $ne: null, $in: ['public', 'internal'] }, ['hidden', 'visible']],
+        [{ $ne: null, $nin: ['public'] }, ['hidden']],
+        [{ $ne: null, $gt: 'j' }, ['visible']],
+        [{ $ne: null, $regex: '^int' }, ['hidden']],
+        [{ $ne: null, $eq: 'internal' }, ['hidden']],
+        [{ $ne: null, $exists: true }, ['hidden', 'visible']],
+        [{ $ne: null, $exists: false }, []],
+      ];
+      for (const [condition, expected] of conditions) {
+        expect(names(await find('Doc', { state: condition })))
+          .withContext(JSON.stringify(condition))
+          .toEqual(expected);
+      }
+    });
+
+    it('returns the objects that match an exists or a not null condition on a nested key', async () => {
+      await Parse.Object.saveAll([
+        new Parse.Object('Doc', { name: 'plain' }),
+        new Parse.Object('Doc', { name: 'other key', meta: { other: 1 } }),
+        new Parse.Object('Doc', { name: 'null', meta: { level: null } }),
+      ]);
+      // A key that is set to null exists and is not different from null
+      const conditions = [
+        [{ $exists: true }, ['hidden', 'null', 'visible']],
+        [{ $exists: false }, ['other key', 'plain']],
+        [{ $ne: null }, ['hidden', 'visible']],
+        [{ $exists: true, $gt: 3 }, ['visible']],
+        [{ $exists: false, $gt: 3 }, []],
+        [{ $exists: false, $nin: [5] }, ['other key', 'plain']],
+        [{ $exists: false, $nin: [null] }, []],
+        [{ $exists: false, $nin: [[null]] }, []],
+        [{ $exists: false, $eq: null }, ['other key', 'plain']],
+        [{ $exists: false, $lte: null }, ['other key', 'plain']],
+        [{ $exists: false, $gte: null }, ['other key', 'plain']],
+        [{ $exists: false, $lt: null }, []],
+        [{ $exists: false, $in: [5, null] }, ['other key', 'plain']],
+        [{ $exists: false, $in: [[null]] }, ['other key', 'plain']],
+        [{ $ne: null, $gt: 3 }, ['visible']],
+        [{ $ne: null, $lt: 3 }, ['hidden']],
+      ];
+      for (const [condition, expected] of conditions) {
+        expect(names(await find('Doc', { 'meta.level': condition })))
+          .withContext(JSON.stringify(condition))
+          .toEqual(expected);
+      }
+    });
+
+    it('returns every object for a does not exist condition on a key that is not in the schema', async () => {
+      for (const key of ['rank', 'extra.rank']) {
+        expect(names(await find('Doc', { [key]: { $exists: false } })))
+          .withContext(`${key}, does not exist`)
+          .toEqual(['hidden', 'visible']);
+        expect(names(await find('Doc', { [key]: { $exists: true } })))
+          .withContext(`${key}, exists`)
+          .toEqual([]);
+      }
+    });
+
+    it('returns every object for a does not exist condition next to a condition that holds for a key that is not set', async () => {
+      // These conditions match an object without the key
+      const conditions = [
+        { $exists: false, $ne: 5 },
+        { $exists: false, $eq: null },
+        { $exists: false, $nin: [5] },
+        { $exists: false, $in: [5, null] },
+        { $exists: false, $ne: 5, $eq: null, $nin: [5] },
+      ];
+      for (const key of ['rank', 'extra.rank', 'name.x', 'meta.rank']) {
+        for (const condition of conditions) {
+          expect(names(await find('Doc', { [key]: condition })))
+            .withContext(`${key}, ${JSON.stringify(condition)}`)
+            .toEqual(['hidden', 'visible']);
+        }
+      }
+      // A beforeFind trigger and the request each add such a condition to a key without a column
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        query.doesNotExist('archived');
+      });
+      expect(names(await find('Doc', { archived: { $ne: true } }))).toEqual(['hidden', 'visible']);
+      const { count } = await find('Doc', { archived: { $ne: true } }, { count: 1, limit: 0 });
+      expect(count).toBe(2);
+    });
+
+    it('applies the other members of a logical operator next to a member that no object matches on a key that is not set', async () => {
+      for (const key of ['rank', 'extra.rank', 'name.x', 'meta.rank']) {
+        // No object has the key, so none matches a greater than condition on it
+        const none = { [key]: { $exists: false, $gt: 3 } };
+        expect(names(await find('Doc', none)))
+          .withContext(key)
+          .toEqual([]);
+        expect(names(await find('Doc', { $or: [none, { state: 'public' }] })))
+          .withContext(`${key}, $or`)
+          .toEqual(['visible']);
+        expect(names(await find('Doc', { $and: [none, { state: 'public' }] })))
+          .withContext(`${key}, $and`)
+          .toEqual([]);
+        expect(names(await find('Doc', { $nor: [none, { state: 'public' }] })))
+          .withContext(`${key}, $nor`)
+          .toEqual(['hidden']);
+      }
+    });
+
+    it('does not ignore a not contained in condition on a nested key next to another condition of the key', async () => {
+      // MongoDB applies the condition, PostgreSQL rejects the query
+      const expected = unlessPostgres(['visible']);
+      const others = [{ $exists: true }, { $ne: null }, { $ne: 'other' }, { $gt: 'a' }, { $regex: '.' }];
+      for (const other of others) {
+        const where = { 'meta.state': { ...other, $nin: ['internal'] } };
+        expect(outcome(await find('Doc', where)))
+          .withContext(JSON.stringify(other))
+          .toEqual(expected);
+      }
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        query.notContainedIn('meta.state', ['internal']);
+      });
+      for (const other of [undefined, ...others]) {
+        expect(outcome(await find('Doc', other ? { 'meta.state': other } : {})))
+          .withContext(`trigger, ${JSON.stringify(other)}`)
+          .toEqual(expected);
+      }
+      const counted = await find('Doc', { 'meta.state': { $exists: true } }, { count: 1, limit: 0 });
+      expect(counted.count ?? counted.code).toEqual(unlessPostgres(1));
+      // Both conditions come from the trigger
+      Parse.Cloud.beforeFind('Doc', ({ query }) => {
+        query.greaterThan('meta.level', 0).notContainedIn('meta.level', [1]);
+      });
+      expect(outcome(await find('Doc', {}))).toEqual(expected);
+    });
+
+    it('returns every object for an empty not contained in list on a nested key', async () => {
+      for (const condition of [{ $nin: [] }, { $nin: [], $exists: true }]) {
+        expect(outcome(await find('Doc', { 'meta.state': condition })))
+          .withContext(JSON.stringify(condition))
+          .toEqual(['hidden', 'visible']);
+      }
+    });
+
+    it('does not ignore a contains all condition on a key that is not an array field next to another condition of the key', async () => {
+      await Parse.Object.saveAll([
+        new Parse.Object('Tagged', {
+          name: 'visible',
+          kind: 'a',
+          meta: { tags: ['public', 'approved'] },
+        }),
+        new Parse.Object('Tagged', { name: 'hidden', kind: 'b', meta: { tags: ['internal'] } }),
+      ]);
+      // MongoDB applies the condition, PostgreSQL rejects the query
+      for (const other of [{ $exists: true }, { $ne: null }]) {
+        const nested = { 'meta.tags': { ...other, $all: ['public', 'approved'] } };
+        expect(outcome(await find('Tagged', nested)))
+          .withContext(`nested key, ${JSON.stringify(other)}`)
+          .toEqual(unlessPostgres(['visible']));
+        const text = { kind: { ...other, $all: ['a', 'q'] } };
+        expect(outcome(await find('Tagged', text)))
+          .withContext(`text field, ${JSON.stringify(other)}`)
+          .toEqual(unlessPostgres([]));
+      }
+      Parse.Cloud.beforeFind('Tagged', ({ query }) => {
+        query.containsAll('meta.tags', ['public', 'approved']);
+      });
+      expect(outcome(await find('Tagged', { 'meta.tags': { $exists: true } }))).toEqual(
+        unlessPostgres(['visible'])
+      );
+    });
+
+    it('returns every object for a does not exist condition on a nested key of a field that is not an object', async () => {
+      const typed = new Parse.Object('Typed', {
+        name: 'typed',
+        text: 'text',
+        number: 1,
+        flag: true,
+        date: new Date(),
+        pointer: visible,
+      });
+      await typed.save();
+      for (const field of ['text', 'number', 'flag', 'date', 'pointer']) {
+        const key = `${field}.x`;
+        expect(names(await find('Typed', { [key]: { $exists: false } })))
+          .withContext(`${key}, does not exist`)
+          .toEqual(['typed']);
+        expect(names(await find('Typed', { [key]: { $exists: true } })))
+          .withContext(`${key}, exists`)
+          .toEqual([]);
+        expect(names(await find('Typed', { [key]: { $ne: null } })))
+          .withContext(`${key}, not null`)
+          .toEqual([]);
+      }
+    });
+  });
 });
