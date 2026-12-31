@@ -949,7 +949,7 @@ describe('Parse.Query Aggregate testing', () => {
       });
   });
 
-  it_id('3a1e2cdc-52c7-4060-bc90-b06d557d85ce')(it_exclude_dbs(['postgres']))('match exists query', done => {
+  it_id('3a1e2cdc-52c7-4060-bc90-b06d557d85ce')(it)('match exists query', done => {
     const pipeline = [{ $match: { score: { $exists: true } } }];
     const query = new Parse.Query(TestObject);
     query.aggregate(pipeline).then(results => {
@@ -1014,7 +1014,7 @@ describe('Parse.Query Aggregate testing', () => {
       });
   });
 
-  it_id('802ffc99-861b-4b72-90a6-0c666a2e3fd8')(it_exclude_dbs(['postgres']))('match pointer with operator query', done => {
+  it_id('802ffc99-861b-4b72-90a6-0c666a2e3fd8')(it)('match pointer with operator query', done => {
     const pointer = new PointerObject();
 
     const obj1 = new TestObject({ pointer });
@@ -1037,7 +1037,7 @@ describe('Parse.Query Aggregate testing', () => {
       });
   });
 
-  it_id('28090280-7c3e-47f8-8bf6-bebf8566a36c')(it_exclude_dbs(['postgres']))('match null values', async () => {
+  it_id('28090280-7c3e-47f8-8bf6-bebf8566a36c')(it)('match null values', async () => {
     const obj1 = new Parse.Object('MyCollection');
     obj1.set('language', 'en');
     obj1.set('otherField', 1);
@@ -1085,6 +1085,99 @@ describe('Parse.Query Aggregate testing', () => {
         .map(value => value.otherField)
         .sort()
     ).toEqual([1, 2, 3, 4]);
+  });
+
+  it('match stage supports $ne, $exists, $in, $nin, $regex, zero comparisons, $or, $and, and $nor', async () => {
+    const Item = Parse.Object.extend('MatchOperatorItem');
+    const objA = new Item({ name: 'a', score: 1 });
+    const objB = new Item({ name: 'b', score: 2 });
+    const objC = new Item({ name: 'c', score: 3 });
+    await Parse.Object.saveAll([objA, objB, objC]);
+
+    const runPipeline = pipeline =>
+      get(
+        Parse.serverURL + '/aggregate/MatchOperatorItem',
+        Object.assign({}, masterKeyOptions, { body: { pipeline } })
+      ).then(resp => resp.results.map(r => r.name).sort());
+
+    expect(await runPipeline([{ $match: { name: { $ne: 'a' } } }])).toEqual(['b', 'c']);
+    expect(await runPipeline([{ $match: { name: { $exists: true } } }])).toEqual(['a', 'b', 'c']);
+    expect(await runPipeline([{ $match: { name: { $exists: false } } }])).toEqual([]);
+    expect(await runPipeline([{ $match: { score: { $in: [1, 2] } } }])).toEqual(['a', 'b']);
+    expect(await runPipeline([{ $match: { score: { $nin: [1, 2] } } }])).toEqual(['c']);
+    expect(await runPipeline([{ $match: { score: { $gt: 0 } } }])).toEqual(['a', 'b', 'c']);
+    expect(await runPipeline([{ $match: { score: { $gte: 0 } } }])).toEqual(['a', 'b', 'c']);
+    expect(await runPipeline([{ $match: { score: { $lt: 0 } } }])).toEqual([]);
+    expect(await runPipeline([{ $match: { score: { $lte: 0 } } }])).toEqual([]);
+    expect(await runPipeline([{ $match: { score: { $eq: 0 } } }])).toEqual([]);
+    expect(await runPipeline([{ $match: { score: { $ne: 0 } } }])).toEqual(['a', 'b', 'c']);
+    expect(await runPipeline([{ $match: { name: { $regex: '^[ab]$' } } }])).toEqual(['a', 'b']);
+    expect(await runPipeline([{ $match: { name: { $regex: '^A$', $options: 'i' } } }])).toEqual([
+      'a',
+    ]);
+    expect(await runPipeline([{ $match: { $or: [{ score: 1 }, { score: 2 }] } }])).toEqual([
+      'a',
+      'b',
+    ]);
+    expect(await runPipeline([{ $match: { $and: [{ name: 'a' }, { score: 2 }] } }])).toEqual([]);
+    expect(await runPipeline([{ $match: { $and: [{ name: 'a' }, { score: 1 }] } }])).toEqual([
+      'a',
+    ]);
+    expect(await runPipeline([{ $match: { $nor: [{ score: 1 }, { score: 2 }] } }])).toEqual(['c']);
+    expect(
+      await runPipeline([
+        {
+          $match: {
+            $and: [{ $or: [{ _id: objA.id }, { _id: objB.id }] }, { name: { $ne: 'b' } }],
+          },
+        },
+      ])
+    ).toEqual(['a']);
+  });
+
+  it('match stage combines multiple $match stages and works with $group', async () => {
+    const Item = Parse.Object.extend('MatchMultiStageItem');
+    await Parse.Object.saveAll([
+      new Item({ group: 'x', name: 'a', score: 0 }),
+      new Item({ group: 'x', name: 'b', score: 2 }),
+      new Item({ group: 'y', name: 'c', score: 3 }),
+    ]);
+
+    const multiResults = await new Parse.Query(Item).aggregate([
+      { $match: { $or: [{ score: 0 }, { score: 2 }] } },
+      { $match: { name: { $ne: 'a' } } },
+    ]);
+    expect(multiResults.map(r => r.name)).toEqual(['b']);
+
+    const groupedResults = await new Parse.Query(Item).aggregate([
+      { $match: { score: { $gte: 0, $in: [0, 2, 3] } } },
+      { $group: { _id: '$group', total: { $sum: '$score' } } },
+    ]);
+    expect(groupedResults.length).toBe(2);
+    const byGroup = Object.fromEntries(groupedResults.map(r => [r.objectId, r.total]));
+    expect(byGroup).toEqual({ x: 2, y: 3 });
+  });
+
+  it('should aggregate with direct Date equality (directAccess)', async () => {
+    const rest = require('../lib/rest');
+    const auth = require('../lib/Auth');
+    const TestDateObject = Parse.Object.extend('TestDateObject');
+    const date = new Date('2026-06-15T12:00:00.000Z');
+    const otherDate = new Date('2026-06-16T12:00:00.000Z');
+    await Parse.Object.saveAll([
+      new TestDateObject({ date, label: 'match' }),
+      new TestDateObject({ date: otherDate, label: 'other' }),
+    ]);
+    const config = Config.get(Parse.applicationId);
+    const resp = await rest.find(
+      config,
+      auth.master(config),
+      'TestDateObject',
+      {},
+      { pipeline: [{ $match: { date } }] }
+    );
+    expect(resp.results.length).toBe(1);
+    expect(resp.results[0].label).toBe('match');
   });
 
   it_id('df63d1f5-7c37-4ed9-8bc5-20d82f29f509')(it)('project query', done => {

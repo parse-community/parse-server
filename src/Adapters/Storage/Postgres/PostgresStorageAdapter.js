@@ -283,6 +283,53 @@ const transformAggregateField = fieldName => {
   return name;
 };
 
+const normalizeAggregateMatchValue = value => {
+  if (Utils.isDate(value)) {
+    return value.toISOString();
+  }
+  if (Array.isArray(value)) {
+    return value.map(normalizeAggregateMatchValue);
+  }
+  if (value && typeof value === 'object') {
+    if (value.__type === 'Date' && typeof value.iso === 'string') {
+      return value.iso;
+    }
+    if (value.__type) {
+      return value;
+    }
+    const normalized = {};
+    for (const key of Object.keys(value)) {
+      normalized[key] = normalizeAggregateMatchValue(value[key]);
+    }
+    return normalized;
+  }
+  return value;
+};
+
+const normalizeAggregateMatch = query => {
+  if (!query || typeof query !== 'object') {
+    return query;
+  }
+  const normalized = {};
+  for (const key of Object.keys(query)) {
+    const value = query[key];
+    if (['$or', '$and', '$nor'].includes(key) && Array.isArray(value)) {
+      normalized[key] = value.map(subQuery => normalizeAggregateMatch(subQuery));
+    } else {
+      let field = key;
+      if (field === '_id') {
+        field = 'objectId';
+      } else if (field === '_created_at') {
+        field = 'createdAt';
+      } else if (field === '_updated_at') {
+        field = 'updatedAt';
+      }
+      normalized[field] = normalizeAggregateMatchValue(value);
+    }
+  }
+  return normalized;
+};
+
 const validateKeys = object => {
   if (typeof object == 'object') {
     for (const key in object) {
@@ -585,15 +632,35 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
               }
             }
             const inPatterns = [];
-            values.push(fieldName);
-            baseArray.forEach((listElem, listIndex) => {
-              if (listElem != null) {
-                values.push(listElem);
-                inPatterns.push(`$${index + 1 + listIndex}`);
+            let allowNull = false;
+            const nonNullValues = [];
+            baseArray.forEach(listElem => {
+              if (listElem === null) {
+                allowNull = true;
+              } else if (listElem !== undefined) {
+                nonNullValues.push(listElem);
+                inPatterns.push(`$${index + 1 + inPatterns.length}`);
               }
             });
-            patterns.push(`$${index}:name ${not} IN (${inPatterns.join()})`);
-            index = index + 1 + inPatterns.length;
+            if (!notIn && allowNull) {
+              values.push(fieldName, ...nonNullValues);
+              if (inPatterns.length > 0) {
+                patterns.push(`($${index}:name IS NULL OR $${index}:name IN (${inPatterns.join()}))`);
+              } else {
+                patterns.push(`$${index}:name IS NULL`);
+              }
+              index = index + 1 + inPatterns.length;
+            } else if (inPatterns.length > 0) {
+              values.push(fieldName, ...nonNullValues);
+              patterns.push(`$${index}:name ${not} IN (${inPatterns.join()})`);
+              index = index + 1 + inPatterns.length;
+            } else if (notIn && allowNull) {
+              values.push(fieldName);
+              patterns.push(`$${index}:name IS NOT NULL`);
+              index = index + 1;
+            } else {
+              patterns.push(notIn ? '1 = 1' : '1 = 2');
+            }
           }
         } else if (!notIn) {
           values.push(fieldName);
@@ -2360,7 +2427,7 @@ export class PostgresStorageAdapter implements StorageAdapter {
     let columns: string[] = [];
     let countField = null;
     let groupValues = null;
-    let wherePattern = '';
+    const wherePatterns = [];
     let limitPattern = '';
     let skipPattern = '';
     let sortPattern = '';
@@ -2460,44 +2527,17 @@ export class PostgresStorageAdapter implements StorageAdapter {
         }
       }
       if (stage.$match) {
-        const patterns = [];
-        const orOrAnd = Object.prototype.hasOwnProperty.call(stage.$match, '$or')
-          ? ' OR '
-          : ' AND ';
-
-        if (stage.$match.$or) {
-          const collapse = {};
-          stage.$match.$or.forEach(element => {
-            for (const key in element) {
-              collapse[key] = element[key];
-            }
-          });
-          stage.$match = collapse;
+        const where = buildWhereClause({
+          schema,
+          query: normalizeAggregateMatch(stage.$match),
+          index,
+          caseInsensitive: false,
+        });
+        if (where.pattern.length > 0) {
+          wherePatterns.push(`(${where.pattern})`);
+          values.push(...where.values);
+          index += where.values.length;
         }
-        for (let field in stage.$match) {
-          const value = stage.$match[field];
-          if (field === '_id') {
-            field = 'objectId';
-          }
-          const matchPatterns = [];
-          Object.keys(ParseToPosgresComparator).forEach(cmp => {
-            if (value[cmp]) {
-              const pgComparator = ParseToPosgresComparator[cmp];
-              matchPatterns.push(`$${index}:name ${pgComparator} $${index + 1}`);
-              values.push(field, toPostgresValue(value[cmp]));
-              index += 2;
-            }
-          });
-          if (matchPatterns.length > 0) {
-            patterns.push(`(${matchPatterns.join(' AND ')})`);
-          }
-          if (schema.fields[field] && schema.fields[field].type && matchPatterns.length === 0) {
-            patterns.push(`$${index}:name = $${index + 1}`);
-            values.push(field, value);
-            index += 2;
-          }
-        }
-        wherePattern = patterns.length > 0 ? `WHERE ${patterns.join(` ${orOrAnd} `)}` : '';
       }
       if (stage.$limit) {
         limitPattern = `LIMIT $${index}`;
@@ -2533,32 +2573,44 @@ export class PostgresStorageAdapter implements StorageAdapter {
       });
     }
 
+    const wherePattern = wherePatterns.length > 0 ? `WHERE ${wherePatterns.join(' AND ')}` : '';
     const originalQuery = `SELECT ${columns
       .filter(Boolean)
       .join()} FROM $1:name ${wherePattern} ${skipPattern} ${groupPattern} ${sortPattern} ${limitPattern}`;
     const qs = explain ? this.createExplainableQuery(originalQuery) : originalQuery;
-    return this._client.any(qs, values).then(a => {
-      if (explain) {
-        return a;
-      }
-      const results = a.map(object => this.postgresObjectToParseObject(className, object, schema));
-      results.forEach(result => {
-        if (!Object.prototype.hasOwnProperty.call(result, 'objectId')) {
-          result.objectId = null;
+    return this._client
+      .any(qs, values)
+      .catch(error => {
+        if (
+          error.code !== PostgresRelationDoesNotExistError &&
+          error.code !== PostgresMissingColumnError
+        ) {
+          throw error;
         }
-        if (groupValues) {
-          result.objectId = {};
-          for (const key in groupValues) {
-            result.objectId[key] = result[key];
-            delete result[key];
+        return [];
+      })
+      .then(a => {
+        if (explain) {
+          return a;
+        }
+        const results = a.map(object => this.postgresObjectToParseObject(className, object, schema));
+        results.forEach(result => {
+          if (!Object.prototype.hasOwnProperty.call(result, 'objectId')) {
+            result.objectId = null;
           }
-        }
-        if (countField) {
-          result[countField] = parseInt(result[countField], 10);
-        }
+          if (groupValues) {
+            result.objectId = {};
+            for (const key in groupValues) {
+              result.objectId[key] = result[key];
+              delete result[key];
+            }
+          }
+          if (countField) {
+            result[countField] = parseInt(result[countField], 10);
+          }
+        });
+        return results;
       });
-      return results;
-    });
   }
 
   async performInitialization({ VolatileClassesSchemas }: any) {
