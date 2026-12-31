@@ -1101,6 +1101,45 @@ describe('PushController', () => {
     expect(results[0].get('lastUsed')).not.toBeLessThan(now);
   });
 
+  it('should send push and log error when audience does not exist', async () => {
+    const pushAdapter = {
+      send: successfulTransmissions,
+      getValidPushTypes: () => ['ios'],
+    };
+    spyOn(pushAdapter, 'send').and.callThrough();
+    await reconfigureServer({
+      push: { adapter: pushAdapter },
+    });
+    const logger = require('../lib/logger').logger;
+    const audienceUpdateFailed = new Promise(resolve => {
+      spyOn(logger, 'error').and.callFake(resolve);
+    });
+    const installation = new Parse.Object('_Installation');
+    installation.set('installationId', 'installation_1');
+    installation.set('deviceToken', 'device_token_1');
+    installation.set('deviceType', 'ios');
+    await installation.save();
+    const audience = new Parse.Object('_Audience');
+    audience.set('name', 'testAudience');
+    audience.set('query', JSON.stringify({ deviceType: 'ios' }));
+    await audience.save(null, { useMasterKey: true });
+    await audience.destroy({ useMasterKey: true });
+
+    const pushStatusId = await Parse.Push.send(
+      {
+        where: { deviceType: 'ios' },
+        data: { alert: 'hello' },
+        audience_id: audience.id,
+      },
+      { useMasterKey: true }
+    );
+    await pushCompleted(pushStatusId);
+    expect(pushAdapter.send).toHaveBeenCalledTimes(1);
+    expect(await audienceUpdateFailed).toBe(
+      `Failed to update push audience ${audience.id}: Object not found.`
+    );
+  });
+
   describe('pushTimeHasTimezoneComponent', () => {
     it('should be accurate', () => {
       expect(PushController.pushTimeHasTimezoneComponent('2017-09-06T17:14:01.048Z')).toBe(
