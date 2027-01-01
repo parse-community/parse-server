@@ -14,6 +14,7 @@ module.exports = {
   },
   misc: {
     jsonObjectSetKeys: sql('misc/json-object-set-keys.sql'),
+    jsonbSetPaths: sql('misc/jsonb-set-paths.sql'),
   },
 };
 
