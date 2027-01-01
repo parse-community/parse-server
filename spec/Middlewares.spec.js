@@ -116,6 +116,7 @@ describe('middlewares', () => {
     installationId: '_InstallationId',
     sessionToken: '_SessionToken',
     masterKey: '_MasterKey',
+    maintenanceKey: '_MaintenanceKey',
     javascriptKey: '_JavaScriptKey',
   };
 
@@ -183,6 +184,65 @@ describe('middlewares', () => {
     expect(logger.error).toHaveBeenCalledWith(
       `Request using maintenance key rejected as the request IP address '10.0.0.2' is not set in Parse Server option 'maintenanceKeyIps'.`
     );
+  });
+
+  it('should authenticate with body _MaintenanceKey when IP is in maintenanceKeyIps', async () => {
+    AppCachePut(fakeReq.body._ApplicationId, {
+      masterKey: 'masterKey',
+      maintenanceKey: 'maintenanceKey',
+      maintenanceKeyIps: ['127.0.0.1'],
+      restAPIKey: 'restAPIKey',
+    });
+    fakeReq.ip = '127.0.0.1';
+    fakeReq.body._MaintenanceKey = 'maintenanceKey';
+    fakeReq.body.foo = 'bar';
+
+    await new Promise(resolve => middlewares.handleParseHeaders(fakeReq, fakeRes, resolve));
+
+    expect(fakeReq.body._MaintenanceKey).toEqual(undefined);
+    expect(fakeReq.body.foo).toEqual('bar');
+    expect(fakeReq.info.maintenanceKey).toEqual('maintenanceKey');
+    expect(fakeReq.auth.isMaintenance).toBe(true);
+    expect(fakeRes.status).not.toHaveBeenCalled();
+  });
+
+  it('should reject body _MaintenanceKey when IP is not in maintenanceKeyIps', async () => {
+    const logger = require('../lib/logger').logger;
+    spyOn(logger, 'error').and.callFake(() => {});
+    AppCachePut(fakeReq.body._ApplicationId, {
+      masterKey: 'masterKey',
+      maintenanceKey: 'maintenanceKey',
+      maintenanceKeyIps: ['10.0.0.1'],
+    });
+    fakeReq.ip = '127.0.0.1';
+    fakeReq.body._MaintenanceKey = 'maintenanceKey';
+
+    const error = await middlewares.handleParseHeaders(fakeReq, fakeRes, () => {}).catch(e => e);
+
+    expect(fakeReq.body._MaintenanceKey).toEqual(undefined);
+    expect(error).toBeDefined();
+    expect(error.status).toBe(403);
+    expect(error.message).toEqual('unauthorized');
+    expect(logger.error).toHaveBeenCalledWith(
+      `Request using maintenance key rejected as the request IP address '127.0.0.1' is not set in Parse Server option 'maintenanceKeyIps'.`
+    );
+  });
+
+  it('should reject wrong body _MaintenanceKey when client keys are configured', async () => {
+    AppCachePut(fakeReq.body._ApplicationId, {
+      masterKey: 'masterKey',
+      maintenanceKey: 'maintenanceKey',
+      maintenanceKeyIps: ['127.0.0.1'],
+      restAPIKey: 'restAPIKey',
+    });
+    fakeReq.ip = '127.0.0.1';
+    fakeReq.body._MaintenanceKey = 'wrongMaintenanceKey';
+
+    await middlewares.handleParseHeaders(fakeReq, fakeRes, () => {});
+
+    expect(fakeReq.body._MaintenanceKey).toEqual(undefined);
+    expect(fakeReq.auth).toBeUndefined();
+    expect(fakeRes.status).toHaveBeenCalledWith(403);
   });
 
   it_id('5b8b9280-53ec-445a-b868-6992931d2236')(it)('should reject maintenance key from non-allowed IP instead of downgrading to anonymous auth', async () => {
@@ -475,6 +535,12 @@ describe('middlewares', () => {
 
     it('should reject non-string _ContentType in body', async () => {
       fakeReq.body._ContentType = { toString: 'evil' };
+      await middlewares.handleParseHeaders(fakeReq, fakeRes);
+      expect(fakeRes.status).toHaveBeenCalledWith(403);
+    });
+
+    it('should reject non-string _MaintenanceKey in body', async () => {
+      fakeReq.body._MaintenanceKey = { toString: 'evil' };
       await middlewares.handleParseHeaders(fakeReq, fakeRes);
       expect(fakeRes.status).toHaveBeenCalledWith(403);
     });

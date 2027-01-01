@@ -170,6 +170,13 @@ export async function handleParseHeaders(req, res, next) {
         info.masterKey = req.body._MasterKey;
         delete req.body._MasterKey;
       }
+      if (req.body._MaintenanceKey) {
+        if (typeof req.body._MaintenanceKey !== 'string') {
+          return invalidRequest(req, res);
+        }
+        info.maintenanceKey = req.body._MaintenanceKey;
+        delete req.body._MaintenanceKey;
+      }
       if (req.body._context) {
         if (Utils.isObject(req.body._context)) {
           info.context = req.body._context;
@@ -235,7 +242,8 @@ export async function handleParseHeaders(req, res, next) {
   req.info = info;
 
   // Skip key detection if already resolved by handleParseAuth (header-based).
-  // Only resolve here for body-based _MasterKey (info.masterKey may come from body).
+  // Only resolve here for body-based _MasterKey or _MaintenanceKey
+  // (info.masterKey / info.maintenanceKey may come from body).
   if (!req.auth || (!req.auth.isMaster && !req.auth.isMaintenance)) {
     const resolved = await resolveKeyAuth({
       config: req.config,
