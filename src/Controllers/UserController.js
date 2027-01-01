@@ -11,6 +11,22 @@ import logger from '../logger';
 var RestQuery = require('../RestQuery');
 var Auth = require('../Auth');
 
+// The length of an email verification token and of a password reset token
+const TOKEN_LENGTH = 25;
+// The format in which `randomString` issues these tokens
+const TOKEN_FORMAT = new RegExp(`^[A-Za-z0-9]{${TOKEN_LENGTH}}$`);
+
+/**
+ * Whether a value has the format of an email verification token or a password
+ * reset token that the server issues. A value of another format belongs to no
+ * user, so a user must not be looked up with it.
+ * @param {any} token The value that a client sent as token.
+ * @returns {boolean}
+ */
+export function isIssuedToken(token) {
+  return typeof token === 'string' && TOKEN_FORMAT.test(token);
+}
+
 export class UserController extends AdaptableController {
   constructor(adapter, appId, options = {}) {
     super(adapter, appId, options);
@@ -72,7 +88,7 @@ export class UserController extends AdaptableController {
       return false;
     }
     storage.sendVerificationEmail = true;
-    user._email_verify_token = randomString(25);
+    user._email_verify_token = randomString(TOKEN_LENGTH);
     if (
       !storage.fieldsChangedByTrigger ||
       !storage.fieldsChangedByTrigger.includes('emailVerified')
@@ -93,6 +109,9 @@ export class UserController extends AdaptableController {
       // Trying to verify email when not enabled
       // TODO: Better error here.
       throw undefined;
+    }
+    if (!isIssuedToken(token)) {
+      throw new Parse.Error(Parse.Error.OBJECT_NOT_FOUND, 'Object not found.');
     }
 
     const query = { _email_verify_token: token };
@@ -126,14 +145,16 @@ export class UserController extends AdaptableController {
   }
 
   async checkResetTokenValidity(token) {
-    const results = await this.config.database.find(
-      '_User',
-      {
-        _perishable_token: token,
-      },
-      { limit: 1 },
-      Auth.maintenance(this.config)
-    );
+    const results = isIssuedToken(token)
+      ? await this.config.database.find(
+        '_User',
+        {
+          _perishable_token: token,
+        },
+        { limit: 1 },
+        Auth.maintenance(this.config)
+      )
+      : [];
     if (results.length !== 1) {
       throw 'Failed to reset password: username / email / token is invalid';
     }
@@ -251,6 +272,9 @@ export class UserController extends AdaptableController {
   }
 
   async resendVerificationEmail(username, req, token) {
+    if (token && !isIssuedToken(token)) {
+      throw undefined;
+    }
     const aUser = await this.getUserIfNeeded({ username, _email_verify_token: token });
     if (!aUser || aUser.emailVerified) {
       throw undefined;
@@ -262,7 +286,7 @@ export class UserController extends AdaptableController {
   }
 
   setPasswordResetToken(email) {
-    const token = { _perishable_token: randomString(25) };
+    const token = { _perishable_token: randomString(TOKEN_LENGTH) };
 
     if (this.config.passwordPolicy && this.config.passwordPolicy.resetTokenValidityDuration) {
       token._perishable_token_expires_at = Parse._encode(
