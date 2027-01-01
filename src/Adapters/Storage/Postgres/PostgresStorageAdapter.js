@@ -235,6 +235,7 @@ const handleDotFields = object => {
 const escapeSqlString = value => value.replace(/'/g, "''");
 const escapeJsonString = value => JSON.stringify(value).slice(1, -1);
 
+// Returns SQL text for a `:raw` value; in the query text, the formatter expands a `$1` in a key
 const transformDotFieldToComponents = fieldName => {
   return fieldName.split('.').map((cmpt, index) => {
     if (index === 0) {
@@ -312,16 +313,34 @@ const joinTablesForSchema = schema => {
   return list;
 };
 
+// The error for a condition that has no SQL
+const unsupportedQuery = fieldValue =>
+  new Parse.Error(
+    Parse.Error.OPERATION_FORBIDDEN,
+    `Postgres doesn't support this query type yet ${JSON.stringify(fieldValue)}`
+  );
+
+// Whether a condition holds for a key that is not set. A list in a list counts as its elements.
+const holdsForUnsetKey = (operator, value) =>
+  (operator === '$exists' && value === false) ||
+  (operator === '$ne' && value !== null) ||
+  ((operator === '$eq' || operator === '$lte' || operator === '$gte') && value === null) ||
+  (operator === '$nin' && Array.isArray(value) && !value.flat().includes(null)) ||
+  (operator === '$in' && Array.isArray(value) && value.flat().includes(null));
+
 interface WhereClause {
   pattern: string;
   values: Array<any>;
   sorts: Array<any>;
+  textSearchIndex?: number;
 }
 
 const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClause => {
   const patterns = [];
   let values = [];
   const sorts = [];
+  // Index of the first value of the first $text constraint
+  let textSearchIndex;
 
   schema = toPostgresSchema(schema);
   for (const fieldName in query) {
@@ -329,13 +348,27 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
       schema.fields && schema.fields[fieldName] && schema.fields[fieldName].type === 'Array';
     const initialPatternsLength = patterns.length;
     const fieldValue = query[fieldName];
-
-    // nothing in the schema, it's gonna blow up
-    if (!schema.fields[fieldName]) {
-      // as it won't exist
-      if (fieldValue && fieldValue.$exists === false) {
-        continue;
+    // A nested key is read from the JSON of an object or array field. In a field of another type
+    // and in a field without a column, a key is not set in any row.
+    const isNestedKey = fieldName.indexOf('.') >= 0;
+    const rootField = schema.fields[isNestedKey ? fieldName.split('.')[0] : fieldName];
+    const isJsonKey =
+      isNestedKey && !!rootField && (rootField.type === 'Object' || rootField.type === 'Array');
+    // A does not exist condition matches only rows in which the key is not set. The other
+    // conditions of the key hold for every such row, or no row matches, so they need no SQL. A
+    // key that is not set in any row needs no SQL either, and a field that was never set has no
+    // column.
+    if ((isNestedKey || !rootField) && fieldValue && fieldValue.$exists === false) {
+      const operators = Object.keys(fieldValue);
+      if (!operators.every(operator => holdsForUnsetKey(operator, fieldValue[operator]))) {
+        patterns.push('FALSE');
+      } else if (isJsonKey) {
+        // `->` is NULL only for a key that is not set, so a key that is set to null exists
+        patterns.push(`$${index}:raw IS NULL`);
+        values.push(transformDotFieldToComponents(fieldName).join('->'));
+        index += 1;
       }
+      continue;
     }
     const authDataMatch = fieldName.match(/^_auth_data_([a-zA-Z0-9_]+)$/);
     if (authDataMatch) {
@@ -412,6 +445,7 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
           clauses.push(clause.pattern);
           clauseValues.push(...clause.values);
           index += clause.values.length;
+          textSearchIndex ??= clause.textSearchIndex;
         }
       });
 
@@ -428,10 +462,10 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
         patterns.push(`NOT array_contains($${index}:name, $${index + 1})`);
       } else {
         if (fieldValue.$ne === null) {
-          patterns.push(`$${index}:name IS NOT NULL`);
-          values.push(fieldName);
+          // The other conditions of the key apply as well
+          patterns.push(`$${index}:${isJsonKey ? 'raw' : 'name'} IS NOT NULL`);
+          values.push(isJsonKey ? transformDotField(fieldName) : fieldName);
           index += 1;
-          continue;
         } else {
           // if not null, we need to manually exclude null
           if (fieldValue.$ne.__type === 'GeoPoint') {
@@ -442,8 +476,8 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
             if (fieldName.indexOf('.') >= 0) {
               const castType = toPostgresValueCastType(fieldValue.$ne);
               const constraintFieldName = castType
-                ? `CAST ((${transformDotField(fieldName)}) AS ${castType})`
-                : transformDotField(fieldName);
+                ? `CAST (($${index}:raw) AS ${castType})`
+                : `$${index}:raw`;
               patterns.push(
                 `(${constraintFieldName} <> $${index + 1} OR ${constraintFieldName} IS NULL)`
               );
@@ -458,13 +492,16 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
           }
         }
       }
-      if (fieldValue.$ne.__type === 'GeoPoint') {
+      if (fieldValue.$ne === null) {
+        // The not null condition has no value
+      } else if (fieldValue.$ne.__type === 'GeoPoint') {
         const point = fieldValue.$ne;
         values.push(fieldName, point.longitude, point.latitude);
         index += 3;
       } else {
         // TODO: support arrays
-        values.push(fieldName, fieldValue.$ne);
+        const name = fieldName.indexOf('.') >= 0 ? transformDotField(fieldName) : fieldName;
+        values.push(name, fieldValue.$ne);
         index += 2;
       }
     }
@@ -477,10 +514,11 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
         if (fieldName.indexOf('.') >= 0) {
           const castType = toPostgresValueCastType(fieldValue.$eq);
           const constraintFieldName = castType
-            ? `CAST ((${transformDotField(fieldName)}) AS ${castType})`
-            : transformDotField(fieldName);
-          values.push(fieldValue.$eq);
-          patterns.push(`${constraintFieldName} = $${index++}`);
+            ? `CAST (($${index}:raw) AS ${castType})`
+            : `$${index}:raw`;
+          values.push(transformDotField(fieldName), fieldValue.$eq);
+          patterns.push(`${constraintFieldName} = $${index + 1}`);
+          index += 2;
         } else if (typeof fieldValue.$eq === 'object' && fieldValue.$eq.$relativeTime) {
           throw new Parse.Error(
             Parse.Error.INVALID_JSON,
@@ -528,6 +566,10 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
           } else {
             // Handle Nested Dot Notation Above
             if (fieldName.indexOf('.') >= 0) {
+              // A not in list on a nested key has no SQL
+              if (notIn) {
+                throw unsupportedQuery(fieldValue);
+              }
               return;
             }
             const fieldType = schema.fields[fieldName]?.type;
@@ -608,6 +650,9 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
         patterns.push(`$${index}:name = $${index + 1}`);
         values.push(fieldName, fieldValue.$all[0].objectId);
         index += 2;
+      } else {
+        // A list of another length on a field that is not an array has no SQL
+        throw unsupportedQuery(fieldValue);
       }
     }
 
@@ -617,12 +662,16 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
           Parse.Error.INVALID_JSON,
           '$relativeTime can only be used with the $lt, $lte, $gt, and $gte operators'
         );
-      } else if (fieldValue.$exists) {
-        patterns.push(`$${index}:name IS NOT NULL`);
-      } else {
-        patterns.push(`$${index}:name IS NULL`);
       }
-      values.push(fieldName);
+      const nullTest = fieldValue.$exists ? 'IS NOT NULL' : 'IS NULL';
+      if (isJsonKey) {
+        // `->` is NULL only for a key that is not set, so a key that is set to null exists
+        patterns.push(`$${index}:raw ${nullTest}`);
+        values.push(transformDotFieldToComponents(fieldName).join('->'));
+      } else {
+        patterns.push(`$${index}:name ${nullTest}`);
+        values.push(fieldName);
+      }
       index += 1;
     }
 
@@ -677,6 +726,7 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
         `to_tsvector($${index}, $${index + 1}:name) @@ to_tsquery($${index + 2}, $${index + 3})`
       );
       values.push(language, fieldName, language, search.$term);
+      textSearchIndex ??= index;
       index += 4;
     }
 
@@ -869,8 +919,10 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
         if (fieldName.indexOf('.') >= 0) {
           const castType = toPostgresValueCastType(fieldValue[cmp]);
           constraintFieldName = castType
-            ? `CAST ((${transformDotField(fieldName)}) AS ${castType})`
-            : transformDotField(fieldName);
+            ? `CAST (($${index}:raw) AS ${castType})`
+            : `$${index}:raw`;
+          index += 1;
+          values.push(transformDotField(fieldName));
         } else {
           if (typeof postgresValue === 'object' && postgresValue.$relativeTime) {
             if (schema.fields[fieldName].type !== 'Date') {
@@ -900,14 +952,11 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
     });
 
     if (initialPatternsLength === patterns.length) {
-      throw new Parse.Error(
-        Parse.Error.OPERATION_FORBIDDEN,
-        `Postgres doesn't support this query type yet ${JSON.stringify(fieldValue)}`
-      );
+      throw unsupportedQuery(fieldValue);
     }
   }
   values = values.map(transformValue);
-  return { pattern: patterns.join(' AND '), values, sorts };
+  return { pattern: patterns.join(' AND '), values, sorts, textSearchIndex };
 };
 
 export class PostgresStorageAdapter implements StorageAdapter {
@@ -1808,11 +1857,10 @@ export class PostgresStorageAdapter implements StorageAdapter {
                 if (typeof amount !== 'number') {
                   throw new Parse.Error(Parse.Error.INVALID_JSON, 'incrementing must provide a number');
                 }
-                incrementValues.push(amount);
-                const amountIndex = index + incrementValues.length;
-                const jsonSafeName = escapeSqlString(escapeJsonString(c));
-                const sqlSafeName = escapeSqlString(c);
-                return `CONCAT('{"${jsonSafeName}":', COALESCE($${index}:name->>'${sqlSafeName}','0')::int + $${amountIndex}, '}')::jsonb`;
+                const amountIndex = index + incrementValues.length + 1;
+                // Amount, key as JSON string content, key; a key must not be part of the query text
+                incrementValues.push(amount, escapeJsonString(c), c);
+                return `CONCAT('{"$${amountIndex + 1}:value":', COALESCE($${index}:name->>'$${amountIndex + 2}:value','0')::int + $${amountIndex}, '}')::jsonb`;
               })
               .join(' || ');
           // Strip the keys
@@ -1967,8 +2015,9 @@ export class PostgresStorageAdapter implements StorageAdapter {
       const sortCopy: any = sort;
       const sorting = Object.keys(sort)
         .map(key => {
-          const transformKey = transformDotFieldToComponents(key).join('->');
-          // Using $idx pattern gives:  non-integer constant in ORDER BY
+          // Raw value; a plain $idx pattern gives: non-integer constant in ORDER BY
+          values.push(transformDotFieldToComponents(key).join('->'));
+          const transformKey = `$${values.length}:raw`;
           if (sortCopy[key] === 1) {
             return `${transformKey} ASC`;
           }
@@ -2003,7 +2052,15 @@ export class PostgresStorageAdapter implements StorageAdapter {
       columns = keys
         .map((key, index) => {
           if (key === '$score') {
-            return `ts_rank_cd(to_tsvector($${2}, $${3}:name), to_tsquery($${4}, $${5}), 32) as score`;
+            // The score is computed from the values of the $text constraint
+            const textIndex = where.textSearchIndex;
+            if (textIndex === undefined) {
+              throw new Parse.Error(
+                Parse.Error.INVALID_QUERY,
+                '$score requires a $text constraint'
+              );
+            }
+            return `ts_rank_cd(to_tsvector($${textIndex}, $${textIndex + 1}:name), to_tsquery($${textIndex + 2}, $${textIndex + 3}), 32) as score`;
           }
           return `$${index + values.length + 1}:name`;
         })

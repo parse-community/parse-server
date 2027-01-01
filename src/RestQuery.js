@@ -12,6 +12,23 @@ const { enforceRoleSecurity } = require('./SharedRest');
 const { createSanitizedError } = require('./Error');
 const Utils = require('./Utils');
 
+// Returns the conditions of a query as an object, so that a `beforeFind` trigger and every later
+// step work on an object. Conditions that are not set count as an empty object. An empty array,
+// which some clients send for a query without conditions, is copied into an object; the copy keeps
+// conditions that were set on the array as named properties. Any other value is rejected.
+function normalizeWhere(restWhere) {
+  if (restWhere === undefined || restWhere === null) {
+    return {};
+  }
+  if (Array.isArray(restWhere) && restWhere.length === 0) {
+    return { ...restWhere };
+  }
+  if (typeof restWhere !== 'object' || Array.isArray(restWhere)) {
+    throw new Parse.Error(Parse.Error.INVALID_QUERY, 'Bad where format - use an object.');
+  }
+  return restWhere;
+}
+
 // restOptions can include:
 //   skip
 //   limit
@@ -37,6 +54,7 @@ const Utils = require('./Utils');
  * @param options.runBeforeFind {boolean} Whether to run the beforeFind trigger
  * @param options.context {object} The context object for the query
  * @param options.subqueryDepth {number} The subquery nesting depth of the query
+ * @param options.redirectClassName {string} The class that `redirectClassNameForKey` resolves to, if it is already resolved
  * @returns {Promise<_UnsafeRestQuery>} A promise that is resolved with the _UnsafeRestQuery object
  */
 async function RestQuery({
@@ -50,14 +68,17 @@ async function RestQuery({
   runBeforeFind = true,
   context,
   subqueryDepth = 0,
+  redirectClassName,
 }) {
   if (![RestQuery.Method.find, RestQuery.Method.get].includes(method)) {
     throw new Parse.Error(Parse.Error.INVALID_QUERY, 'bad query type');
   }
   const isGet = method === RestQuery.Method.get;
   enforceRoleSecurity(method, className, auth, config);
-  const result = runBeforeFind
-    ? await triggers.maybeRunQueryTrigger(
+  restWhere = normalizeWhere(restWhere);
+  let result = { restWhere, restOptions, redirectClassName };
+  if (runBeforeFind) {
+    result = await triggers.maybeRunQueryTrigger(
       triggers.Types.beforeFind,
       className,
       restWhere,
@@ -66,10 +87,23 @@ async function RestQuery({
       auth,
       context,
       isGet
-    )
-    : Promise.resolve({ restWhere, restOptions });
+    );
+    // Run beforeFind trigger of the relation target class the query is redirected to
+    const options = result.restOptions || restOptions;
+    if (options.redirectClassNameForKey) {
+      result = await runRedirectQueryTrigger({
+        config,
+        auth,
+        className,
+        restWhere: result.restWhere || restWhere,
+        restOptions: options,
+        context,
+        isGet,
+      });
+    }
+  }
 
-  return new _UnsafeRestQuery(
+  const query = new _UnsafeRestQuery(
     config,
     auth,
     className,
@@ -80,6 +114,58 @@ async function RestQuery({
     isGet,
     subqueryDepth
   );
+  if (result.redirectClassName) {
+    query.redirectClassName = result.redirectClassName;
+  }
+  return query;
+}
+
+/**
+ * Runs the beforeFind trigger of the target class of a relation for a query with
+ * `redirectClassNameForKey`, which queries that class instead of the queried class.
+ * @param options
+ * @param options.config {ParseServerConfiguration} The server configuration
+ * @param options.auth {Auth} The auth object for the request
+ * @param options.className {string} The name of the queried class
+ * @param options.restWhere {object} The where object for the query
+ * @param options.restOptions {object} The options object for the query
+ * @param options.context {object} The context object for the query
+ * @param options.isGet {boolean} Whether the query is a get query
+ * @returns {Promise<object>} The `restWhere`, `restOptions` and `objects` of the trigger, and the `redirectClassName` to redirect the query to
+ */
+async function runRedirectQueryTrigger({
+  config,
+  auth,
+  className,
+  restWhere,
+  restOptions,
+  context,
+  isGet,
+}) {
+  const redirectClassName = await config.database.redirectClassNameForKey(
+    className,
+    restOptions.redirectClassNameForKey
+  );
+  if (redirectClassName === className) {
+    return { restWhere, restOptions, redirectClassName };
+  }
+  enforceRoleSecurity('find', redirectClassName, auth, config);
+  const result = await triggers.maybeRunQueryTrigger(
+    triggers.Types.beforeFind,
+    redirectClassName,
+    restWhere,
+    restOptions,
+    config,
+    auth,
+    context,
+    isGet
+  );
+  return {
+    restWhere: result.restWhere || restWhere,
+    restOptions: result.restOptions || restOptions,
+    objects: result.objects,
+    redirectClassName,
+  };
 }
 
 RestQuery.Method = Object.freeze({
@@ -262,6 +348,7 @@ function _UnsafeRestQuery(
           this.includeAll = true;
           break;
         }
+        this.validateIncludePaths(paths);
         // Load the existing includes (from keys)
         const pathSet = paths.reduce((memo, path) => {
           // Split each paths on . (a.b.c -> [a,b,c])
@@ -476,9 +563,14 @@ _UnsafeRestQuery.prototype.redirectClassNameForKey = function () {
     return Promise.resolve();
   }
 
-  // We need to change the class name based on the schema
-  return this.config.database
-    .redirectClassNameForKey(this.className, this.redirectKey)
+  // We need to change the class name based on the schema, unless the class is
+  // already resolved because its beforeFind trigger ran
+  return Promise.resolve(this.redirectClassName)
+    .then(
+      redirectClassName =>
+        redirectClassName ||
+        this.config.database.redirectClassNameForKey(this.className, this.redirectKey)
+    )
     .then(newClassName => {
       this.className = newClassName;
       this.redirectClassName = newClassName;
@@ -538,6 +630,93 @@ _UnsafeRestQuery.prototype.validateClientClassCreation = function () {
   }
 };
 
+// The operators of a key that end as its `$in` list: the list itself and the subquery operators
+// that are replaced by a list
+const listOperators = ['$in', '$inQuery', '$select'];
+
+// Gives every subquery operator that shares its key with another list operator an `$and`
+// condition of its own. A subquery operator is replaced by a list in place. Next to another list
+// of the key the two would become one list, and an object would only have to match one of them.
+// As separate conditions, an object has to match each of them. The conditions of subqueries are
+// included, because this query replaces the subquery operators in them.
+_UnsafeRestQuery.prototype.separateListConditions = function () {
+  const searched = new Set();
+  const stack = [this.restWhere];
+  while (stack.length > 0) {
+    const where = stack.pop();
+    // Conditions that contain themselves or that are used several times are searched once
+    if (!isObject(where) || Array.isArray(where) || searched.has(where)) {
+      continue;
+    }
+    searched.add(where);
+    const conditions = [];
+    for (const key of Object.keys(where)) {
+      const constraint = where[key];
+      if (key === '$or' || key === '$and' || key === '$nor') {
+        if (Array.isArray(constraint)) {
+          for (const member of constraint) {
+            stack.push(member);
+          }
+        }
+        continue;
+      }
+      if (!isObject(constraint) || Array.isArray(constraint)) {
+        continue;
+      }
+      for (const subquery of [
+        constraint.$inQuery,
+        constraint.$notInQuery,
+        constraint.$select?.query,
+        constraint.$dontSelect?.query,
+      ]) {
+        if (subquery) {
+          stack.push(subquery.where);
+        }
+      }
+      // The first list operator stays, the others move
+      const operators = listOperators.filter(operator => constraint[operator] !== undefined);
+      if (operators.length < 2) {
+        continue;
+      }
+      // The constraint may be part of other conditions as well, so a copy of it is changed
+      const remaining = Object.create(
+        Object.getPrototypeOf(constraint),
+        Object.getOwnPropertyDescriptors(constraint)
+      );
+      for (const operator of operators.slice(1)) {
+        conditions.push({ [key]: { [operator]: constraint[operator] } });
+        delete remaining[operator];
+      }
+      where[key] = remaining;
+    }
+    if (conditions.length === 0) {
+      continue;
+    }
+    if (where.$and !== undefined && (!Array.isArray(where.$and) || where.$and.length === 0)) {
+      throw DatabaseController.logicalOperatorError('$and', where.$and);
+    }
+    where.$and = (where.$and || []).concat(conditions);
+  }
+};
+
+// Makes sure that a subquery operator which is about to be replaced by a list has no list next to
+// it. If it has one, the list conditions of the query are separated, see `separateListConditions`.
+// This is done only then, because it searches all conditions of the query. Returns whether the
+// conditions were changed, in which case the search for the operator has to start again. A list
+// that is next to the operator after that means that the operator is at a place where the
+// conditions of a key are not valid, for example in the value of another operator.
+_UnsafeRestQuery.prototype.separateListOperator = function (constraint, operator) {
+  if (constraint['$in'] === undefined) {
+    return false;
+  }
+  if (this.listConditionsSeparated) {
+    throw new Parse.Error(Parse.Error.INVALID_QUERY, `improper usage of ${operator}`);
+  }
+  this.separateListConditions();
+  this.listConditionsSeparated = true;
+  return true;
+};
+
 function transformInQuery(inQueryObject, className, results) {
   var values = [];
   for (var result of results) {
@@ -548,11 +727,7 @@ function transformInQuery(inQueryObject, className, results) {
     });
   }
   delete inQueryObject['$inQuery'];
-  if (Array.isArray(inQueryObject['$in'])) {
-    inQueryObject['$in'] = inQueryObject['$in'].concat(values);
-  } else {
-    inQueryObject['$in'] = values;
-  }
+  inQueryObject['$in'] = values;
 }
 
 _UnsafeRestQuery.prototype.checkSubqueryDepth = function () {
@@ -570,6 +745,18 @@ _UnsafeRestQuery.prototype.checkSubqueryDepth = function () {
   }
 };
 
+// Rejects a subquery operator of a request without the master key or maintenance key
+// if subqueries are not allowed
+_UnsafeRestQuery.prototype.validateSubqueryOperator = function (operator) {
+  if (
+    this.config.requestComplexity?.allowSubqueries === false &&
+    !this.auth.isMaster &&
+    !this.auth.isMaintenance
+  ) {
+    throw new Parse.Error(Parse.Error.INVALID_QUERY, `${operator} operator is not allowed`);
+  }
+};
+
 // Replaces a $inQuery clause by running the subquery, if there is an
 // $inQuery clause.
 // The $inQuery clause turns into an $in with values that are just
@@ -581,11 +768,15 @@ _UnsafeRestQuery.prototype.replaceInQuery = async function (
   if (!inQueryObject) {
     return;
   }
+  this.validateSubqueryOperator('$inQuery');
 
   // The inQuery value must have precisely two keys - where and className
   var inQueryValue = inQueryObject['$inQuery'];
   if (!inQueryValue.where || !inQueryValue.className) {
     throw new Parse.Error(Parse.Error.INVALID_QUERY, 'improper usage of $inQuery');
+  }
+  if (this.separateListOperator(inQueryObject, '$inQuery')) {
+    return this.replaceInQuery();
   }
 
   const additionalOptions = {
@@ -651,6 +842,7 @@ _UnsafeRestQuery.prototype.replaceNotInQuery = async function (
   if (!notInQueryObject) {
     return;
   }
+  this.validateSubqueryOperator('$notInQuery');
 
   // The notInQuery value must have precisely two keys - where and className
   var notInQueryValue = notInQueryObject['$notInQuery'];
@@ -708,11 +900,7 @@ const transformSelect = (selectObject, key, objects) => {
     values.push(key.split('.').reduce(getDeepestObjectFromKey, result));
   }
   delete selectObject['$select'];
-  if (Array.isArray(selectObject['$in'])) {
-    selectObject['$in'] = selectObject['$in'].concat(values);
-  } else {
-    selectObject['$in'] = values;
-  }
+  selectObject['$in'] = values;
 };
 
 // Replaces a $select clause by running the subquery, if there is a
@@ -727,6 +915,7 @@ _UnsafeRestQuery.prototype.replaceSelect = async function (
   if (!selectObject) {
     return;
   }
+  this.validateSubqueryOperator('$select');
 
   // The select value must have precisely two keys - query and key
   var selectValue = selectObject['$select'];
@@ -739,6 +928,9 @@ _UnsafeRestQuery.prototype.replaceSelect = async function (
     Object.keys(selectValue).length !== 2
   ) {
     throw new Parse.Error(Parse.Error.INVALID_QUERY, 'improper usage of $select');
+  }
+  if (this.separateListOperator(selectObject, '$select')) {
+    return this.replaceSelect();
   }
 
   const additionalOptions = {
@@ -802,6 +994,7 @@ _UnsafeRestQuery.prototype.replaceDontSelect = async function (
   if (!dontSelectObject) {
     return;
   }
+  this.validateSubqueryOperator('$dontSelect');
 
   // The dontSelect value must have precisely two keys - query and key
   var dontSelectValue = dontSelectObject['$dontSelect'];
@@ -1051,6 +1244,51 @@ _UnsafeRestQuery.prototype.handleIncludeAll = function () {
     });
 };
 
+// Checks the include limits for the paths of the `include` option before they
+// are expanded into all their prefixes, as the cost of the expansion grows with
+// the square of the number of segments of a path.
+_UnsafeRestQuery.prototype.validateIncludePaths = function (paths) {
+  if (this.auth.isMaster || this.auth.isMaintenance) {
+    return;
+  }
+  const rc = this.config.requestComplexity;
+  if (!rc || (rc.includeDepth === -1 && rc.includeCount === -1)) {
+    return;
+  }
+  if (rc.includeDepth !== -1) {
+    const maxDepth = paths.reduce((max, path) => Math.max(max, path.split('.').length), 0);
+    if (maxDepth > rc.includeDepth) {
+      const message = `Include depth of ${maxDepth} exceeds maximum allowed depth of ${rc.includeDepth}`;
+      logger.warn(message);
+      throw new Parse.Error(Parse.Error.INVALID_QUERY, message);
+    }
+  }
+  if (rc.includeCount !== -1) {
+    // Count the distinct paths and their prefixes, which is the number of
+    // paths after the expansion, in a tree of the path segments; stop as soon
+    // as the count exceeds the limit
+    const root = new Map();
+    let count = 0;
+    for (const path of paths) {
+      let node = root;
+      for (const segment of path.split('.')) {
+        let child = node.get(segment);
+        if (!child) {
+          count++;
+          if (count > rc.includeCount) {
+            const message = `Number of include fields (${count}) exceeds maximum allowed (${rc.includeCount})`;
+            logger.warn(message);
+            throw new Parse.Error(Parse.Error.INVALID_QUERY, message);
+          }
+          child = new Map();
+          node.set(segment, child);
+        }
+        node = child;
+      }
+    }
+  }
+};
+
 _UnsafeRestQuery.prototype.validateIncludeComplexity = function () {
   if (this.auth.isMaster || this.auth.isMaintenance) {
     return;
@@ -1079,8 +1317,10 @@ _UnsafeRestQuery.prototype.handleExcludeKeys = function () {
   if (!this.excludeKeys) {
     return;
   }
+  // Set lookup keeps the time linear in the number of keys
+  const excludeKeys = new Set(this.excludeKeys);
   if (this.keys) {
-    this.keys = this.keys.filter(k => !this.excludeKeys.includes(k));
+    this.keys = this.keys.filter(k => !excludeKeys.has(k));
     return;
   }
   return this.config.database
@@ -1088,7 +1328,7 @@ _UnsafeRestQuery.prototype.handleExcludeKeys = function () {
     .then(schemaController => schemaController.getOneSchema(this.className))
     .then(schema => {
       const fields = Object.keys(schema.fields);
-      this.keys = fields.filter(k => !this.excludeKeys.includes(k));
+      this.keys = fields.filter(k => !excludeKeys.has(k));
     });
 };
 
@@ -1218,6 +1458,14 @@ function includePath(config, auth, response, path, context, restOptions = {}, su
   var pointers = findPointers(response.results, path);
   if (pointers.length == 0) {
     return response;
+  }
+  // Reject including the objects for a request without the master key or maintenance key
+  // if includes are not allowed
+  if (config.requestComplexity?.allowInclude === false && !auth.isMaster && !auth.isMaintenance) {
+    throw new Parse.Error(
+      Parse.Error.INVALID_QUERY,
+      'Including the objects of pointer fields is not allowed'
+    );
   }
   const pointersHash = {};
   for (var pointer of pointers) {
@@ -1449,5 +1697,7 @@ function* findObjectsWithKey(root, key) {
 }
 
 module.exports = RestQuery;
+module.exports.normalizeWhere = normalizeWhere;
+module.exports.runRedirectQueryTrigger = runRedirectQueryTrigger;
 // For tests
 module.exports._UnsafeRestQuery = _UnsafeRestQuery;

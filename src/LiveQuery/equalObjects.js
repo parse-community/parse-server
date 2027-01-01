@@ -1,10 +1,13 @@
 var toString = Object.prototype.toString;
+var hasOwnProperty = Object.prototype.hasOwnProperty;
 
 /**
  * Determines whether two objects represent the same primitive, special Parse
  * type, or full Parse Object.
+ * `keyCounts` keeps the key counts of the objects of `b` when many values are
+ * compared with the same `b`.
  */
-function equalObjects(a, b) {
+function equalObjects(a, b, keyCounts) {
   if (typeof a !== typeof b) {
     return false;
   }
@@ -26,7 +29,7 @@ function equalObjects(a, b) {
         return false;
       }
       for (var i = 0; i < a.length; i++) {
-        if (!equalObjects(a[i], b[i])) {
+        if (!equalObjects(a[i], b[i], keyCounts)) {
           return false;
         }
       }
@@ -34,15 +37,29 @@ function equalObjects(a, b) {
     }
     return false;
   }
-  if (Object.keys(a).length !== Object.keys(b).length) {
+  if (Object.keys(a).length !== countKeys(b, keyCounts)) {
     return false;
   }
   for (var key in a) {
-    if (!equalObjects(a[key], b[key])) {
+    // Own values only, not getters of a decoded SDK object
+    if (!equalObjects(a[key], hasOwnProperty.call(b, key) ? b[key] : undefined, keyCounts)) {
       return false;
     }
   }
   return true;
+}
+
+// Number of keys of an object, counted once per `keyCounts`
+function countKeys(object, keyCounts) {
+  if (!keyCounts) {
+    return Object.keys(object).length;
+  }
+  let count = keyCounts.get(object);
+  if (count === undefined) {
+    count = Object.keys(object).length;
+    keyCounts.set(object, count);
+  }
+  return count;
 }
 
 module.exports = equalObjects;

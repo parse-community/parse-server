@@ -150,6 +150,7 @@ export class Config {
     databaseOptions,
     extendSessionOnUse,
     allowClientClassCreation,
+    allowClientRoleCreation,
     requestComplexity,
     liveQuery,
     routeAllowList,
@@ -201,6 +202,7 @@ export class Config {
     this.validateDatabaseOptions(databaseOptions);
     this.validateCustomPages(customPages);
     this.validateAllowClientClassCreation(allowClientClassCreation);
+    this.validateAllowClientRoleCreation(allowClientRoleCreation);
     this.validateRequestComplexity(requestComplexity);
     this.validateLiveQueryOptions(liveQuery);
     this.validateRouteAllowList(routeAllowList);
@@ -261,6 +263,12 @@ export class Config {
   static validateAllowClientClassCreation(allowClientClassCreation) {
     if (typeof allowClientClassCreation !== 'boolean') {
       throw 'Parse Server option allowClientClassCreation must be a boolean.';
+    }
+  }
+
+  static validateAllowClientRoleCreation(allowClientRoleCreation) {
+    if (typeof allowClientRoleCreation !== 'boolean') {
+      throw 'Parse Server option allowClientRoleCreation must be a boolean.';
     }
   }
 

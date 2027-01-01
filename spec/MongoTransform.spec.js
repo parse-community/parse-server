@@ -568,6 +568,65 @@ describe('transformUpdate', () => {
     expect(output).toEqual({});
     done();
   });
+
+  it('applies the operations of keys with and without a dot', () => {
+    const output = transform.transformUpdate(
+      null,
+      {
+        count: { __op: 'Increment', amount: 1 },
+        'data.count': { __op: 'Increment', amount: 2 },
+        'data.list': { __op: 'Add', objects: [1] },
+        'data.set': { __op: 'AddUnique', objects: [2] },
+        'data.removed': { __op: 'Remove', objects: [3] },
+        'data.old': { __op: 'Delete' },
+        'data.first': { __op: 'SetOnInsert', amount: 4 },
+        'data.value': 5,
+      },
+      { fields: {} }
+    );
+    expect(output).toEqual({
+      $inc: { count: 1, 'data.count': 2 },
+      $push: { 'data.list': { $each: [1] } },
+      $addToSet: { 'data.set': { $each: [2] } },
+      $pullAll: { 'data.removed': [3] },
+      $unset: { 'data.old': '' },
+      $setOnInsert: { 'data.first': 4 },
+      $set: { 'data.value': 5 },
+    });
+  });
+
+  it('sets a value that has the keys of an update operator as data', () => {
+    const names = ['$rename', ['$rename'], '$set', '$unset', '__proto__', ['__proto__'], 'constructor'];
+    for (const name of names) {
+      const value = { __type: 'Bytes', base64: 'AA==', __op: name, arg: 'other' };
+      let output;
+      let changed;
+      try {
+        output = transform.transformUpdate(null, { 'data.x': value }, { fields: {} });
+        changed = [Object.prototype, Object].some(object => Object.hasOwn(object, 'data.x'));
+      } finally {
+        delete Object.prototype['data.x'];
+        delete Object['data.x'];
+      }
+      expect(changed).withContext(JSON.stringify(name)).toBe(false);
+      expect(Object.keys(output)).withContext(JSON.stringify(name)).toEqual(['$set']);
+      expect(output.$set).withContext(JSON.stringify(name)).toEqual({ 'data.x': value });
+    }
+  });
+
+  it('sets a value as data whose content has the keys of an update operator', () => {
+    // A file whose name is an object, and objects with an own key `__proto__`
+    const updates = [
+      '{"field":{"__type":"File","name":{"__op":"$rename","arg":"other"}}}',
+      '{"field":{"__proto__":{"__op":"$rename","arg":"other"}}}',
+      '{"data.x":{"__proto__":{"__op":"$rename","arg":"other"}}}',
+    ];
+    for (const update of updates) {
+      const output = transform.transformUpdate(null, JSON.parse(update), { fields: {} });
+      expect(Object.keys(output)).withContext(update).toEqual(['$set']);
+      expect(Object.keys(output.$set)).withContext(update).toEqual(Object.keys(JSON.parse(update)));
+    }
+  });
 });
 
 describe('transformConstraint', () => {

@@ -36,6 +36,7 @@ export class ClassesRouter extends PromiseRouter {
         throw new Parse.Error(Parse.Error.INVALID_JSON, 'where parameter is not valid JSON');
       }
     }
+    rest.checkWhereKeywords(req.config, req.auth, body.where);
     return rest
       .find(
         req.config,

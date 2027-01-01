@@ -111,8 +111,21 @@ const IntrospectionControlPlugin = (publicIntrospection) => ({
 // meant to hide. Strip the hint suffix from every returned error — including the
 // copy graphql-js duplicates into extensions.stacktrace in non-production — for
 // callers that are not allowed to introspect.
-const stripSchemaSuggestion = message =>
-  typeof message === 'string' ? message.replace(/ ?Did you mean(.+?)\?$/, '') : message;
+// Same result as `message.replace(/ ?Did you mean(.+?)\?$/, '')`, in linear time.
+const SCHEMA_SUGGESTION = 'Did you mean';
+const LINE_TERMINATORS = ['\n', '\r', '\u2028', '\u2029'];
+const stripSchemaSuggestion = message => {
+  if (typeof message !== 'string' || !message.endsWith('?')) {
+    return message;
+  }
+  // `.` does not match a line terminator, so the suggestion starts after the last one
+  const lineStart = Math.max(...LINE_TERMINATORS.map(c => message.lastIndexOf(c))) + 1;
+  const index = message.indexOf(SCHEMA_SUGGESTION, lineStart);
+  if (index === -1 || index + SCHEMA_SUGGESTION.length >= message.length - 1) {
+    return message;
+  }
+  return message.slice(0, message[index - 1] === ' ' ? index - 1 : index);
+};
 
 // graphql-js also emits a base input-coercion message that names a schema
 // identifier WITHOUT a "Did you mean" clause, so the suggestion strip above
@@ -142,6 +155,12 @@ const stripSchemaCoercionIdentifiers = message =>
 // does — it is identical on every deployment and reachable from every generated find query.
 const NON_DISCLOSING_TYPE_NAMES = new Set([...RESERVED_GRAPHQL_TYPE_NAMES, READ_PREFERENCE.name]);
 
+// The identifier tokens of the operation text; empty when the text is unavailable.
+const getReferencedTokens = operationText =>
+  typeof operationText === 'string'
+    ? new Set(operationText.split(/[^_A-Za-z0-9]+/).filter(Boolean))
+    : new Set();
+
 // graphql-js also emits base coercion / validation messages that name a nested input
 // TYPE without a "Did you mean" clause, so neither strip above reaches them. For a
 // Pointer or Relation field the generated input type name embeds the pointer's TARGET
@@ -153,7 +172,7 @@ const NON_DISCLOSING_TYPE_NAMES = new Set([...RESERVED_GRAPHQL_TYPE_NAMES, READ_
 // (e.g. `$where: UserWhereInput`) is not a disclosure, and preserving it keeps the message
 // ('... is not defined by type "UserWhereInput".') useful. When the operation text is
 // unavailable the identifier is redacted (fail closed).
-const stripSchemaTypeIdentifiers = (message, operationText) => {
+const stripSchemaTypeIdentifiers = (message, referencedTokens) => {
   if (typeof message !== 'string') { return message; }
   // A generated type identifier is kept (it is not a disclosure) if the caller wrote it as a
   // whole token in the operation text, or if it is a non-disclosing name (above). Tokenize the
@@ -164,10 +183,6 @@ const stripSchemaTypeIdentifiers = (message, operationText) => {
   // "]", "!") are stripped from the captured name so e.g. "SecretAuthorPointerInput!" still
   // matches "$x: SecretAuthorPointerInput!". When the operation text is unavailable the type is
   // treated as not referenced (fail closed).
-  const referencedTokens =
-    typeof operationText === 'string'
-      ? new Set(operationText.split(/[^_A-Za-z0-9]+/).filter(Boolean))
-      : new Set();
   // A non-disclosing type name (`CloudCodeFunction`, `ReadPreference`, `Viewer`, `PageInfo`, the
   // built-in scalars, ...) is identical on every Parse Server deployment and cannot collide with
   // a user class, since `ParseGraphQLSchema` rejects class names that would produce one. Echoing
@@ -251,10 +266,10 @@ const stripSchemaTypeIdentifiers = (message, operationText) => {
     );
 };
 
-const stripSchemaIdentifiers = (message, operationText) =>
+const stripSchemaIdentifiers = (message, referencedTokens) =>
   stripSchemaTypeIdentifiers(
     stripSchemaCoercionIdentifiers(stripSchemaSuggestion(message)),
-    operationText
+    referencedTokens
   );
 
 const SchemaSuggestionsControlPlugin = (publicIntrospection) => ({
@@ -276,17 +291,21 @@ const SchemaSuggestionsControlPlugin = (publicIntrospection) => ({
           : body?.kind === 'incremental'
             ? body.initialResult.errors
             : undefined;
+      if (!errors?.length) {
+        return;
+      }
       // Same as in `IntrospectionControlPlugin`: `requestContext.source` carries the
       // operation text for every request, including an automatic persisted query cache hit
       // where `request.query` is undefined. Reading `request.query` alone would make the
       // allowlist below empty on those requests and redact type names the caller wrote
       // themselves.
       const operationText = requestContext.source ?? requestContext.request?.query;
-      errors?.forEach(error => {
-        error.message = stripSchemaIdentifiers(error.message, operationText);
+      const referencedTokens = getReferencedTokens(operationText);
+      errors.forEach(error => {
+        error.message = stripSchemaIdentifiers(error.message, referencedTokens);
         if (Array.isArray(error.extensions?.stacktrace)) {
           error.extensions.stacktrace = error.extensions.stacktrace.map(message =>
-            stripSchemaIdentifiers(message, operationText)
+            stripSchemaIdentifiers(message, referencedTokens)
           );
         }
       });

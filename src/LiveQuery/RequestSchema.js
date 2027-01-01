@@ -68,7 +68,7 @@ const subscribe = {
             type: 'string',
           },
           minItems: 1,
-          uniqueItems: true,
+          maxItems: 1000000,
         },
         watch: {
           type: 'array',
@@ -76,7 +76,7 @@ const subscribe = {
             type: 'string',
           },
           minItems: 1,
-          uniqueItems: true,
+          maxItems: 1000000,
         },
       },
       required: ['where', 'className'],
@@ -114,7 +114,7 @@ const update = {
             type: 'string',
           },
           minItems: 1,
-          uniqueItems: true,
+          maxItems: 1000000,
         },
         watch: {
           type: 'array',
@@ -122,7 +122,7 @@ const update = {
             type: 'string',
           },
           minItems: 1,
-          uniqueItems: true,
+          maxItems: 1000000,
         },
       },
       required: ['where', 'className'],
@@ -156,5 +156,35 @@ const RequestSchema = {
   update: update,
   unsubscribe: unsubscribe,
 };
+
+/**
+ * Returns the validation error of a `keys` or `watch` list of a query that contains an
+ * item more than once, or `undefined`. The schemas do not use the keyword `uniqueItems`
+ * for this, as it compares every pair of items, which blocks the event loop for a long
+ * list. A map of the first index of each item finds the same pair of indices in one pass:
+ * the first item that occurs again, and its next occurrence. `maxItems` keeps the map
+ * below its size limit.
+ */
+export function uniqueItemsError(query) {
+  for (const field of ['keys', 'watch']) {
+    const list = query?.[field];
+    if (!Array.isArray(list)) {
+      continue;
+    }
+    const firstIndex = new Map();
+    let pair;
+    list.forEach((item, index) => {
+      const first = firstIndex.get(item);
+      if (first === undefined) {
+        firstIndex.set(item, index);
+      } else if (!pair || first < pair[0]) {
+        pair = [first, index];
+      }
+    });
+    if (pair) {
+      return `Array items are not unique (indices ${pair[0]} and ${pair[1]})`;
+    }
+  }
+}
 
 export default RequestSchema;

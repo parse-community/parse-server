@@ -108,6 +108,10 @@ const findObjects = async (
     where = {};
   }
   transformQueryInputToParse(where, className, parseClasses);
+  // The condition `$relatedTo` is not part of the request, a relation field adds it
+  const requestWhere = { ...where };
+  delete requestWhere.$relatedTo;
+  rest.checkWhereKeywords(config, auth, requestWhere);
   const skipAndLimitCalculation = calculateSkipAndLimit(
     skipInput,
     first,

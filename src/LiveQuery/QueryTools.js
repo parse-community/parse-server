@@ -276,7 +276,11 @@ function matchesKeyConstraints(object, key, constraints) {
       });
     }
 
-    return equalObjectsGeneric(object[key], Parse._decode(key, constraints), equalObjects);
+    // Key counts of the decoded value, kept for all values of an array field
+    const keyCounts = new Map();
+    return equalObjectsGeneric(object[key], Parse._decode(key, constraints), (value, decoded) =>
+      equalObjects(value, decoded, keyCounts)
+    );
   }
   // More complex cases
   for (var condition in constraints) {
