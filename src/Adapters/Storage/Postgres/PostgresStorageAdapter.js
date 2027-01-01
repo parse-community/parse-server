@@ -16,6 +16,7 @@ const PostgresDuplicateRelationError = '42P07';
 const PostgresDuplicateColumnError = '42701';
 const PostgresMissingColumnError = '42703';
 const PostgresUniqueIndexViolationError = '23505';
+const PostgresInvalidNestedKeyError = 'P0121';
 const logger = require('../../../logger');
 
 const debug = function (...args: any) {
@@ -1687,11 +1688,31 @@ export class PostgresStorageAdapter implements StorageAdapter {
 
     // Set flag for dot notation fields
     const dotNotationOptions = {};
+    const nestedUpdates = new Map();
     Object.keys(update).forEach(fieldName => {
       if (fieldName.indexOf('.') > -1) {
         const components = fieldName.split('.');
         const first = components.shift();
         dotNotationOptions[first] = true;
+        // A shallow JSONB merge would replace the entire intermediate value. Keep the
+        // path separate so the database can apply it to the row being updated.
+        if (
+          components.length > 1 &&
+          first !== 'authData' &&
+          schema.fields[first]?.type === 'Object' &&
+          !Object.hasOwn(originalUpdate, first)
+        ) {
+          if (!nestedUpdates.has(first)) {
+            nestedUpdates.set(first, []);
+            update[first] = {};
+          }
+          const value = update[fieldName];
+          if (value !== undefined) {
+            const change = value?.__op === 'Delete' ? [components] : [components, value];
+            nestedUpdates.get(first).push(change);
+          }
+          delete update[fieldName];
+        }
       } else {
         dotNotationOptions[fieldName] = false;
       }
@@ -1892,12 +1913,16 @@ export class PostgresStorageAdapter implements StorageAdapter {
           // Merge Object
           updateObject = `COALESCE($${index}:name, '{}'::jsonb)`;
         }
-        updatePatterns.push(
-          `$${index}:name = (${updateObject} ${deletePatterns} ${incrementPatterns} || $${index + 1 + incrementValues.length + keysToDelete.length
-          }::jsonb )`
-        );
+        const column = `$${index}:name`;
         values.push(fieldName, ...incrementValues, ...keysToDelete, JSON.stringify(fieldValue));
         index += 2 + incrementValues.length + keysToDelete.length;
+        let expression = `(${updateObject} ${deletePatterns} ${incrementPatterns} || $${index - 1}::jsonb)`;
+        if (nestedUpdates.has(fieldName)) {
+          expression = `parse_jsonb_set_paths(${expression}, $${index}::jsonb)`;
+          values.push(JSON.stringify(nestedUpdates.get(fieldName)));
+          index += 1;
+        }
+        updatePatterns.push(`${column} = ${expression}`);
       } else if (
         Array.isArray(fieldValue) &&
         schema.fields[fieldName] &&
@@ -1937,6 +1962,9 @@ export class PostgresStorageAdapter implements StorageAdapter {
     const promise = (transactionalSession ? transactionalSession.t : this._client)
       .any(qs, values)
       .catch(error => {
+        if (error.code === PostgresInvalidNestedKeyError) {
+          throw new Parse.Error(Parse.Error.INVALID_NESTED_KEY, 'Invalid path for nested field update.');
+        }
         if (error.code === PostgresUniqueIndexViolationError) {
           const err = new Parse.Error(
             Parse.Error.DUPLICATE_VALUE,
@@ -2583,6 +2611,7 @@ export class PostgresStorageAdapter implements StorageAdapter {
       .then(() => {
         return this._client.tx('perform-initialization', async t => {
           await t.none(sql.misc.jsonObjectSetKeys);
+          await t.none(sql.misc.jsonbSetPaths);
           await t.none(sql.array.add);
           await t.none(sql.array.addUnique);
           await t.none(sql.array.remove);
