@@ -23125,13 +23125,15 @@ describe('Vulnerabilities', () => {
         it('discards the token of a user with an unset verified state on an email change that the function declines', async () => {
           verify = false;
           const user = await signUp('user');
-          await update(user, { _email_verify_token: 'token' }, maintenanceKey);
+          // A token in the format that the server issues, so that the link is looked up
+          const written = 't'.repeat(25);
+          await update(user, { _email_verify_token: written }, maintenanceKey);
           const before = await stored(user);
           expect(before.emailVerified).toBeUndefined();
-          expect(before._email_verify_token).toBe('token');
+          expect(before._email_verify_token).toBe(written);
           await update(user, { email: 'other@example.com' });
           verify = true;
-          await openLink('token');
+          await openLink(written);
           const { emailVerified, _email_verify_token: token } = await stored(user);
           expect(emailVerified).toBeUndefined();
           expect(token).toBeUndefined();
@@ -25262,6 +25264,230 @@ describe('Vulnerabilities', () => {
           .withContext(`${key}, not null`)
           .toEqual([]);
       }
+    });
+  });
+
+  describe('(GHSA-6rx8-f8hf-v44c) Password reset token and email verification token in a format that the server does not issue', () => {
+    const headers = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+      'Content-Type': 'application/json',
+    };
+    const maintenanceKey = { 'X-Parse-Maintenance-Key': 'testing' };
+    const form = { 'Content-Type': 'application/x-www-form-urlencoded' };
+    const xhr = { ...form, 'X-Requested-With': 'XMLHttpRequest' };
+    // A token in the format that the server issues, which belongs to no user
+    const unknownToken = 'a'.repeat(25);
+    // Values that differ from an issued token and are not in the format that the server issues
+    const otherFormats = token => ({
+      'one character longer': `${token}a`,
+      'one character shorter': token.slice(0, -1),
+      'a character that is no letter or digit': `${token.slice(0, -1)}-`,
+      'a letter that is not in a to z': `${token.slice(0, -1)}é`,
+      'a line break at the end': `${token}\n`,
+    });
+    const send = async (method, path, body, extraHeaders) => {
+      const response = await request({
+        method,
+        url: `${Parse.serverURL}${path}`,
+        headers: { ...headers, ...extraHeaders },
+        body: typeof body === 'string' ? body : JSON.stringify(body),
+        followRedirects: false,
+      }).catch(e => e);
+      return { status: response.status, data: response.data, location: response.headers?.location };
+    };
+    // The response without the token that the request sent
+    const outcome = ({ status, data, location }, token) => {
+      const clean = text =>
+        typeof text === 'string'
+          ? text.split(encodeURIComponent(token)).join('<token>').split(token).join('<token>')
+          : text;
+      return { status, location: clean(location), data: clean(typeof data === 'string' ? data : JSON.stringify(data)) };
+    };
+    const signUp = async username =>
+      (await send('POST', '/users', {
+        username,
+        password: 'password',
+        email: `${username}@example.com`,
+      })).data;
+    // The stored user with its internal fields
+    const stored = async user =>
+      (await send('GET', `/classes/_User/${user.objectId}`, undefined, maintenanceKey)).data;
+    const logIn = (username, password) => send('POST', '/login', { username, password });
+    // Signs up a user and returns its password reset token
+    const requestReset = async username => {
+      const user = await signUp(username);
+      const response = await send('POST', '/requestPasswordReset', { email: `${username}@example.com` });
+      expect(response.status).toBe(200);
+      const { _perishable_token: token } = await stored(user);
+      expect(token).toMatch(/^[A-Za-z0-9]{25}$/);
+      return token;
+    };
+    // Signs up a user and returns its email verification token
+    const requestVerification = async username => {
+      const user = await signUp(username);
+      const { _email_verify_token: token } = await stored(user);
+      expect(token).toMatch(/^[A-Za-z0-9]{25}$/);
+      return { user, token };
+    };
+    // The database adapter methods that take conditions, watched from the first use in a spec
+    let spies;
+    const watchDatabase = () => {
+      const adapter = Config.get(Parse.applicationId).database.adapter;
+      const methods = ['find', 'count', 'findOneAndUpdate', 'updateObjectsByQuery', 'upsertOneObject', 'deleteObjectsByQuery'];
+      spies = spies || methods.map(method => spyOn(adapter, method).and.callThrough());
+      spies.forEach(spy => spy.calls.reset());
+      const holds = (conditions, value) =>
+        conditions === value ||
+        (!!conditions && typeof conditions === 'object' && Object.values(conditions).some(v => holds(v, value)));
+      // Whether a value was part of the conditions of a database query or update
+      return value => spies.some(spy => spy.calls.allArgs().some(([, , conditions]) => holds(conditions, value)));
+    };
+    // Sends a token in the issued format that belongs to no user, then every value of another format,
+    // and expects the same response for each, without the value reaching the database
+    const expectNoLookup = async (token, sendToken, request = 'request') => {
+      const reached = watchDatabase();
+      const expected = outcome(await sendToken(unknownToken), unknownToken);
+      expect(reached(unknownToken)).withContext(request).toBe(true);
+      for (const [name, value] of Object.entries(otherFormats(token))) {
+        const context = `${request}, ${name}`;
+        expect(outcome(await sendToken(value), value)).withContext(context).toEqual(expected);
+        expect(reached(value)).withContext(context).toBe(false);
+      }
+      return expected;
+    };
+
+    beforeEach(() => {
+      spies = undefined;
+      return reconfigureServer({
+        appName: 'test',
+        publicServerURL: Parse.serverURL,
+        verifyUserEmails: true,
+        mountGraphQL: true,
+        // Every page response is a redirect that names the page
+        pages: { forceRedirect: true },
+        emailAdapter: {
+          sendVerificationEmail: () => Promise.resolve(),
+          sendPasswordResetEmail: () => Promise.resolve(),
+          sendMail: () => {},
+        },
+      });
+    });
+
+    it('does not look up a user for a password reset request', async () => {
+      const token = await requestReset('user');
+      const expected = await expectNoLookup(token, value =>
+        send('POST', '/requestPasswordReset', { token: value })
+      );
+      expect(expected.status).toBe(400);
+      expect(JSON.parse(expected.data).code).toBe(Parse.Error.INVALID_EMAIL_ADDRESS);
+      const withEmail = await expectNoLookup(
+        token,
+        value => send('POST', '/requestPasswordReset', { token: value, email: 'user@example.com' }),
+        'with an email address'
+      );
+      expect(withEmail.status).toBe(200);
+    });
+
+    it('does not look up a user for the password reset page', async () => {
+      const token = await requestReset('user');
+      const expected = await expectNoLookup(token, value =>
+        send('GET', `/apps/test/request_password_reset?token=${encodeURIComponent(value)}`)
+      );
+      expect(expected.location).toContain('password_reset_link_invalid.html');
+    });
+
+    it('does not look up a user for a new password that the password reset form sends', async () => {
+      const token = await requestReset('user');
+      const body = value => `new_password=changed&token=${encodeURIComponent(value)}`;
+      for (const [name, formHeaders] of Object.entries({ 'form request': form, 'script request': xhr })) {
+        await expectNoLookup(
+          token,
+          value => send('POST', '/apps/test/request_password_reset', body(value), formHeaders),
+          name
+        );
+      }
+      expect((await logIn('user', 'password')).status).toBe(200);
+      expect((await logIn('user', 'changed')).status).toBe(404);
+    });
+
+    it('does not look up a user for a new password that a GraphQL mutation sends', async () => {
+      const token = await requestReset('user');
+      const mutate = async value => {
+        const response = await fetch('http://localhost:8378/graphql', {
+          method: 'POST',
+          headers: { ...headers, 'X-Parse-Javascript-Key': 'test' },
+          body: JSON.stringify({
+            query: 'mutation ($input: ConfirmResetPasswordInput!) { confirmResetPassword(input: $input) { ok } }',
+            variables: { input: { username: 'user', password: 'changed', token: value } },
+          }),
+        });
+        const { data, errors = [] } = await response.json();
+        return { status: response.status, data: { data, errors: errors.map(({ message }) => message) } };
+      };
+      const expected = await expectNoLookup(token, mutate);
+      expect(JSON.parse(expected.data).errors.length).toBe(1);
+      expect((await logIn('user', 'password')).status).toBe(200);
+      expect((await logIn('user', 'changed')).status).toBe(404);
+    });
+
+    it('does not look up a user for an email verification link', async () => {
+      const { user, token } = await requestVerification('user');
+      const expected = await expectNoLookup(token, value =>
+        send('GET', `/apps/test/verify_email?token=${encodeURIComponent(value)}`)
+      );
+      expect(expected.location).toContain('email_verification_link_invalid.html');
+      expect((await stored(user)).emailVerified).toBe(false);
+    });
+
+    it('does not look up a user for a request to send the verification email again', async () => {
+      const { user, token } = await requestVerification('user');
+      const bodies = {
+        'with the username': value => `username=user&token=${encodeURIComponent(value)}`,
+        'without a username': value => `token=${encodeURIComponent(value)}`,
+      };
+      for (const [name, body] of Object.entries(bodies)) {
+        await expectNoLookup(
+          token,
+          value => send('POST', '/apps/test/resend_verification_email', body(value), form),
+          name
+        );
+      }
+      // No request issued a new token
+      expect((await stored(user))._email_verify_token).toBe(token);
+    });
+
+    it('accepts the password reset token that the server issued', async () => {
+      const token = await requestReset('user');
+      const page = await send('GET', `/apps/test/request_password_reset?token=${token}`);
+      expect(page.location).toContain(`password_reset.html?token=${token}`);
+      const reset = await send(
+        'POST',
+        '/apps/test/request_password_reset',
+        `new_password=changed&token=${token}`,
+        xhr
+      );
+      expect(reset.status).toBe(200);
+      expect((await logIn('user', 'changed')).status).toBe(200);
+      expect((await logIn('user', 'password')).status).toBe(404);
+    });
+
+    it('accepts the email verification token that the server issued', async () => {
+      const { user, token } = await requestVerification('user');
+      const again = await send(
+        'POST',
+        '/apps/test/resend_verification_email',
+        `username=user&token=${token}`,
+        form
+      );
+      expect(again.location).toContain('email_verification_send_success.html');
+      // The request issued a new token
+      const { _email_verify_token: current } = await stored(user);
+      expect(current).toMatch(/^[A-Za-z0-9]{25}$/);
+      expect(current).not.toBe(token);
+      const link = await send('GET', `/apps/test/verify_email?token=${current}`);
+      expect(link.location).toContain('email_verification_success.html');
+      expect((await stored(user)).emailVerified).toBe(true);
     });
   });
 });
