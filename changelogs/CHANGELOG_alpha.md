@@ -1,3 +1,10 @@
+# [9.13.0-alpha.16](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.15...9.13.0-alpha.16) (2027-01-01)
+
+
+### Bug Fixes
+
+* Non-constant-time comparison of the password reset token and the email verification token on PostgreSQL ([GHSA-6rx8-f8hf-v44c](https://github.com/parse-community/parse-server/security/advisories/GHSA-6rx8-f8hf-v44c)) ([#11061](https://github.com/parse-community/parse-server/issues/11061)) ([b67ebc2](https://github.com/parse-community/parse-server/commit/b67ebc288f6ed1c64376f56d6344f83f72992d31))
+
 # [9.13.0-alpha.15](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.14...9.13.0-alpha.15) (2026-12-31)
 
 
