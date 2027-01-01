@@ -238,14 +238,18 @@ class ParseServer {
     const serverClosePromise = resolvingPromise();
     const liveQueryServerClosePromise = resolvingPromise();
     const promises = [];
-    this.server.close((error) => {
-      /* istanbul ignore next */
-      if (error) {
-        // eslint-disable-next-line no-console
-        console.error('Error while closing parse server', error);
-      }
+    if (this.server?.close) {
+      this.server.close((error) => {
+        /* istanbul ignore next */
+        if (error) {
+          // eslint-disable-next-line no-console
+          console.error('Error while closing parse server', error);
+        }
+        serverClosePromise.resolve();
+      });
+    } else {
       serverClosePromise.resolve();
-    });
+    }
     if (this.liveQueryServer?.server?.close && this.liveQueryServer.server !== this.server) {
       this.liveQueryServer.server.close((error) => {
         /* istanbul ignore next */
