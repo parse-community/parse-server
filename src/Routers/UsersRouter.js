@@ -19,6 +19,7 @@ import RestWrite from '../RestWrite';
 import { logger } from '../logger';
 import { createSanitizedError } from '../Error';
 import { applyAuthDataOptimisticLock } from '../AuthDataLock';
+import { isIssuedToken } from '../Controllers/UserController';
 
 export class UsersRouter extends ClassesRouter {
   className() {
@@ -522,10 +523,13 @@ export class UsersRouter extends ClassesRouter {
 
     // We can find the user using token
     if (token) {
-      userResults = await req.config.database.find('_User', {
-        _perishable_token: token,
-        _perishable_token_expires_at: { $lt: Parse._encode(new Date()) },
-      });
+      // A value that is not in the format of an issued token belongs to no user
+      if (isIssuedToken(token)) {
+        userResults = await req.config.database.find('_User', {
+          _perishable_token: token,
+          _perishable_token_expires_at: { $lt: Parse._encode(new Date()) },
+        });
+      }
       if (userResults?.length > 0) {
         userData = userResults[0];
         if (userData.email) {
