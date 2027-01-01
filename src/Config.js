@@ -113,6 +113,11 @@ export class Config {
       );
     }
     Config.transformConfiguration(serverConfiguration);
+    // Store a copy of the protected fields, so that a configuration put at runtime, e.g.
+    // through `Parse.Server`, also invalidates the schema data cached per protected fields object
+    if (serverConfiguration.protectedFields) {
+      serverConfiguration.protectedFields = structuredClone(serverConfiguration.protectedFields);
+    }
     AppCache.put(serverConfiguration.appId, serverConfiguration);
     Config.setupPasswordValidator(serverConfiguration.passwordPolicy);
     return serverConfiguration;
