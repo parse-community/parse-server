@@ -92,6 +92,20 @@ describe('handleShutdown', () => {
     filesAdapter.handleShutdown = filesShutdownSpy;
     cacheAdapter.handleShutdown = cacheShutdownSpy;
 
+    const { EventEmitter } = require('events');
+    const otherServer = new ParseServer({
+      ...defaultConfiguration,
+      appId: 'shutdown-sibling-app-test',
+      masterKey: 'test',
+      serverURL: 'http://localhost:13378/parse',
+    });
+    const otherHttpServer = new EventEmitter();
+    otherServer.connections.track(otherHttpServer);
+    const otherSocket = Object.assign(new EventEmitter(), {
+      destroy: jasmine.createSpy('otherSocketDestroy'),
+    });
+    otherHttpServer.emit('connection', otherSocket);
+
     try {
       expect(parseServer.server).toBeUndefined();
       await expectAsync(parseServer.handleShutdown()).toBeResolved();
@@ -99,6 +113,7 @@ describe('handleShutdown', () => {
       expect(filesShutdownSpy).toHaveBeenCalledTimes(1);
       expect(cacheShutdownSpy).toHaveBeenCalledTimes(1);
       expect(serverCloseComplete).toHaveBeenCalledTimes(1);
+      expect(otherSocket.destroy).not.toHaveBeenCalled();
     } finally {
       databaseAdapter.handleShutdown = originalDbShutdown;
       filesAdapter.handleShutdown = originalFilesShutdown;

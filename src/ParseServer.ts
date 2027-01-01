@@ -50,9 +50,6 @@ import { resolvingPromise, Connections } from './TestUtils';
 // Mutate the Parse object to add the Cloud Code handlers
 addParseCloud();
 
-// Track connections to destroy them on shutdown
-const connections = new Connections();
-
 // ParseServer works like a constructor of an express app.
 // https://parseplatform.org/parse-server/api/master/ParseServerOptions.html
 class ParseServer {
@@ -61,6 +58,7 @@ class ParseServer {
   server: any;
   expressApp: any;
   liveQueryServer: any;
+  connections: Connections = new Connections();
   /**
    * @constructor
    * @param {ParseServerOptions} options the parse server initialization options
@@ -278,7 +276,7 @@ class ParseServer {
       promises.push(this.liveQueryServer.shutdown());
     }
     await Promise.all(promises);
-    connections.destroyAll();
+    this.connections.destroyAll();
     await Promise.all([serverClosePromise, liveQueryServerClosePromise]);
     if (this.config.serverCloseComplete) {
       this.config.serverCloseComplete();
@@ -474,7 +472,7 @@ class ParseServer {
       });
     });
     this.server = server;
-    connections.track(server);
+    this.connections.track(server);
 
     if (options.startLiveQueryServer || options.liveQueryServerOptions) {
       this.liveQueryServer = await ParseServer.createLiveQueryServer(
@@ -483,7 +481,7 @@ class ParseServer {
         options
       );
       if (this.liveQueryServer.server !== this.server) {
-        connections.track(this.liveQueryServer.server);
+        this.connections.track(this.liveQueryServer.server);
       }
     }
     if (options.trustProxy) {
