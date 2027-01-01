@@ -324,6 +324,157 @@ describe('DefinedSchemas', () => {
       await object.fetch({ useMasterKey: true });
       expect(object.get('aField')).toEqual('Hello');
     });
+
+    describe('unchanged field options', () => {
+      // Records the fields submitted for the class and the number of updates of the class
+      const spyOnSubmittedFields = className => {
+        const submittedFields = [];
+        submittedFields.updates = 0;
+        const updateSchemaToDB = DefinedSchemas.prototype.updateSchemaToDB;
+        spyOn(DefinedSchemas.prototype, 'updateSchemaToDB').and.callFake(function (schema) {
+          if (schema.className === className) {
+            submittedFields.updates++;
+            submittedFields.push(...Object.keys(schema._fields));
+          }
+          return updateSchemaToDB.call(this, schema);
+        });
+        return submittedFields;
+      };
+
+      it('should not submit unchanged fields with object or array default values', async () => {
+        const server = await reconfigureServer();
+        const fields = {
+          anArray: { type: 'Array', defaultValue: [] },
+          anArrayWithValues: { type: 'Array', defaultValue: [1, 'a', { b: 2 }] },
+          anObject: { type: 'Object', defaultValue: {} },
+          aNestedObject: { type: 'Object', required: true, defaultValue: { a: { b: [1] } } },
+          aDate: { type: 'Date', defaultValue: '2020-01-01T00:00:00.000Z' },
+          aPointer: {
+            type: 'Pointer',
+            targetClass: '_User',
+            defaultValue: { __type: 'Pointer', className: '_User', objectId: 'abc' },
+          },
+          aGeoPoint: {
+            type: 'GeoPoint',
+            defaultValue: { __type: 'GeoPoint', latitude: 10, longitude: 20 },
+          },
+          aFile: {
+            type: 'File',
+            defaultValue: { __type: 'File', name: 'file.txt', url: 'http://localhost/file.txt' },
+          },
+          aPolygon: {
+            type: 'Polygon',
+            defaultValue: {
+              __type: 'Polygon',
+              coordinates: [
+                [0, 0],
+                [0, 1],
+                [1, 1],
+                [0, 0],
+              ],
+            },
+          },
+          aString: { type: 'String', required: false, defaultValue: 'Test' },
+        };
+        const schemas = { definitions: [{ className: 'Test', fields }] };
+
+        await new DefinedSchemas(schemas, server.config).execute();
+        await server.config.schemaCache.clear();
+        const expectedFields = (await new Parse.Schema('Test').get()).fields;
+
+        const submittedFields = spyOnSubmittedFields('Test');
+        await new DefinedSchemas(schemas, server.config).execute();
+
+        expect(submittedFields.updates).toBe(1);
+        expect(submittedFields.length).toBe(0);
+        await server.config.schemaCache.clear();
+        const schema = await new Parse.Schema('Test').get();
+        expect(schema.fields).toEqual(expectedFields);
+      });
+
+      it('should not submit unchanged relation fields with options', async () => {
+        const server = await reconfigureServer();
+        const schemas = {
+          definitions: [
+            {
+              className: 'Test',
+              fields: {
+                aRelation: { type: 'Relation', targetClass: '_User', required: true },
+                anotherRelation: { type: 'Relation', targetClass: '_User', required: false },
+              },
+            },
+          ],
+        };
+
+        await new DefinedSchemas(schemas, server.config).execute();
+        await server.config.schemaCache.clear();
+
+        const submittedFields = spyOnSubmittedFields('Test');
+        await new DefinedSchemas(schemas, server.config).execute();
+
+        expect(submittedFields.updates).toBe(1);
+        expect(submittedFields.length).toBe(0);
+        await server.config.schemaCache.clear();
+        const schema = await new Parse.Schema('Test').get();
+        expect(schema.fields.aRelation).toEqual({ type: 'Relation', targetClass: '_User' });
+        expect(schema.fields.anotherRelation).toEqual({ type: 'Relation', targetClass: '_User' });
+      });
+
+      it('should update fields with changed object or array default values and options', async () => {
+        const server = await reconfigureServer();
+        const definitions = fields => ({ definitions: [{ className: 'Test', fields }] });
+
+        await new DefinedSchemas(
+          definitions({
+            anArray: { type: 'Array', defaultValue: [] },
+            anObject: { type: 'Object', defaultValue: { a: { b: 1 } } },
+            aDate: { type: 'Date', defaultValue: '2020-01-01T00:00:00.000Z' },
+            aRequiredArray: { type: 'Array', required: true, defaultValue: [1] },
+            aNotRequiredObject: { type: 'Object', required: false },
+            anUnchangedArray: { type: 'Array', defaultValue: [1] },
+          }),
+          server.config
+        ).execute();
+        await server.config.schemaCache.clear();
+
+        const submittedFields = spyOnSubmittedFields('Test');
+        await new DefinedSchemas(
+          definitions({
+            anArray: { type: 'Array', defaultValue: [1] },
+            anObject: { type: 'Object', defaultValue: { a: { b: 2 } } },
+            aDate: { type: 'Date', defaultValue: '2021-01-01T00:00:00.000Z' },
+            aRequiredArray: { type: 'Array', required: false, defaultValue: [1] },
+            aNotRequiredObject: { type: 'Object' },
+            anUnchangedArray: { type: 'Array', defaultValue: [1] },
+          }),
+          server.config
+        ).execute();
+
+        expect(submittedFields.updates).toBe(1);
+        expect([...submittedFields].sort()).toEqual([
+          'aDate',
+          'aNotRequiredObject',
+          'aRequiredArray',
+          'anArray',
+          'anObject',
+        ]);
+        await server.config.schemaCache.clear();
+        const schema = await new Parse.Schema('Test').get();
+        expect(schema.fields.anArray).toEqual({ type: 'Array', defaultValue: [1] });
+        expect(schema.fields.anObject).toEqual({ type: 'Object', defaultValue: { a: { b: 2 } } });
+        expect(schema.fields.aDate).toEqual({
+          type: 'Date',
+          defaultValue: { __type: 'Date', iso: '2021-01-01T00:00:00.000Z' },
+        });
+        expect(schema.fields.aRequiredArray).toEqual({
+          type: 'Array',
+          required: false,
+          defaultValue: [1],
+        });
+        expect(schema.fields.aNotRequiredObject).toEqual({ type: 'Object' });
+        expect(schema.fields.anUnchangedArray).toEqual({ type: 'Array', defaultValue: [1] });
+      });
+    });
   });
 
   describe('Indexes', () => {

@@ -1,6 +1,7 @@
 // @flow
 // @flow-disable-next Cannot resolve module `parse/node`.
 const Parse = require('parse/node');
+import { isDeepStrictEqual } from 'util';
 import { logger } from '../logger';
 import Config from '../Config';
 import { internalCreateSchema, internalUpdateSchema } from '../Routers/SchemasRouter';
@@ -274,7 +275,7 @@ export class DefinedSchemas {
         }
 
         // Check if something changed other than the type (like required, defaultValue)
-        if (!this.paramsAreEquals(field, localField)) {
+        if (!this.fieldParamsAreEquals(localSchema.className, fieldName, field, localField)) {
           fieldsWithChangedParams.push(fieldName);
         }
       });
@@ -439,6 +440,22 @@ export class DefinedSchemas {
     // Check key name
     if (keysA.length !== keysB.length) { return false; }
     return keysA.every(k => objA[k] === objB[k]);
+  }
+
+  // Compare the field stored in the database with the field as it would be submitted by
+  // handleFields, which normalizes the options like the SDK does: a Date default value is sent
+  // as a Date object and the options of a Relation, which Parse does not accept, are dropped.
+  // Values are compared by value since default values can be arrays or objects.
+  fieldParamsAreEquals(
+    className: string,
+    fieldName: string,
+    cloudField: Migrations.FieldType,
+    localField: Migrations.FieldType
+  ) {
+    const submittedSchema = new Parse.Schema(className);
+    this.handleFields(submittedSchema, fieldName, localField);
+    const toJSON = value => JSON.parse(JSON.stringify(value));
+    return isDeepStrictEqual(toJSON(cloudField), toJSON(submittedSchema._fields[fieldName]));
   }
 
   handleFields(newLocalSchema: Parse.Schema, fieldName: string, field: Migrations.FieldType) {
