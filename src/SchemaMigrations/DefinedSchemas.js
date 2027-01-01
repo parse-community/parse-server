@@ -1,6 +1,7 @@
 // @flow
 // @flow-disable-next Cannot resolve module `parse/node`.
 const Parse = require('parse/node');
+import { isDeepStrictEqual } from 'util';
 import { logger } from '../logger';
 import Config from '../Config';
 import { internalCreateSchema, internalUpdateSchema } from '../Routers/SchemasRouter';
@@ -9,6 +10,19 @@ import { ParseServerOptions } from '../Options';
 import * as Migrations from './Migrations';
 import Auth from '../Auth';
 import rest from '../rest';
+
+// Operations that the storage adapters always return in the class-level permissions of a
+// class, with an empty value when they were not stored.
+const clpOperations = [
+  'find',
+  'count',
+  'get',
+  'create',
+  'update',
+  'delete',
+  'addField',
+  'protectedFields',
+];
 
 export class DefinedSchemas {
   config: ParseServerOptions;
@@ -53,7 +67,12 @@ export class DefinedSchemas {
 
   // Simulate update like the SDK
   // We cannot use SDK since routes are disabled
-  async updateSchemaToDB(schema: Parse.Schema) {
+  // If `cloudSchema` is provided, the update is skipped when it would not change the class.
+  // Resolves with whether the update has been sent to the database.
+  async updateSchemaToDB(schema: Parse.Schema, cloudSchema?: Parse.Schema): Promise<boolean> {
+    if (this.isUnchangedUpdate(schema, cloudSchema)) {
+      return false;
+    }
     const payload = {
       className: schema.className,
       fields: schema._fields,
@@ -62,6 +81,38 @@ export class DefinedSchemas {
     };
     await internalUpdateSchema(schema.className, payload, this.config);
     this.resetSchemaOps(schema);
+    return true;
+  }
+
+  // An update without field and index operations can only change the class-level permissions,
+  // so it changes nothing if it sets none or sets the ones the class already has.
+  isUnchangedUpdate(schema: Parse.Schema, cloudSchema?: Parse.Schema): boolean {
+    if (!cloudSchema) {
+      return false;
+    }
+    if (Object.keys(schema._fields || {}).length || Object.keys(schema._indexes || {}).length) {
+      return false;
+    }
+    return (
+      schema._clp === undefined ||
+      this.clpAreEquals(schema._clp, cloudSchema.classLevelPermissions)
+    );
+  }
+
+  clpAreEquals(clpA: ?Parse.CLP.PermissionsMap, clpB: ?Parse.CLP.PermissionsMap): boolean {
+    if (!clpA || !clpB) {
+      return false;
+    }
+    const normalize = (clp: Parse.CLP.PermissionsMap) => {
+      const normalized = { ...clp };
+      clpOperations.forEach(operation => {
+        if (normalized[operation] === undefined) {
+          normalized[operation] = {};
+        }
+      });
+      return normalized;
+    };
+    return isDeepStrictEqual(normalize(clpA), normalize(clpB));
   }
 
   async execute() {
@@ -166,7 +217,7 @@ export class DefinedSchemas {
       nonProvidedClasses.map(async schema => {
         const parseSchema = new Parse.Schema(schema.className);
         this.handleCLP(schema, parseSchema);
-        await this.updateSchemaToDB(parseSchema);
+        await this.updateSchemaToDB(parseSchema, schema);
       })
     );
   }
@@ -224,6 +275,8 @@ export class DefinedSchemas {
 
   async updateSchema(localSchema: Migrations.JSONSchema, cloudSchema: Parse.Schema) {
     const newLocalSchema = new Parse.Schema(localSchema.className);
+    // Whether a previous step of this update has changed the class
+    let updated = false;
 
     // Handle fields
     // Check addition
@@ -285,7 +338,7 @@ export class DefinedSchemas {
       });
 
       // Delete fields from the schema then apply changes
-      await this.updateSchemaToDB(newLocalSchema);
+      updated = (await this.updateSchemaToDB(newLocalSchema, cloudSchema)) || updated;
     } else if (this.schemaOptions.strict === true && fieldsToDelete.length) {
       logger.warn(
         `The following fields exist in the database for "${
@@ -300,7 +353,7 @@ export class DefinedSchemas {
       });
 
       // Delete fields from the schema then apply changes
-      await this.updateSchemaToDB(newLocalSchema);
+      updated = (await this.updateSchemaToDB(newLocalSchema, cloudSchema)) || updated;
 
       fieldsToRecreate.forEach(fieldInfo => {
         if (localSchema.fields) {
@@ -369,8 +422,9 @@ export class DefinedSchemas {
     }
 
     this.handleCLP(localSchema, newLocalSchema, cloudSchema);
-    // Apply changes
-    await this.updateSchemaToDB(newLocalSchema);
+    // Apply changes; if a previous step changed the class, always apply the class-level
+    // permissions so that they are validated against the changed fields
+    await this.updateSchemaToDB(newLocalSchema, updated ? undefined : cloudSchema);
     // Apply new/changed indexes
     if (indexesToAdd.length) {
       logger.debug(
