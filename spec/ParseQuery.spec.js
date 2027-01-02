@@ -1225,6 +1225,20 @@ describe('Parse.Query testing', () => {
       });
   });
 
+  it('notEqualTo on array field returns correct count with master key', async () => {
+    await Parse.Object.saveAll([new TestObject({ tags: ['a'] }), new TestObject({ tags: ['b'] })]);
+    const where = encodeURIComponent(JSON.stringify({ tags: { $ne: 'a' } }));
+    const response = await request({
+      method: 'GET',
+      url: `http://localhost:8378/1/classes/TestObject?where=${where}&count=1`,
+      json: true,
+      headers: masterKeyHeaders,
+    });
+    expect(response.data.results.length).toEqual(1);
+    expect(response.data.results[0].tags).toEqual(['b']);
+    expect(response.data.count).toEqual(1);
+  });
+
   it('equalTo zero queries', done => {
     const makeBoxedNumber = i => {
       return new BoxedNumber({ number: i });
