@@ -1,3 +1,10 @@
+# [9.13.0-alpha.18](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.17...9.13.0-alpha.18) (2027-01-02)
+
+
+### Bug Fixes
+
+* GraphQL upload request with many files can exhaust server resources and block the event loop ([GHSA-v5hm-958w-wm45](https://github.com/parse-community/parse-server/security/advisories/GHSA-v5hm-958w-wm45)) ([#11068](https://github.com/parse-community/parse-server/issues/11068)) ([af61508](https://github.com/parse-community/parse-server/commit/af61508ff9bf591d66310c43cf5b8b4b517de46d))
+
 # [9.13.0-alpha.17](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.16...9.13.0-alpha.17) (2027-01-01)
 
 

@@ -202,12 +202,30 @@ describe('request complexity', () => {
         dataObjectKeys: -1,
         includeDepth: -1,
         includeCount: -1,
+        multipartFiles: -1,
         subqueryDepth: -1,
         subqueryLimit: -1,
         queryDepth: -1,
         graphQLDepth: -1,
         graphQLFields: -1,
       });
+    });
+
+    it('should accept multipartFiles as a positive integer or -1', async () => {
+      for (const multipartFiles of [1, 10, -1]) {
+        await reconfigureServer({ requestComplexity: { multipartFiles } });
+        expect(Config.get('test').requestComplexity.multipartFiles).toBe(multipartFiles);
+      }
+    });
+
+    it('should reject multipartFiles that is neither a positive integer nor -1', async () => {
+      for (const multipartFiles of [0, -2, 1.5, '3']) {
+        await expectAsync(
+          reconfigureServer({ requestComplexity: { multipartFiles } })
+        ).toBeRejectedWith(
+          new Error('requestComplexity.multipartFiles must be a positive integer or -1 to disable.')
+        );
+      }
     });
   });
 
