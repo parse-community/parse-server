@@ -1922,7 +1922,11 @@ describe('ParseLiveQueryServer', function () {
           original
         );
 
-      expect(await matchesCLP(owned('anotherUserId'), owned(testUserId))).toBe(false);
+      expect(await matchesCLP(owned('anotherUserId'), owned(testUserId))).toEqual({
+        current: false,
+      });
+      expect(await matchesCLP(owned('anotherUserId'), owned('anotherUserId'))).toBe(false);
+      expect(await matchesCLP(owned('anotherUserId'))).toBe(false);
       expect(await matchesCLP(owned(testUserId), owned('anotherUserId'))).toEqual({
         original: false,
       });

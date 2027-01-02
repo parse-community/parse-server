@@ -407,13 +407,16 @@ class ParseLiveQueryServer {
             if (matchesCLP === false) {
               return;
             }
-            const [isOriginalACLMatched, isCurrentMatched] = await Promise.all([
+            const [isOriginalACLMatched, isCurrentACLMatched] = await Promise.all([
               originalACLCheckingPromise,
               currentACLCheckingPromise,
             ]);
-            // A pointer permission can deny the original object and grant the current one
+            // A pointer permission can deny the original object and grant the current one, or
+            // grant the original object and deny the current one
             const originalMatchesCLP = matchesCLP?.original !== false;
+            const currentMatchesCLP = matchesCLP?.current !== false;
             const isOriginalMatched = isOriginalACLMatched && originalMatchesCLP;
+            const isCurrentMatched = isCurrentACLMatched && currentMatchesCLP;
             logger.verbose(
               'Original %j | Current %j | Match: %s, %s, %s, %s | Query: %s',
               localOriginalParseObject,
@@ -449,16 +452,18 @@ class ParseLiveQueryServer {
             // through the ACL or a pointer permission.
             // In the access-change case the subscriber is not authorized to read the
             // object state that triggered the transition, so that state must not be
-            // sent over the channel. (CLP read denial of the current object is handled
-            // earlier by `_matchesCLP`, which skips the event entirely.)
+            // sent over the channel. (If a pointer permission denies the current object
+            // and the original object as well, `_matchesCLP` skips the event entirely.)
             if (type === 'leave') {
               // The post-update object is readable on a query-mismatch leave but not
               // on an ACL-loss leave. Only send the post-update body when the
               // subscriber can still read the current object; otherwise fall back to
               // the last authorized (original) state, which still carries the objectId.
-              const currentReadable = isCurrentSubscriptionMatched
-                ? false
-                : await this._matchesACL(message.currentParseObject.getACL(), client, requestId);
+              const currentReadable =
+                currentMatchesCLP &&
+                (isCurrentSubscriptionMatched
+                  ? false
+                  : await this._matchesACL(message.currentParseObject.getACL(), client, requestId));
               if (!currentReadable) {
                 localCurrentParseObject = JSON.parse(JSON.stringify(localOriginalParseObject));
               }
@@ -763,8 +768,9 @@ class ParseLiveQueryServer {
     return authPromise;
   }
 
-  // Resolves with false if the pointer permissions deny the object, and with
-  // `{ original: false }` if they grant it but deny the original object
+  // Resolves with false if the pointer permissions deny the object, with `{ original: false }` if
+  // they grant it but deny the original object, and with `{ current: false }` if they deny it but
+  // grant the original object
   async _matchesCLP(
     classLevelPermissions?: any,
     object?: any,
@@ -815,10 +821,11 @@ class ParseLiveQueryServer {
       SchemaController.testPointerPermissions(classLevelPermissions, aclGroup, op, userId, field =>
         typeof parseObject.get === 'function' ? parseObject.get(field) : parseObject[field]
       );
+    const originalMatches = !original || matchesPointerPermissions(original);
     if (!matchesPointerPermissions(object)) {
-      return false;
+      return original && originalMatches ? { current: false } : false;
     }
-    if (original && !matchesPointerPermissions(original)) {
+    if (!originalMatches) {
       return { original: false };
     }
   }

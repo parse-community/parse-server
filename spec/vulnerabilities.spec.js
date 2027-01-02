@@ -20337,6 +20337,247 @@ describe('Vulnerabilities', () => {
       expect(seen).toEqual([['enter', false]]);
     });
 
+    // The events of a user who loses read access, without the state after the save
+    const expectLeave = (events, bobId) => {
+      expect(summary(events)).toEqual([['leave', 'before', 'before']]);
+      expect(JSON.stringify(events)).not.toContain('after');
+      expect(JSON.stringify(events)).not.toContain(bobId);
+    };
+
+    it('sends a leave event with the object before the save to a user who loses read access through readUserFields', async () => {
+      const alice = await signUp('alice');
+      const bob = await signUp('bob');
+      const carol = await signUp('carol');
+      await createClass(owner, { readUserFields: ['owner'] });
+      const objectId = await save(null, { owner: pointer(alice.id), secret: 'before' });
+      const losing = await subscribe({ sessionToken: alice.sessionToken });
+      const gaining = await subscribe({ sessionToken: bob.sessionToken });
+      const other = await subscribe({ sessionToken: carol.sessionToken });
+      const anonymous = await subscribe();
+      const master = await subscribe({ masterKey: 'test' });
+      await save(objectId, { owner: pointer(bob.id), secret: 'after' });
+      await sent(master);
+      expect(summary(master)).toEqual([['update', 'after', 'before']]);
+      expectLeave(losing, bob.id);
+      expect(summary(gaining)).toEqual([['enter', 'after', false]]);
+      expect(other).toEqual([]);
+      expect(anonymous).toEqual([]);
+    });
+
+    it('sends a leave event to a user who loses read access through pointerFields of the find operation', async () => {
+      const alice = await signUp('alice');
+      const bob = await signUp('bob');
+      await createClass(owner, { find: { pointerFields: ['owner'] } });
+      const objectId = await save(null, { owner: pointer(alice.id), secret: 'before' });
+      const losing = await subscribe({ sessionToken: alice.sessionToken });
+      await save(objectId, { owner: pointer(bob.id), secret: 'after' });
+      await sent(losing);
+      expectLeave(losing, bob.id);
+    });
+
+    it('sends a leave event to a user who loses read access through pointerFields of the get operation', async () => {
+      const alice = await signUp('alice');
+      const bob = await signUp('bob');
+      await createClass(owner, { find: { '*': true }, get: { pointerFields: ['owner'] } });
+      const objectId = await save(null, { owner: pointer(alice.id), secret: 'before' });
+      const losing = await subscribe({ sessionToken: alice.sessionToken, where: { objectId } });
+      await save(objectId, { owner: pointer(bob.id), secret: 'after' });
+      await sent(losing);
+      expectLeave(losing, bob.id);
+    });
+
+    it('sends a leave event to a user who is removed from an array of pointers', async () => {
+      const alice = await signUp('alice');
+      const bob = await signUp('bob');
+      await createClass({ readers: { type: 'Array' } }, { readUserFields: ['readers'] });
+      const objectId = await save(null, {
+        readers: [pointer(alice.id), pointer(bob.id)],
+        secret: 'before',
+      });
+      const removed = await subscribe({ sessionToken: alice.sessionToken });
+      const present = await subscribe({ sessionToken: bob.sessionToken });
+      await save(objectId, { readers: [pointer(bob.id)], secret: 'after' });
+      await sent(present);
+      expect(summary(present)).toEqual([['update', 'after', 'before']]);
+      await sent(removed);
+      expect(summary(removed)).toEqual([['leave', 'before', 'before']]);
+      expect(JSON.stringify(removed)).not.toContain('after');
+    });
+
+    it('sends a leave event to a user whose pointer is removed from the object', async () => {
+      const alice = await signUp('alice');
+      await createClass(owner, { readUserFields: ['owner'] });
+      const objectId = await save(null, { owner: pointer(alice.id), secret: 'before' });
+      const losing = await subscribe({ sessionToken: alice.sessionToken });
+      await save(objectId, { owner: { __op: 'Delete' }, secret: 'after' });
+      await sent(losing);
+      expect(summary(losing)).toEqual([['leave', 'before', 'before']]);
+      expect(JSON.stringify(losing)).not.toContain('after');
+    });
+
+    it('sends a leave event whether or not a watched field changes', async () => {
+      const alice = await signUp('alice');
+      const bob = await signUp('bob');
+      await createClass(owner, { readUserFields: ['owner'] });
+      const objectId = await save(null, {
+        owner: pointer(alice.id),
+        secret: 'before',
+        other: 'same',
+      });
+      const changed = await subscribe({ sessionToken: alice.sessionToken, watch: ['secret'] });
+      const unchanged = await subscribe({ sessionToken: alice.sessionToken, watch: ['other'] });
+      await save(objectId, { owner: pointer(bob.id), secret: 'after' });
+      await sent(changed);
+      expectLeave(changed, bob.id);
+      await sent(unchanged);
+      expectLeave(unchanged, bob.id);
+    });
+
+    it('sends a leave event with the object before the save if the save also stops the object from matching the query', async () => {
+      const alice = await signUp('alice');
+      const bob = await signUp('bob');
+      await createClass(owner, { readUserFields: ['owner'] });
+      const objectId = await save(null, { owner: pointer(alice.id), secret: 'before' });
+      const matching = await subscribe({
+        sessionToken: alice.sessionToken,
+        where: { secret: 'before' },
+      });
+      const notMatching = await subscribe({
+        sessionToken: alice.sessionToken,
+        where: { secret: 'other' },
+      });
+      const matchingAfter = await subscribe({
+        sessionToken: alice.sessionToken,
+        where: { secret: 'after' },
+      });
+      await save(objectId, { owner: pointer(bob.id), secret: 'after' });
+      await sent(matching);
+      expectLeave(matching, bob.id);
+      expect(notMatching).toEqual([]);
+      expect(matchingAfter).toEqual([]);
+    });
+
+    it('sends a leave event with the object before the save without the fields that the user cannot read', async () => {
+      const alice = await signUp('alice');
+      const bob = await signUp('bob');
+      await createClass(owner, {
+        readUserFields: ['owner'],
+        protectedFields: { '*': ['other'] },
+      });
+      const objectId = await save(null, {
+        owner: pointer(alice.id),
+        secret: 'before',
+        other: 'hidden',
+      });
+      const losing = await subscribe({ sessionToken: alice.sessionToken });
+      await save(objectId, { owner: pointer(bob.id), secret: 'after', other: 'hidden after' });
+      await sent(losing);
+      expectLeave(losing, bob.id);
+      expect(JSON.stringify(losing)).not.toContain('hidden');
+    });
+
+    it('sends the leave event to the user who loses read access and the enter event to the user who gains it', async () => {
+      const alice = await signUp('alice');
+      const bob = await signUp('bob');
+      await createClass(owner, { readUserFields: ['owner'] });
+      const objectId = await save(null, { owner: pointer(alice.id), secret: 'before' });
+      const first = await subscribe({ sessionToken: alice.sessionToken });
+      const second = await subscribe({ sessionToken: bob.sessionToken });
+      await save(objectId, { owner: pointer(bob.id), secret: 'after' });
+      await sent(first);
+      await sent(second);
+      expectLeave(first, bob.id);
+      expect(summary(second)).toEqual([['enter', 'after', false]]);
+      // The user who lost read access gets no events of later saves
+      await save(objectId, { secret: 'later' });
+      await sent(second);
+      expect(summary(second)).toEqual([
+        ['enter', 'after', false],
+        ['update', 'later', 'after'],
+      ]);
+      expectLeave(first, bob.id);
+    });
+
+    it('sends no delete event to a user who lost read access through the pointer field', async () => {
+      const alice = await signUp('alice');
+      const bob = await signUp('bob');
+      await createClass(owner, { readUserFields: ['owner'], delete: { '*': true } });
+      const objectId = await save(null, { owner: pointer(alice.id), secret: 'before' });
+      const losing = await subscribe({ sessionToken: alice.sessionToken });
+      const gaining = await subscribe({ sessionToken: bob.sessionToken });
+      await save(objectId, { owner: pointer(bob.id), secret: 'after' });
+      await sent(gaining);
+      await request({
+        method: 'DELETE',
+        url: `${Parse.serverURL}/classes/Document/${objectId}`,
+        headers: masterHeaders,
+      });
+      for (let i = 0; i < 500 && !gaining.some(({ event }) => event === 'delete'); i++) {
+        await sleep(10);
+      }
+      await sleep(500);
+      expect(gaining.map(({ event }) => event)).toEqual(['enter', 'delete']);
+      expectLeave(losing, bob.id);
+    });
+
+    it('sends a leave event to a user who loses read access through the ACL while the pointer field is unchanged', async () => {
+      const alice = await signUp('alice');
+      await createClass(owner, { readUserFields: ['owner'] });
+      const objectId = await save(null, {
+        owner: pointer(alice.id),
+        secret: 'before',
+        ACL: { [alice.id]: { read: true } },
+      });
+      const events = await subscribe({ sessionToken: alice.sessionToken });
+      await save(objectId, { secret: 'after', ACL: {} });
+      await sent(events);
+      expect(summary(events)).toEqual([['leave', 'before', 'before']]);
+      expect(JSON.stringify(events)).not.toContain('after');
+    });
+
+    it('sends no event to a user who loses read access through the pointer field and the ACL does not grant read access', async () => {
+      const alice = await signUp('alice');
+      const bob = await signUp('bob');
+      await createClass(owner, { readUserFields: ['owner'] });
+      const objectId = await save(null, {
+        owner: pointer(alice.id),
+        secret: 'before',
+        ACL: { [bob.id]: { read: true } },
+      });
+      const events = await subscribe({ sessionToken: alice.sessionToken });
+      const master = await subscribe({ masterKey: 'test' });
+      await save(objectId, { owner: pointer(bob.id), secret: 'after' });
+      await sent(master);
+      expect(events).toEqual([]);
+    });
+
+    it('runs the afterEvent trigger with the object before the save for a user who loses read access', async () => {
+      const seen = [];
+      Parse.Cloud.afterLiveQueryEvent('Document', ({ event, object }) => {
+        seen.push([event, object.get('secret')]);
+      });
+      const alice = await signUp('alice');
+      const bob = await signUp('bob');
+      await createClass(owner, { readUserFields: ['owner'] });
+      const objectId = await save(null, { owner: pointer(alice.id), secret: 'before' });
+      const events = await subscribe({ sessionToken: alice.sessionToken });
+      await save(objectId, { owner: pointer(bob.id), secret: 'after' });
+      await sent(events);
+      expect(seen).toEqual([['leave', 'before']]);
+    });
+
+    it('does not send a leave event to a user who keeps read access through a user permission or loses nothing', async () => {
+      const alice = await signUp('alice');
+      const bob = await signUp('bob');
+      const dave = await signUp('dave');
+      await createClass(owner, { find: { [dave.id]: true }, readUserFields: ['owner'] });
+      const objectId = await save(null, { owner: pointer(alice.id), secret: 'before' });
+      const keeping = await subscribe({ sessionToken: dave.sessionToken });
+      await save(objectId, { owner: pointer(bob.id), secret: 'after' });
+      await sent(keeping);
+      expect(summary(keeping)).toEqual([['update', 'after', 'before']]);
+    });
+
     it('tests the pointer permission of the object before the save only if the save changes a pointer permission field', async () => {
       const alice = await signUp('alice');
       const bob = await signUp('bob');
