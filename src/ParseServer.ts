@@ -50,9 +50,6 @@ import { resolvingPromise, Connections } from './TestUtils';
 // Mutate the Parse object to add the Cloud Code handlers
 addParseCloud();
 
-// Track connections to destroy them on shutdown
-const connections = new Connections();
-
 // ParseServer works like a constructor of an express app.
 // https://parseplatform.org/parse-server/api/master/ParseServerOptions.html
 class ParseServer {
@@ -61,6 +58,7 @@ class ParseServer {
   server: any;
   expressApp: any;
   liveQueryServer: any;
+  connections: Connections = new Connections();
   /**
    * @constructor
    * @param {ParseServerOptions} options the parse server initialization options
@@ -228,6 +226,12 @@ class ParseServer {
   /**
    * Stops the parse server, cancels any ongoing requests and closes all connections.
    *
+   * When Parse Server is mounted on an existing Express app (started with `start()`
+   * instead of `startApp()`), the host app owns the HTTP listener, so this method
+   * cannot stop it or drain its requests. The host must stop routing traffic to
+   * Parse Server and drain ongoing requests before calling this method, which then
+   * shuts down the adapters and the LiveQuery publisher.
+   *
    * Currently, express doesn't shut down immediately after receiving SIGINT/SIGTERM
    * if it has client connections that haven't timed out.
    * (This is a known issue with node - https://github.com/nodejs/node/issues/2642)
@@ -238,14 +242,18 @@ class ParseServer {
     const serverClosePromise = resolvingPromise();
     const liveQueryServerClosePromise = resolvingPromise();
     const promises = [];
-    this.server.close((error) => {
-      /* istanbul ignore next */
-      if (error) {
-        // eslint-disable-next-line no-console
-        console.error('Error while closing parse server', error);
-      }
+    if (this.server?.close) {
+      this.server.close((error) => {
+        /* istanbul ignore next */
+        if (error) {
+          // eslint-disable-next-line no-console
+          console.error('Error while closing parse server', error);
+        }
+        serverClosePromise.resolve();
+      });
+    } else {
       serverClosePromise.resolve();
-    });
+    }
     if (this.liveQueryServer?.server?.close && this.liveQueryServer.server !== this.server) {
       this.liveQueryServer.server.close((error) => {
         /* istanbul ignore next */
@@ -273,8 +281,12 @@ class ParseServer {
     if (this.liveQueryServer) {
       promises.push(this.liveQueryServer.shutdown());
     }
+    const { liveQueryController } = this.config;
+    if (liveQueryController && typeof liveQueryController.handleShutdown === 'function') {
+      promises.push(liveQueryController.handleShutdown());
+    }
     await Promise.all(promises);
-    connections.destroyAll();
+    this.connections.destroyAll();
     await Promise.all([serverClosePromise, liveQueryServerClosePromise]);
     if (this.config.serverCloseComplete) {
       this.config.serverCloseComplete();
@@ -470,7 +482,7 @@ class ParseServer {
       });
     });
     this.server = server;
-    connections.track(server);
+    this.connections.track(server);
 
     if (options.startLiveQueryServer || options.liveQueryServerOptions) {
       this.liveQueryServer = await ParseServer.createLiveQueryServer(
@@ -479,7 +491,7 @@ class ParseServer {
         options
       );
       if (this.liveQueryServer.server !== this.server) {
-        connections.track(this.liveQueryServer.server);
+        this.connections.track(this.liveQueryServer.server);
       }
     }
     if (options.trustProxy) {

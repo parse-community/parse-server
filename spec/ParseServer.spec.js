@@ -61,3 +61,74 @@ describe('Server Url Checks', () => {
     });
   });
 });
+
+describe('handleShutdown', () => {
+  it('shuts down adapters when mounted on an existing Express app without startApp', async () => {
+    const serverCloseComplete = jasmine.createSpy('serverCloseComplete');
+    const parseServer = await new ParseServer({
+      ...defaultConfiguration,
+      appId: 'shutdown-mounted-app-test',
+      masterKey: 'test',
+      serverURL: 'http://localhost:13377/parse',
+      serverCloseComplete,
+    }).start();
+
+    const expressApp = express();
+    expressApp.use('/parse', parseServer.app);
+    const httpServer = await new Promise(resolve => {
+      const listening = expressApp.listen(0, () => resolve(listening));
+    });
+
+    const databaseAdapter = parseServer.config.databaseController.adapter;
+    const filesAdapter = parseServer.config.filesController.adapter;
+    const cacheAdapter = parseServer.config.cacheController.adapter;
+    const dbShutdownSpy = jasmine.createSpy('databaseHandleShutdown').and.resolveTo();
+    const filesShutdownSpy = jasmine.createSpy('filesHandleShutdown').and.resolveTo();
+    const cacheShutdownSpy = jasmine.createSpy('cacheHandleShutdown').and.resolveTo();
+    const originalDbShutdown = databaseAdapter.handleShutdown;
+    const originalFilesShutdown = filesAdapter.handleShutdown;
+    const originalCacheShutdown = cacheAdapter.handleShutdown;
+    databaseAdapter.handleShutdown = dbShutdownSpy;
+    filesAdapter.handleShutdown = filesShutdownSpy;
+    cacheAdapter.handleShutdown = cacheShutdownSpy;
+    const liveQueryPublisher = parseServer.config.liveQueryController.liveQueryPublisher;
+    const publisherCloseSpy = jasmine.createSpy('liveQueryPublisherClose').and.resolveTo();
+    const originalPublisherClose = liveQueryPublisher.parsePublisher.close;
+    const originalPublisherIsOpen = liveQueryPublisher.parsePublisher.isOpen;
+    liveQueryPublisher.parsePublisher.close = publisherCloseSpy;
+    liveQueryPublisher.parsePublisher.isOpen = true;
+
+    const { EventEmitter } = require('events');
+    const otherServer = new ParseServer({
+      ...defaultConfiguration,
+      appId: 'shutdown-sibling-app-test',
+      masterKey: 'test',
+      serverURL: 'http://localhost:13378/parse',
+    });
+    const otherHttpServer = new EventEmitter();
+    otherServer.connections.track(otherHttpServer);
+    const otherSocket = Object.assign(new EventEmitter(), {
+      destroy: jasmine.createSpy('otherSocketDestroy'),
+    });
+    otherHttpServer.emit('connection', otherSocket);
+
+    try {
+      expect(parseServer.server).toBeUndefined();
+      await expectAsync(parseServer.handleShutdown()).toBeResolved();
+      expect(dbShutdownSpy).toHaveBeenCalledTimes(1);
+      expect(filesShutdownSpy).toHaveBeenCalledTimes(1);
+      expect(cacheShutdownSpy).toHaveBeenCalledTimes(1);
+      expect(publisherCloseSpy).toHaveBeenCalledTimes(1);
+      expect(serverCloseComplete).toHaveBeenCalledTimes(1);
+      expect(otherSocket.destroy).not.toHaveBeenCalled();
+    } finally {
+      databaseAdapter.handleShutdown = originalDbShutdown;
+      filesAdapter.handleShutdown = originalFilesShutdown;
+      cacheAdapter.handleShutdown = originalCacheShutdown;
+      liveQueryPublisher.parsePublisher.close = originalPublisherClose;
+      liveQueryPublisher.parsePublisher.isOpen = originalPublisherIsOpen;
+      await new Promise(resolve => httpServer.close(resolve));
+      await reconfigureServer();
+    }
+  });
+});
