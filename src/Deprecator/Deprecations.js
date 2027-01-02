@@ -8,6 +8,10 @@
  * or set to an empty string if the current key will be removed without replacement.
  * - `changeNewDefault` {String}: Set the new default value if the key's default value
  * will change in a future version.
+ * - `requiresGraphQL` {Boolean}: Set to `true` if the option only has an effect
+ * when the GraphQL API is used. Such deprecations are only logged if GraphQL
+ * is mounted with the `mountGraphQL` option or a `ParseGraphQLServer` is
+ * created for the Parse Server.
  * - `resolvedValue` {any}: The option value that suppresses the deprecation warning,
  * indicating the user has already adopted the future behavior. Only applicable when
  * `changeNewKey` is an empty string (option will be removed without replacement).
@@ -68,11 +72,13 @@ module.exports = [
   },
   {
     optionKey: 'requestComplexity.graphQLDepth',
+    requiresGraphQL: true,
     changeNewDefault: '20',
     solution: "Set 'requestComplexity.graphQLDepth' to a positive integer appropriate for your app to limit GraphQL field selection depth, or to '-1' to disable.",
   },
   {
     optionKey: 'requestComplexity.graphQLFields',
+    requiresGraphQL: true,
     changeNewDefault: '200',
     solution: "Set 'requestComplexity.graphQLFields' to a positive integer appropriate for your app to limit the number of GraphQL field selections, or to '-1' to disable.",
   },

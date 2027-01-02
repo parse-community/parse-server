@@ -61,6 +61,7 @@ class ParseServer {
   server: any;
   expressApp: any;
   liveQueryServer: any;
+  _graphQLRequestComplexityOptions: any;
   /**
    * @constructor
    * @param {ParseServerOptions} options the parse server initialization options
@@ -119,6 +120,15 @@ class ParseServer {
       const logger = (logging as any).logger;
       logger.error(`Invalid key(s) found in Parse Server configuration: ${diff.join(', ')}`);
     }
+
+    // Remember whether the GraphQL request complexity options were set
+    // manually, before defaults are applied. If GraphQL is not mounted with
+    // the `mountGraphQL` option, their deprecation warnings are deferred
+    // until a ParseGraphQLServer is created for this Parse Server.
+    this._graphQLRequestComplexityOptions = {
+      graphQLDepth: options.requestComplexity?.graphQLDepth,
+      graphQLFields: options.requestComplexity?.graphQLFields,
+    };
 
     // Set option defaults
     injectDefaults(options);

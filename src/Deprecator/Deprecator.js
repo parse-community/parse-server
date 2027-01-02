@@ -14,8 +14,35 @@ class Deprecator {
    * @param {any} options The Parse Server options.
    */
   static scanParseServerOptions(options) {
+    Deprecator._scanParseServerOptions(options);
+  }
+
+  /**
+   * Scans for deprecations of options that only have an effect when the
+   * GraphQL API is used. This is called when a `ParseGraphQLServer` is
+   * created for a Parse Server that does not mount GraphQL itself, because
+   * whether GraphQL is used is not known when the Parse Server options are
+   * scanned in the `ParseServer` constructor.
+   * @param {any} options The Parse Server options as originally set, before
+   * option defaults were applied, so that it remains distinguishable whether
+   * an option has been set manually or by default.
+   */
+  static scanGraphQLDeprecations(options) {
+    Deprecator._scanParseServerOptions(options, { graphQLOnly: true });
+  }
+
+  static _scanParseServerOptions(options, { graphQLOnly = false } = {}) {
     // Scan for deprecations
     for (const deprecation of Deprecator._getDeprecations()) {
+      // Options that only have an effect when the GraphQL API is used are
+      // only scanned if GraphQL is mounted or, in the deferred scan, a
+      // ParseGraphQLServer has been created.
+      if (deprecation.requiresGraphQL && !graphQLOnly && !options.mountGraphQL) {
+        continue;
+      }
+      if (graphQLOnly && !deprecation.requiresGraphQL) {
+        continue;
+      }
       // Get deprecation properties
       const solution = deprecation.solution;
       const optionKey = deprecation.optionKey;
