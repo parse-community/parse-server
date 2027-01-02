@@ -2192,6 +2192,92 @@ describe('miscellaneous', () => {
       });
   });
 
+  describe('dot notation updates', () => {
+    const update = (obj, body) =>
+      request({ method: 'PUT', url: `${Parse.serverURL}/classes/Obj/${obj.id}`, headers, body });
+
+    for (const value of [5, false, 'text', null]) {
+      it(`rejects a write through ${JSON.stringify(value)} without changing the object`, async () => {
+        const field = { parent: value };
+        const obj = await new Parse.Object('Obj').save({ field, count: 1 });
+        const response = await update(obj, { 'field.parent.child': null, count: 2 }).catch(
+          error => error
+        );
+
+        expect(response.status).toBe(400);
+        expect(response.data.code).toBe(Parse.Error.INVALID_NESTED_KEY);
+        await obj.fetch();
+        expect(obj.get('field')).toEqual(field);
+        expect(obj.get('count')).toBe(1);
+      });
+    }
+
+    it('rejects a scalar deeper in the path even when another nested write is valid', async () => {
+      const field = { a: { b: { c: 5 } } };
+      const obj = await new Parse.Object('Obj').save({ field });
+      const response = await update(obj, { 'field.a.new': true, 'field.a.b.c.child': 1 }).catch(
+        error => error
+      );
+      expect(response.status).toBe(400);
+      expect(response.data.code).toBe(Parse.Error.INVALID_NESTED_KEY);
+      await obj.fetch();
+      expect(obj.get('field')).toEqual(field);
+    });
+
+    it('creates missing parents and replaces a scalar leaf without losing siblings', async () => {
+      const obj = await new Parse.Object('Obj').save({ field: { parent: { leaf: 5, other: 1 } } });
+      await update(obj, {
+        'field.parent.leaf': null,
+        'field.missing.nested.child': 2,
+        'field.top': 3,
+      });
+      await obj.fetch();
+      expect(obj.get('field')).toEqual({
+        parent: { leaf: null, other: 1 },
+        missing: { nested: { child: 2 } },
+        top: 3,
+      });
+    });
+
+    it('applies a deep write alongside an increment and a delete on the same field', async () => {
+      const obj = await new Parse.Object('Obj').save({ field: { count: 1, remove: true } });
+      await update(obj, {
+        'field.count': { __op: 'Increment', amount: 2 },
+        'field.remove': { __op: 'Delete' },
+        'field.parent.child': 'value',
+      });
+      await obj.fetch();
+      expect(obj.get('field')).toEqual({ count: 3, parent: { child: 'value' } });
+    });
+
+    it('preserves other array elements and object keys when setting a nested value', async () => {
+      const obj = await new Parse.Object('Obj').save({ field: { items: [{ price: 1 }, 2] } });
+      await update(obj, { 'field.items.0.label': 'sale' });
+      await obj.fetch();
+      expect(obj.get('field')).toEqual({ items: [{ price: 1, label: 'sale' }, 2] });
+    });
+
+    it('deletes a nested key without replacing its parent or shifting array elements', async () => {
+      const field = { parent: { a: 1, b: 2 }, items: [1, 2] };
+      const obj = await new Parse.Object('Obj').save({ field });
+      await update(obj, {
+        'field.parent.a': { __op: 'Delete' },
+        'field.items.0': { __op: 'Delete' },
+      });
+      await obj.fetch();
+      expect(obj.get('field')).toEqual({ parent: { b: 2 }, items: [null, 2] });
+    });
+
+    it_only_db('postgres')('does not append an item at the wrong array index', async () => {
+      const obj = await new Parse.Object('Obj').save({ field: { items: [1] } });
+      const response = await update(obj, { 'field.items.3.child': 2 }).catch(error => error);
+      expect(response.status).toBe(400);
+      expect(response.data.code).toBe(Parse.Error.INVALID_NESTED_KEY);
+      await obj.fetch();
+      expect(obj.get('field')).toEqual({ items: [1] });
+    });
+  });
+
   it('bans interior keys containing . or $', done => {
     new Parse.Object('Obj')
       .save({ innerObj: { 'key with a $': 'fails' } })

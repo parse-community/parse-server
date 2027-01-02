@@ -2733,8 +2733,7 @@ describe('Cloud Code', () => {
       });
     }
 
-    // Postgres replaces the intermediate object of a deep dot notation set
-    it_only_db('mongo')('saves a nested dot notation null with a beforeSave trigger', async () => {
+    it('saves a nested dot notation null with a beforeSave trigger', async () => {
       const obj = await new Parse.Object('DotNotationNull').save({
         field: { nested: { sub: 'original', other: 1 } },
       });

@@ -297,6 +297,10 @@ export class MongoStorageAdapter implements StorageAdapter {
   }
 
   handleError<T>(error: ?(Error | Parse.Error)): Promise<T> {
+    // PathNotViable includes the stored value in the database error message.
+    if (error instanceof mongodb.MongoServerError && error.code === 28) {
+      throw new Parse.Error(Parse.Error.INVALID_NESTED_KEY, 'Invalid path for nested field update.');
+    }
     if (error && error.code === 13) {
       // Unauthorized error
       delete this.client;
