@@ -1317,7 +1317,7 @@ class ParseLiveQueryServer {
       // Check CLP for subscribe operation
       const schemaController = await appConfig.database.loadSchema();
       const classLevelPermissions = schemaController.getClassLevelPermissions(className);
-      const op = this._getCLPOperation(request.query);
+      const op = this._getCLPOperation(request.query.where);
       const aclGroup = ['*'];
       if (!authCalled) {
         const { auth } = await this.getAuthForSessionToken(sessionToken);
