@@ -91,6 +91,12 @@ describe('handleShutdown', () => {
     databaseAdapter.handleShutdown = dbShutdownSpy;
     filesAdapter.handleShutdown = filesShutdownSpy;
     cacheAdapter.handleShutdown = cacheShutdownSpy;
+    const liveQueryPublisher = parseServer.config.liveQueryController.liveQueryPublisher;
+    const publisherCloseSpy = jasmine.createSpy('liveQueryPublisherClose').and.resolveTo();
+    const originalPublisherClose = liveQueryPublisher.parsePublisher.close;
+    const originalPublisherIsOpen = liveQueryPublisher.parsePublisher.isOpen;
+    liveQueryPublisher.parsePublisher.close = publisherCloseSpy;
+    liveQueryPublisher.parsePublisher.isOpen = true;
 
     const { EventEmitter } = require('events');
     const otherServer = new ParseServer({
@@ -112,12 +118,15 @@ describe('handleShutdown', () => {
       expect(dbShutdownSpy).toHaveBeenCalledTimes(1);
       expect(filesShutdownSpy).toHaveBeenCalledTimes(1);
       expect(cacheShutdownSpy).toHaveBeenCalledTimes(1);
+      expect(publisherCloseSpy).toHaveBeenCalledTimes(1);
       expect(serverCloseComplete).toHaveBeenCalledTimes(1);
       expect(otherSocket.destroy).not.toHaveBeenCalled();
     } finally {
       databaseAdapter.handleShutdown = originalDbShutdown;
       filesAdapter.handleShutdown = originalFilesShutdown;
       cacheAdapter.handleShutdown = originalCacheShutdown;
+      liveQueryPublisher.parsePublisher.close = originalPublisherClose;
+      liveQueryPublisher.parsePublisher.isOpen = originalPublisherIsOpen;
       await new Promise(resolve => httpServer.close(resolve));
       await reconfigureServer();
     }

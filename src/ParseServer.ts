@@ -226,6 +226,12 @@ class ParseServer {
   /**
    * Stops the parse server, cancels any ongoing requests and closes all connections.
    *
+   * When Parse Server is mounted on an existing Express app (started with `start()`
+   * instead of `startApp()`), the host app owns the HTTP listener, so this method
+   * cannot stop it or drain its requests. The host must stop routing traffic to
+   * Parse Server and drain ongoing requests before calling this method, which then
+   * shuts down the adapters and the LiveQuery publisher.
+   *
    * Currently, express doesn't shut down immediately after receiving SIGINT/SIGTERM
    * if it has client connections that haven't timed out.
    * (This is a known issue with node - https://github.com/nodejs/node/issues/2642)
@@ -274,6 +280,10 @@ class ParseServer {
     }
     if (this.liveQueryServer) {
       promises.push(this.liveQueryServer.shutdown());
+    }
+    const { liveQueryController } = this.config;
+    if (liveQueryController && typeof liveQueryController.handleShutdown === 'function') {
+      promises.push(liveQueryController.handleShutdown());
     }
     await Promise.all(promises);
     this.connections.destroyAll();

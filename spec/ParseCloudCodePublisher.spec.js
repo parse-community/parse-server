@@ -70,6 +70,26 @@ describe('ParseCloudCodePublisher', function () {
     expect(message.originalParseObject).toEqual(request.original._toFullJSON());
   });
 
+  it('closes the publisher on shutdown', async function () {
+    const publisher = new ParseCloudCodePublisher({});
+    publisher.parsePublisher = {
+      isOpen: true,
+      close: jasmine.createSpy('close').and.resolveTo(),
+    };
+    await publisher.handleShutdown();
+    expect(publisher.parsePublisher.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not close an already closed publisher on shutdown', async function () {
+    const publisher = new ParseCloudCodePublisher({});
+    publisher.parsePublisher = {
+      isOpen: false,
+      close: jasmine.createSpy('close').and.resolveTo(),
+    };
+    await publisher.handleShutdown();
+    expect(publisher.parsePublisher.close).not.toHaveBeenCalled();
+  });
+
   afterEach(function () {
     jasmine.restoreLibrary('../lib/LiveQuery/ParsePubSub', 'ParsePubSub');
   });

@@ -25,6 +25,10 @@ export class LiveQueryController {
     return this.liveQueryPublisher.connect();
   }
 
+  handleShutdown() {
+    return this.liveQueryPublisher.handleShutdown();
+  }
+
   onAfterSave(
     className: string,
     currentObject: any,

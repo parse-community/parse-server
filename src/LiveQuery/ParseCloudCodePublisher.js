@@ -20,6 +20,17 @@ class ParseCloudCodePublisher {
     }
   }
 
+  async handleShutdown() {
+    if (typeof this.parsePublisher.close !== 'function' || this.parsePublisher.isOpen === false) {
+      return;
+    }
+    try {
+      await this.parsePublisher.close();
+    } catch (err) {
+      logger.error('LiveQuery publisher error on shutdown', { error: err });
+    }
+  }
+
   onCloudCodeAfterSave(request: any): void {
     this._onCloudCodeMessage(Parse.applicationId + 'afterSave', request);
   }
