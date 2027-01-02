@@ -21,14 +21,27 @@ class ParseCloudCodePublisher {
   }
 
   async handleShutdown() {
-    if (typeof this.parsePublisher.close !== 'function' || this.parsePublisher.isOpen === false) {
-      return;
-    }
     try {
+      // A Redis client that is not ready may still have queued commands;
+      // destroy() clears the queue and closes the socket immediately,
+      // whereas close() would wait for the queue to drain.
+      if (this.parsePublisher.isReady === false && typeof this.parsePublisher.destroy === 'function') {
+        this.parsePublisher.destroy();
+        return;
+      }
+      if (typeof this.parsePublisher.close !== 'function' || this.parsePublisher.isOpen === false) {
+        return;
+      }
       await this.parsePublisher.close();
     } catch (err) {
       logger.error('LiveQuery publisher error on shutdown', { error: err });
     }
+  }
+
+  _publish(type: string, message: string): void {
+    Promise.resolve(this.parsePublisher.publish(type, message)).catch(err => {
+      logger.error('LiveQuery publisher error on publish', { error: err });
+    });
   }
 
   onCloudCodeAfterSave(request: any): void {
@@ -40,7 +53,7 @@ class ParseCloudCodePublisher {
   }
 
   onClearCachedRoles(user: Parse.Object) {
-    this.parsePublisher.publish(
+    this._publish(
       Parse.applicationId + 'clearCache',
       JSON.stringify({ userId: user.id })
     );
@@ -63,7 +76,7 @@ class ParseCloudCodePublisher {
     if (request.classLevelPermissions) {
       message.classLevelPermissions = request.classLevelPermissions;
     }
-    this.parsePublisher.publish(type, JSON.stringify(message));
+    this._publish(type, JSON.stringify(message));
   }
 }
 

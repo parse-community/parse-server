@@ -90,6 +90,42 @@ describe('ParseCloudCodePublisher', function () {
     expect(publisher.parsePublisher.close).not.toHaveBeenCalled();
   });
 
+  it('destroys a not-ready publisher on shutdown instead of closing it', async function () {
+    const publisher = new ParseCloudCodePublisher({});
+    publisher.parsePublisher = {
+      isOpen: true,
+      isReady: false,
+      close: jasmine.createSpy('close').and.resolveTo(),
+      destroy: jasmine.createSpy('destroy'),
+    };
+    await publisher.handleShutdown();
+    expect(publisher.parsePublisher.destroy).toHaveBeenCalledTimes(1);
+    expect(publisher.parsePublisher.close).not.toHaveBeenCalled();
+  });
+
+  it('closes a ready publisher on shutdown even if destroy is available', async function () {
+    const publisher = new ParseCloudCodePublisher({});
+    publisher.parsePublisher = {
+      isOpen: true,
+      isReady: true,
+      close: jasmine.createSpy('close').and.resolveTo(),
+      destroy: jasmine.createSpy('destroy'),
+    };
+    await publisher.handleShutdown();
+    expect(publisher.parsePublisher.close).toHaveBeenCalledTimes(1);
+    expect(publisher.parsePublisher.destroy).not.toHaveBeenCalled();
+  });
+
+  it('does not throw when publish rejects', async function () {
+    const publisher = new ParseCloudCodePublisher({});
+    publisher.parsePublisher = {
+      publish: jasmine.createSpy('publish').and.rejectWith(new Error('queue cleared')),
+    };
+    publisher._publish('afterSave', '{}');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(publisher.parsePublisher.publish).toHaveBeenCalledTimes(1);
+  });
+
   afterEach(function () {
     jasmine.restoreLibrary('../lib/LiveQuery/ParsePubSub', 'ParsePubSub');
   });
