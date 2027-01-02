@@ -25490,4 +25490,163 @@ describe('Vulnerabilities', () => {
       expect((await stored(user)).emailVerified).toBe(true);
     });
   });
+
+  describe('(GHSA-cv32-7vp4-88xp) Batch request with a sub-request that cannot be routed or that fails without an error', () => {
+    const headers = {
+      'X-Parse-Application-Id': 'test',
+      'X-Parse-REST-API-Key': 'rest',
+      'Content-Type': 'application/json',
+    };
+    const batch = async body => {
+      const response = await request({
+        method: 'POST',
+        url: 'http://localhost:8378/1/batch',
+        headers,
+        body: JSON.stringify(body),
+      }).catch(e => e);
+      return { status: response.status, data: response.data };
+    };
+    const spyOnTransactions = () => {
+      const adapter = Config.get('test').database.adapter;
+      return {
+        create: spyOn(adapter, 'createTransactionalSession').and.callThrough(),
+        commit: spyOn(adapter, 'commitTransactionalSession').and.callThrough(),
+        abort: spyOn(adapter, 'abortTransactionalSession').and.callThrough(),
+      };
+    };
+    // The number of transactions that are open in the PostgreSQL database
+    const openTransactions = async () => {
+      const { count } = await Config.get('test').database.adapter._client.one(
+        "SELECT count(*)::int AS count FROM pg_stat_activity WHERE datname = current_database() AND state LIKE 'idle in transaction%'"
+      );
+      return count;
+    };
+
+    describe('sub-request that cannot be routed', () => {
+      const noRoute = error => ({ status: 400, data: { code: Parse.Error.INVALID_JSON, error } });
+      // Sub-requests that the router cannot route, each with the response of the batch
+      const subRequests = {
+        'a method that the path has no route for': {
+          subRequest: { method: 'PATCH', path: '/1/classes/Item', body: { key: 'value' } },
+          response: noRoute('cannot route PATCH /classes/Item'),
+        },
+        'no method': {
+          subRequest: { path: '/1/classes/Item' },
+          response: noRoute('cannot route undefined /classes/Item'),
+        },
+        'a method in lower case': {
+          subRequest: { method: 'get', path: '/1/classes/Item' },
+          response: noRoute('cannot route get /classes/Item'),
+        },
+        'a path that has no route': {
+          subRequest: { method: 'GET', path: '/1/unknown/route' },
+          response: noRoute('cannot route GET /unknown/route'),
+        },
+        'a path parameter that cannot be decoded': {
+          subRequest: { method: 'GET', path: '/1/classes/Item/%zz' },
+          response: { status: 400, data: { error: jasmine.any(String) } },
+        },
+      };
+      // The sub-request that precedes the one that cannot be routed
+      const precedingSubRequest = { method: 'POST', path: '/1/functions/precedingFunction', body: {} };
+      let precedingFunction;
+
+      beforeEach(() => {
+        precedingFunction = jasmine.createSpy('precedingFunction');
+        Parse.Cloud.define('precedingFunction', precedingFunction);
+      });
+
+      it('does not open a transaction for a transactional batch', async () => {
+        const { create } = spyOnTransactions();
+        for (const [name, { subRequest, response }] of Object.entries(subRequests)) {
+          const result = await batch({ transaction: true, requests: [precedingSubRequest, subRequest] });
+          expect(result).withContext(name).toEqual(response);
+          expect(create).withContext(name).not.toHaveBeenCalled();
+          expect(precedingFunction).withContext(name).not.toHaveBeenCalled();
+          create.calls.reset();
+          precedingFunction.calls.reset();
+        }
+      });
+
+      it('does not run a preceding sub-request of a batch without transaction', async () => {
+        for (const [name, { subRequest, response }] of Object.entries(subRequests)) {
+          const result = await batch({ requests: [precedingSubRequest, subRequest] });
+          expect(result).withContext(name).toEqual(response);
+          expect(precedingFunction).withContext(name).not.toHaveBeenCalled();
+          precedingFunction.calls.reset();
+        }
+      });
+
+      it('runs the sub-requests of a batch in which every sub-request has a route', async () => {
+        const result = await batch({
+          requests: [precedingSubRequest, { method: 'GET', path: '/1/classes/Item/unknownObjectId' }],
+        });
+        expect(result.status).toBe(200);
+        expect(result.data).toEqual([
+          { success: {} },
+          { error: { code: Parse.Error.OBJECT_NOT_FOUND, error: 'Object not found.' } },
+        ]);
+        expect(precedingFunction).toHaveBeenCalledTimes(1);
+      });
+
+      it_only_db('postgres')('leaves no transaction open after a transactional batch', async () => {
+        const before = await openTransactions();
+        for (const [name, { subRequest, response }] of Object.entries(subRequests)) {
+          const result = await batch({ transaction: true, requests: [precedingSubRequest, subRequest] });
+          expect(result).withContext(name).toEqual(response);
+          expect(await openTransactions()).withContext(name).toBe(before);
+        }
+      });
+    });
+
+    describe('sub-request that fails without an error', () => {
+      const { ClassesRouter } = require('../lib/Routers/ClassesRouter');
+      // Queries of a class that does not exist; the schema lookup of these options rejects without an error
+      const queries = {
+        'includes all pointers': { method: 'GET', path: '/1/classes/MissingClass', body: { include: '*' } },
+        'excludes keys': { method: 'GET', path: '/1/classes/MissingClass', body: { excludeKeys: 'key' } },
+      };
+      const rejectWithoutError = () => spyOn(ClassesRouter.prototype, 'handleFind').and.rejectWith(undefined);
+
+      it('aborts the transaction of a transactional batch', async () => {
+        rejectWithoutError();
+        const { create, commit, abort } = spyOnTransactions();
+        await batch({ transaction: true, requests: [{ method: 'GET', path: '/1/classes/Item' }] });
+        expect(create).toHaveBeenCalledTimes(1);
+        expect(abort).toHaveBeenCalledTimes(1);
+        expect(commit).not.toHaveBeenCalled();
+      });
+
+      it('returns the results of the other sub-requests of a batch without transaction', async () => {
+        rejectWithoutError();
+        const result = await batch({
+          requests: [
+            { method: 'GET', path: '/1/classes/Item' },
+            { method: 'GET', path: '/1/classes/Item/unknownObjectId' },
+          ],
+        });
+        expect(result).toEqual({
+          status: 200,
+          data: [{ error: {} }, { error: { code: Parse.Error.OBJECT_NOT_FOUND, error: 'Object not found.' } }],
+        });
+      });
+
+      for (const [name, subRequest] of Object.entries(queries)) {
+        it(`ends the transaction of a transactional batch with a query that ${name} of a class that does not exist`, async () => {
+          const { create, commit, abort } = spyOnTransactions();
+          await batch({ transaction: true, requests: [subRequest] });
+          expect(create).toHaveBeenCalledTimes(1);
+          expect(commit.calls.count() + abort.calls.count()).toBe(1);
+        });
+      }
+
+      it_only_db('postgres')('leaves no transaction open after a transactional batch', async () => {
+        const before = await openTransactions();
+        for (const [name, subRequest] of Object.entries(queries)) {
+          await batch({ transaction: true, requests: [subRequest] });
+          expect(await openTransactions()).withContext(name).toBe(before);
+        }
+      });
+    });
+  });
 });

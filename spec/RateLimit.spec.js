@@ -1181,8 +1181,8 @@ describe('rate limit', () => {
         }),
       }).catch(e => e);
       // The query string is preserved in the sub-request path (path.posix.join does not
-      // strip it), so the router finds no route for `/login?bypass=1`; tryRouteRequest
-      // throws synchronously and aborts the whole batch instead of reaching /login. The
+      // strip it), so the router finds no route for `/login?bypass=1`; the batch is
+      // rejected before any sub-request runs instead of reaching /login. The
       // sub-request therefore cannot bypass the limiter.
       expect(response.status).toBe(400);
       expect(response.data.code).toBe(Parse.Error.INVALID_JSON);

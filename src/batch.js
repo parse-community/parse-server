@@ -151,6 +151,19 @@ async function handleBatch(router, req) {
     }
   }
 
+  // Look up the route of each sub-request before the batch runs, so that a
+  // sub-request that cannot be routed rejects the whole batch before a
+  // transaction is opened or any sub-request is dispatched.
+  for (const restRequest of req.body.requests) {
+    const routablePath = makeRoutablePath(restRequest.path);
+    if (!router.match(restRequest.method, routablePath)) {
+      throw new Parse.Error(
+        Parse.Error.INVALID_JSON,
+        'cannot route ' + restRequest.method + ' ' + routablePath
+      );
+    }
+  }
+
   const batch = transactionRetries => {
     let initialPromise = Promise.resolve();
     if (req.body?.transaction === true) {
@@ -174,7 +187,8 @@ async function handleBatch(router, req) {
             return { success: response.response };
           },
           error => {
-            return { error: { code: error.code, error: error.message } };
+            // A handler can reject without an error value
+            return { error: { code: error?.code, error: error?.message } };
           }
         );
       });
