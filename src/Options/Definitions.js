@@ -820,6 +820,12 @@ module.exports.RequestComplexityOptions = {
     action: parsers.numberParser('includeDepth'),
     default: -1,
   },
+  multipartFiles: {
+    env: 'PARSE_SERVER_REQUEST_COMPLEXITY_MULTIPART_FILES',
+    help: 'Maximum number of files in a multipart request, where every file of the request counts. This option currently applies only to GraphQL multipart uploads. Set to `-1` to disable. Default is `-1`.',
+    action: parsers.numberParser('multipartFiles'),
+    default: -1,
+  },
   queryDepth: {
     env: 'PARSE_SERVER_REQUEST_COMPLEXITY_QUERY_DEPTH',
     help: 'Maximum nesting depth of `$or`, `$and`, `$nor` query operators. Set to `-1` to disable. Default is `-1`.',
