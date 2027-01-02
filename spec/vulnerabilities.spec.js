@@ -25649,4 +25649,131 @@ describe('Vulnerabilities', () => {
       });
     });
   });
+
+  describe('(GHSA-v5hm-958w-wm45) GraphQL multipart request with many files', () => {
+    const fs = require('fs');
+    // Sends a multipart request in which every file part is a text file of one byte
+    const send = async ({ operations = { query: 'query { health }' }, map, parts, headers }) => {
+      const boundary = 'boundary';
+      const lines = [
+        `--${boundary}`,
+        'Content-Disposition: form-data; name="operations"',
+        '',
+        JSON.stringify(operations),
+        `--${boundary}`,
+        'Content-Disposition: form-data; name="map"',
+        '',
+        JSON.stringify(map),
+      ];
+      for (const name of parts) {
+        lines.push(
+          `--${boundary}`,
+          `Content-Disposition: form-data; name="${name}"; filename="${name}.txt"`,
+          'Content-Type: text/plain',
+          '',
+          'a'
+        );
+      }
+      lines.push(`--${boundary}--`, '');
+      const response = await fetch('http://localhost:8378/graphql', {
+        method: 'POST',
+        headers: {
+          'Content-Type': `multipart/form-data; boundary=${boundary}`,
+          'X-Parse-Application-Id': 'test',
+          'X-Parse-Javascript-Key': 'test',
+          ...headers,
+        },
+        body: lines.join('\r\n'),
+      });
+      return { status: response.status, text: await response.text() };
+    };
+    // A map that names each file without placing it in the operation
+    const mapOf = names => Object.fromEntries(names.map(name => [name, []]));
+    // Resolves with the number of temporary files that the server opened for file parts; the
+    // server opens them after it has read a file part, so this waits for the expected number
+    // and then for any further ones
+    const temporaryFiles = async expected => {
+      const count = () =>
+        fs.open.calls.allArgs().filter(([path]) => String(path).includes('capacitor-')).length;
+      const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+      for (let i = 0; i < 100 && count() < expected; i++) {
+        await wait(10);
+      }
+      await wait(100);
+      return count();
+    };
+    const fourFiles = ['a', 'b', 'c', 'd'];
+
+    describe('with a limit of 3 files', () => {
+      beforeEach(async () => {
+        await reconfigureServer({
+          mountGraphQL: true,
+          requestComplexity: { multipartFiles: 3 },
+          fileUpload: { enableForPublic: true },
+        });
+        spyOn(fs, 'open').and.callThrough();
+      });
+
+      it('accepts a request with as many files as the limit', async () => {
+        const names = ['a', 'b', 'c'];
+        const response = await send({ map: mapOf(names), parts: names });
+        expect(response.status).toBe(200);
+        expect(JSON.parse(response.text)).toEqual({ data: { health: true } });
+        expect(await temporaryFiles(3)).toBe(3);
+      });
+
+      it('rejects a request that names more files than the limit', async () => {
+        const response = await send({ map: mapOf(fourFiles), parts: fourFiles });
+        expect(response.status).toBe(413);
+        expect(await temporaryFiles(0)).toBe(0);
+      });
+
+      it('rejects a request with a session token that names more files than the limit', async () => {
+        const user = await Parse.User.signUp('user', 'password');
+        const response = await send({
+          map: mapOf(fourFiles),
+          parts: fourFiles,
+          headers: { 'X-Parse-Session-Token': user.getSessionToken() },
+        });
+        expect(response.status).toBe(413);
+        expect(await temporaryFiles(0)).toBe(0);
+      });
+
+      it('counts the file parts that the request does not name', async () => {
+        const response = await send({
+          operations: {
+            query:
+              'mutation CreateFile($input: CreateFileInput!) { createFile(input: $input) { fileInfo { name } } }',
+            variables: { input: { upload: null } },
+          },
+          map: { file: ['variables.input.upload'] },
+          parts: ['x', 'y', 'z', 'file'],
+        });
+        expect(response.status).toBe(200);
+        expect(JSON.parse(response.text).errors[0].message).toBe('3 max file uploads exceeded.');
+        expect(await temporaryFiles(0)).toBe(0);
+      });
+
+      for (const [key, headers] of [
+        ['master key', { 'X-Parse-Master-Key': 'test' }],
+        ['maintenance key', { 'X-Parse-Maintenance-Key': 'testing' }],
+      ]) {
+        it(`does not apply the limit to a request with the ${key}`, async () => {
+          const response = await send({ map: mapOf(fourFiles), parts: fourFiles, headers });
+          expect(response.status).toBe(200);
+          expect(JSON.parse(response.text)).toEqual({ data: { health: true } });
+          expect(await temporaryFiles(4)).toBe(4);
+        });
+      }
+    });
+
+    it('does not limit the files of a request when the option is not set', async () => {
+      await reconfigureServer({ mountGraphQL: true });
+      spyOn(fs, 'open').and.callThrough();
+      const response = await send({ map: mapOf(fourFiles), parts: fourFiles });
+      expect(response.status).toBe(200);
+      expect(JSON.parse(response.text)).toEqual({ data: { health: true } });
+      expect(await temporaryFiles(4)).toBe(4);
+    });
+  });
 });

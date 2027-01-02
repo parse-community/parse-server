@@ -423,4 +423,33 @@ describe('Deprecator', () => {
         .not.toHaveBeenCalledWith(jasmine.objectContaining({ optionKey: key }));
     }
   });
+
+  it('registers a deprecation entry for requestComplexity.multipartFiles', () => {
+    const Deprecations = require('../lib/Deprecator/Deprecations');
+    const entry = Deprecations.find(d => d.optionKey === 'requestComplexity.multipartFiles');
+    expect(entry).toBeDefined();
+    expect(entry.changeNewDefault).toBe('10');
+    expect(entry.solution).toContain('requestComplexity.multipartFiles');
+  });
+
+  it('logs deprecation for requestComplexity.multipartFiles when not set', async () => {
+    const logSpy = spyOn(Deprecator, '_logOption').and.callFake(() => {});
+
+    await reconfigureServer();
+    expect(logSpy).toHaveBeenCalledWith(
+      jasmine.objectContaining({
+        optionKey: 'requestComplexity.multipartFiles',
+        changeNewDefault: '10',
+      })
+    );
+  });
+
+  it('does not log deprecation for requestComplexity.multipartFiles when explicitly set', async () => {
+    const logSpy = spyOn(Deprecator, '_logOption').and.callFake(() => {});
+
+    await reconfigureServer({ requestComplexity: { multipartFiles: -1 } });
+    expect(logSpy).not.toHaveBeenCalledWith(
+      jasmine.objectContaining({ optionKey: 'requestComplexity.multipartFiles' })
+    );
+  });
 });
