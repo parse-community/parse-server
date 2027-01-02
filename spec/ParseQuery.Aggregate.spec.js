@@ -473,6 +473,23 @@ describe('Parse.Query Aggregate testing', () => {
     expect(new Date(results[0].date.iso)).toEqual(obj1.get('date'));
   });
 
+  it_id('91e513e8-fbca-4139-b77e-bf8e901d8f6e')(it_exclude_dbs(['postgres']))('rawValues: true preserves $regex in $match with raw field names', async () => {
+    const query = new Parse.Query('TestObject');
+    const results = await query.aggregate([{ $match: { name: { $regex: '^b' } } }], {
+      rawValues: true,
+      rawFieldNames: true,
+      useMasterKey: true,
+    });
+    expect(results.map(result => result.name)).toEqual(['bar']);
+  });
+
+  it_id('c00d70f2-c6c0-405d-926e-0dc00d1d8e5b')(it_exclude_dbs(['postgres']))('rawValues: true preserves $regex options under $not in $match', async () => {
+    const query = new Parse.Query('TestObject');
+    const pipeline = [{ $match: { name: { $not: { $regex: '^F', $options: 'i' } } } }];
+    const results = await query.aggregate(pipeline, { rawValues: true, useMasterKey: true });
+    expect(results.map(result => result.name).sort()).toEqual(['bar', 'dpl']);
+  });
+
   it_id('8c211edc-a48e-4ab3-810a-f56897228393')(it_exclude_dbs(['postgres']))('rawValues: true converts $date EJSON marker to BSON Date in $match', async () => {
     const obj = new TestObject();
     await obj.save();

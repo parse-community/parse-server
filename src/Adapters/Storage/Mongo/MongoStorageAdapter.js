@@ -17,7 +17,7 @@ import {
 import Parse from 'parse/node';
 // @flow-disable-next
 import _ from 'lodash';
-import { EJSON } from 'bson';
+import { BSONRegExp, EJSON } from 'bson';
 import defaults, { ParseServerDatabaseOptions } from '../../../defaults';
 import logger from '../../../logger';
 
@@ -1072,7 +1072,8 @@ export class MongoStorageAdapter implements StorageAdapter {
   _parseAggregateArgs(schema: any, pipeline: any, rawValues?: boolean, rawFieldNames?: boolean): any {
     if (pipeline === null) {
       return null;
-    } else if (Utils.isDate(pipeline)) {
+    } else if (Utils.isDate(pipeline) || pipeline instanceof BSONRegExp) {
+      // Keep EJSON values intact instead of traversing their internal fields.
       return pipeline;
     } else if (Array.isArray(pipeline)) {
       return pipeline.map(value => this._parseAggregateArgs(schema, value, rawValues, rawFieldNames));
