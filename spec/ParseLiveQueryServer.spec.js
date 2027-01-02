@@ -406,6 +406,69 @@ describe('ParseLiveQueryServer', function () {
     expect(parseLiveQueryServer.subscriptions.size).toBe(1);
   });
 
+  it('checks the get CLP on subscribe for an objectId-only query', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const setPermissions = async (className, classLevelPermissions) => {
+      for (const method of ['POST', 'PUT']) {
+        const response = await fetch(Parse.serverURL + '/schemas/' + className, {
+          method,
+          headers: {
+            'X-Parse-Application-Id': Parse.applicationId,
+            'X-Parse-Master-Key': Parse.masterKey,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ classLevelPermissions }),
+        });
+        const body = await response.json();
+        if (!body.error) {
+          return;
+        }
+        if (method === 'PUT') {
+          throw body;
+        }
+      }
+    };
+    // Readable by object ID only: subscribing by objectId must be accepted,
+    // matching the per-event CLP check.
+    const getOnlyClass = 'LqGetOnly' + suffix;
+    await setPermissions(getOnlyClass, { get: { '*': true }, find: {} });
+    const parseLiveQueryServer = new ParseLiveQueryServer({});
+    addMockClient(parseLiveQueryServer, 1);
+    await parseLiveQueryServer._handleSubscribe(
+      { clientId: 1 },
+      {
+        query: { className: getOnlyClass, where: { objectId: 'abc123' } },
+        requestId: 2,
+        sessionToken: 'sessionToken',
+      }
+    );
+    expect(parseLiveQueryServer.subscriptions.size).toBe(1);
+
+    // Findable but not readable by object ID: the subscription must be
+    // rejected at subscribe time instead of erroring on every event.
+    const findOnlyClass = 'LqFindOnly' + suffix;
+    await setPermissions(findOnlyClass, { get: {}, find: { '*': true } });
+    const parseLiveQueryServer2 = new ParseLiveQueryServer({});
+    addMockClient(parseLiveQueryServer2, 1);
+    await parseLiveQueryServer2._handleSubscribe(
+      { clientId: 1 },
+      {
+        query: { className: findOnlyClass, where: { objectId: 'abc123' } },
+        requestId: 3,
+        sessionToken: 'sessionToken',
+      }
+    );
+    expect(parseLiveQueryServer2.subscriptions.size).toBe(0);
+    const Client = require('../lib/LiveQuery/Client').Client;
+    expect(Client.pushError).toHaveBeenCalledWith(
+      jasmine.anything(),
+      Parse.Error.OPERATION_FORBIDDEN,
+      jasmine.any(String),
+      false,
+      3
+    );
+  });
+
   it('can handle subscribe command with new query', async () => {
     const parseLiveQueryServer = new ParseLiveQueryServer({});
     // Add mock client
