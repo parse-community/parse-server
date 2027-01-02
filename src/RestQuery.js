@@ -1223,6 +1223,14 @@ _UnsafeRestQuery.prototype.handleIncludeAll = function () {
   return this.config.database
     .loadSchema()
     .then(schemaController => schemaController.getOneSchema(this.className))
+    .catch(error => {
+      // If the schema doesn't exist, pretend it exists with no fields, as a
+      // query on such a class returns an empty result list.
+      if (error === undefined) {
+        return { fields: {} };
+      }
+      throw error;
+    })
     .then(schema => {
       const includeFields = [];
       const keyFields = [];
@@ -1326,6 +1334,14 @@ _UnsafeRestQuery.prototype.handleExcludeKeys = function () {
   return this.config.database
     .loadSchema()
     .then(schemaController => schemaController.getOneSchema(this.className))
+    .catch(error => {
+      // If the schema doesn't exist, pretend it exists with no fields, as a
+      // query on such a class returns an empty result list.
+      if (error === undefined) {
+        return { fields: {} };
+      }
+      throw error;
+    })
     .then(schema => {
       const fields = Object.keys(schema.fields);
       this.keys = fields.filter(k => !excludeKeys.has(k));

@@ -4504,6 +4504,16 @@ describe('Parse.Query testing', () => {
     equal(result.child3.name, 'mo');
   });
 
+  it('include with * and excludeKeys on a class that is not in the schema', async () => {
+    for (const qs of [{ include: '*' }, { excludeKeys: 'a' }]) {
+      const options = Object.assign({}, masterKeyOptions, { qs });
+      const resp = await request(
+        Object.assign({ url: Parse.serverURL + '/classes/ClassNotInSchema' }, options)
+      );
+      equal(resp.status, 200);
+      equal(resp.data.results.length, 0);
+    }
+  });
   it('includeAll', done => {
     const child1 = new TestObject({ foo: 'bar', name: 'ac' });
     const child2 = new TestObject({ foo: 'baz', name: 'flo' });
