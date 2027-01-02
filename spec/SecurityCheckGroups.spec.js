@@ -50,6 +50,7 @@ describe('Security Check Groups', () => {
         dataArrayLength: 1000,
         dataObjectKeys: 1000,
         dataEntries: 10000,
+        multipartFiles: 10,
       };
       await reconfigureServer(config);
 
@@ -68,7 +69,13 @@ describe('Security Check Groups', () => {
       expect(group.checks()[13].checkState()).toBe(CheckState.success);
     });
 
-    for (const option of ['dataDepth', 'dataArrayLength', 'dataObjectKeys', 'dataEntries']) {
+    for (const option of [
+      'dataDepth',
+      'dataArrayLength',
+      'dataObjectKeys',
+      'dataEntries',
+      'multipartFiles',
+    ]) {
       it(`fails the request complexity check when ${option} is disabled`, async () => {
         config.requestComplexity = {
           includeDepth: 5,
@@ -82,6 +89,7 @@ describe('Security Check Groups', () => {
           dataArrayLength: 1000,
           dataObjectKeys: 1000,
           dataEntries: 10000,
+          multipartFiles: 10,
           [option]: -1,
         };
         await reconfigureServer(config);
