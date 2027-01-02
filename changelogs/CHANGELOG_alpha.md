@@ -1,3 +1,10 @@
+# [9.13.0-alpha.17](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.16...9.13.0-alpha.17) (2027-01-01)
+
+
+### Bug Fixes
+
+* Transactional batch request can leave its database transaction open ([GHSA-cv32-7vp4-88xp](https://github.com/parse-community/parse-server/security/advisories/GHSA-cv32-7vp4-88xp)) ([#11065](https://github.com/parse-community/parse-server/issues/11065)) ([8f64a60](https://github.com/parse-community/parse-server/commit/8f64a600344a8977b725b35991fe7af764a7a075))
+
 # [9.13.0-alpha.16](https://github.com/parse-community/parse-server/compare/9.13.0-alpha.15...9.13.0-alpha.16) (2027-01-01)
 
 
