@@ -38,6 +38,7 @@ The following is a list of deprecations, according to the [Deprecation Policy](h
 | DEPPS32 | Config option `requestComplexity.dataArrayLength` defaults to `10000`                         |                                                                        | 9.13.0 (2026)                   | 10.0.0 (2027)                   | deprecated            | -     |
 | DEPPS33 | Config option `requestComplexity.dataObjectKeys` defaults to `10000`                          |                                                                        | 9.13.0 (2026)                   | 10.0.0 (2027)                   | deprecated            | -     |
 | DEPPS34 | Config option `requestComplexity.dataEntries` defaults to `100000`                            |                                                                        | 9.13.0 (2026)                   | 10.0.0 (2027)                   | deprecated            | -     |
+| DEPPS35 | Config option `requestComplexity.multipartFiles` defaults to `10`                             |                                                                        | 9.13.0 (2027)                   | 10.0.0 (2027)                   | deprecated            | -     |
 
 [i_deprecation]: ## "The version and date of the deprecation."
 [i_change]: ## "The version and date of the planned change."

@@ -525,6 +525,9 @@ export interface RequestComplexityOptions {
   /* Maximum number of keys and array elements in the data of a create or update request, counted through all nesting levels. For example, each pointer in an array counts as 4 entries: the array element and the 3 keys of the pointer. Set to `-1` to disable. Default is `-1`.
   :DEFAULT: -1 */
   dataEntries: ?number;
+  /* Maximum number of files in a multipart request, where every file of the request counts. This option currently applies only to GraphQL multipart uploads. Set to `-1` to disable. Default is `-1`.
+  :DEFAULT: -1 */
+  multipartFiles: ?number;
 }
 
 export interface InstallationOptions {

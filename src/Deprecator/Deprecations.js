@@ -122,6 +122,11 @@ module.exports = [
     solution: "Set 'requestComplexity.dataEntries' to a positive integer appropriate for your app to limit the number of keys and array elements in the data of a create or update request, or to '-1' to disable.",
   },
   {
+    optionKey: 'requestComplexity.multipartFiles',
+    changeNewDefault: '10',
+    solution: "Set 'requestComplexity.multipartFiles' to a positive integer appropriate for your app to limit the number of files in a GraphQL multipart upload, or to '-1' to disable.",
+  },
+  {
     optionKey: 'enableProductPurchaseLegacyApi',
     changeNewKey: '',
     resolvedValue: false,

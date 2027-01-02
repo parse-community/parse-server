@@ -440,14 +440,19 @@ class ParseGraphQLServer {
     app.use(this.config.graphQLPath, handleParseSession);
     this.applyRequestContextMiddleware(app, this.parseServer.config);
     app.use(this.config.graphQLPath, handleParseErrors);
-    app.use(
-      this.config.graphQLPath,
-      graphqlUploadExpress({
-        maxFileSize: this._transformMaxUploadSizeToBytes(
-          this.parseServer.config.maxUploadSize || '20mb'
-        ),
-      })
+    const maxFileSize = this._transformMaxUploadSizeToBytes(
+      this.parseServer.config.maxUploadSize || '20mb'
     );
+    app.use(this.config.graphQLPath, (req, res, next) => {
+      // Each file that the map of a multipart request names is written to a temporary file
+      // when it is received, whether or not the operation uses it, so the number of files is
+      // limited here; like the other request complexity limits, this one does not apply to
+      // the master key and the maintenance key
+      const limit = this.parseServer.config.requestComplexity?.multipartFiles ?? -1;
+      const isExempt = req.auth?.isMaster || req.auth?.isMaintenance;
+      const maxFiles = limit === -1 || isExempt ? Infinity : limit;
+      graphqlUploadExpress({ maxFileSize, maxFiles })(req, res, next);
+    });
     app.use(this.config.graphQLPath, express.json(), async (req, res, next) => {
       const server = await this._getServer();
       return server(req, res, next);
