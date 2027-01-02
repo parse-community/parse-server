@@ -210,7 +210,7 @@ jobs:
           - name: Node 22
             MONGODB_VERSION: 8.0.4
             MONGODB_TOPOLOGY: standalone
-            NODE_VERSION: 22.12.0
+            NODE_VERSION: 22.13.0
           - name: Node 24
             MONGODB_VERSION: 8.0.4
             MONGODB_TOPOLOGY: standalone
